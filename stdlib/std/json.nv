@@ -1,72 +1,219 @@
+/**
+ * Reading and building JSON.
+ *
+ *     read text             Json.parse(text)?            → Json
+ *     a member, an element  j.field("name"), j.at(0)     → Json?
+ *     a value               j.asStr(), j.asInt(), j.asFloat(), j.asBool()
+ *     walk                  j.items(), j.keys()
+ *     build                 Json.object(["a": Json.ofInt(1)]), Json.array([…])
+ *     write                 j.toString()
+ */
 module std.json
 
-/**
- * Parse a JSON string, returning Ok(json) on success or Err(message) on failure.
- * Light validation: checks that the value begins with a recognized JSON start character.
- * The returned Ok value is the original input string (no copy is made).
- */
-@extern(fn: "nv_json_parse") pub fn parse(s: str) → Result<str>
+// A JSON value is carried as its text. Json wraps that text with typed access.
+
+// ── The C surface ─────────────────────────────────────────────────────────────
 
 /**
- * Check whether a JSON value string represents JSON null.
- * Works for raw JSON text like "null" or " null ".
+ * Check that s is one JSON value and return it without surrounding space.
+ *
+ * Err: s is not one well-formed JSON value; the message says where it stops being one.
+ * see: Json.parse
  */
-@extern(fn: "nv_json_is_null") pub fn isNull(value: str) → bool
-
+@extern(fn: "nv_json_parse")        pub fn parse(s: str) → Result<str>
+/** True for JSON null. */
+@extern(fn: "nv_json_is_null")      pub fn isNull(value: str) → bool
+/** 0 null, 1 bool, 2 number, 3 string, 4 array, 5 object, -1 not JSON. */
+@extern(fn: "nv_json_kind")         pub fn kind(value: str) → int
 /**
- * Return the raw JSON text for field key in JSON object obj, or nil if not found.
- * Uses strstr with colon-verification retry; does not fully parse nested structure.
+ * A member of an object.
+ *
+ * nil: obj is not an object, or has no member of that name.
  */
-@extern(fn: "nv_json_get_field") pub fn getField(obj: str, key: str) → str?
-
+@extern(fn: "nv_json_get_field")    pub fn getField(obj: str, key: str) → str?
 /**
- * Return the raw JSON text for the element at index idx in JSON array arr, or nil
- * if idx is out of bounds.
+ * An element of an array, counted from 0.
+ *
+ * nil: arr is not an array, or idx is out of range.
  */
-@extern(fn: "nv_json_get_index") pub fn getIndex(arr: str, idx: int) → str?
+@extern(fn: "nv_json_get_index")    pub fn getIndex(arr: str, idx: int) → str?
+/** Number of elements in an array; 0 for anything else. */
+@extern(fn: "nv_json_array_len")    pub fn arrayLen(arr: str) → int
+/** The keys of an object, in order. */
+@extern(fn: "nv_json_keys")         pub fn keys(obj: str) → [str]
+/** The text of a JSON string with escapes resolved. */
+@extern(fn: "nv_json_str_value")    pub fn strValue(val: str) → str
+/** A JSON number as an int. */
+@extern(fn: "nv_json_int_value")    pub fn intValue(val: str) → int
+/** A JSON number as a float. */
+@extern(fn: "nv_json_float_value")  pub fn floatValue(val: str) → float
+/** True for JSON `true`. */
+@extern(fn: "nv_json_bool_value")   pub fn boolValue(val: str) → bool
+/** The compact form: no space outside strings. */
+@extern(fn: "nv_json_stringify")    pub fn stringify(value: str) → str
+/** A JSON string, quoted and escaped. */
+@extern(fn: "nv_json_make_string")  pub fn makeString(s: str) → str
+/** A JSON number from an int. */
+@extern(fn: "nv_json_make_int")     pub fn makeInt(n: int) → str
+/** A JSON number from a float. */
+@extern(fn: "nv_json_make_float")   pub fn makeFloat(f: float) → str
+/** JSON `true` or `false`. */
+@extern(fn: "nv_json_make_bool")    pub fn makeBool(b: bool) → str
+/** JSON `null`. */
+@extern(fn: "nv_json_make_null")    pub fn makeNull() → str
+/** An array from elements that are already JSON. */
+@extern(fn: "nv_json_make_array")   pub fn makeArray(items: [str]) → str
+/** An object from keys and values that are already JSON. */
+@extern(fn: "nv_json_make_object")  pub fn makeObject(names: [str], values: [str]) → str
 
-/**
- * Return the number of elements in a JSON array.
- * Returns 0 for empty arrays or non-array input.
- */
-@extern(fn: "nv_json_array_len") pub fn arrayLen(arr: str) → int
+// The same bindings under private names: inside a class, a bare name means the method.
+@extern(fn: "nv_json_parse") fn _parse(s: str) → Result<str>
+@extern(fn: "nv_json_keys") fn _keys(obj: str) → [str]
 
-/**
- * Extract the content of a JSON string value (strips surrounding double-quotes).
- * Does not unescape \\n, \\t, \\u etc.; returns raw bytes between the quotes.
- * If the value is not a JSON string, returns the value unchanged.
- */
-@extern(fn: "nv_json_str_value") pub fn strValue(val: str) → str
+// ── Json ──────────────────────────────────────────────────────────────────────
 
-/** Parse a JSON number value as an integer. Returns 0 on error. */
-@extern(fn: "nv_json_int_value") pub fn intValue(val: str) → int
+/** A JSON value. */
+pub class Json(pub raw: str)
+    /**
+     * Read text as one JSON value.
+     *
+     * Err: s is not one well-formed JSON value; the message says where it stops being one.
+     * aka: loads, decode, fromJson, deserialize
+     */
+    pub static fn parse(s: str) → Result<Json>
+        match _parse(s)
+            Ok(text): → Ok(Json(text))
+            Err(e): → Err(e)
 
-/** Parse a JSON number value as a float. Returns 0.0 on error. */
-@extern(fn: "nv_json_float_value") pub fn floatValue(val: str) → float
+    /** A JSON string. */
+    pub static fn ofStr(s: str) → Json
+        → Json(makeString(s))
 
-/** Return true if val is a JSON true value (starts with 't'). */
-@extern(fn: "nv_json_bool_value") pub fn boolValue(val: str) → bool
+    /** A JSON number from an int. */
+    pub static fn ofInt(n: int) → Json
+        → Json(makeInt(n))
 
-/**
- * Serialize a value back to a JSON string (identity for JSON text strings).
- * Returns the input unchanged; provided for symmetry with parse.
- */
-@extern(fn: "nv_json_stringify") pub fn stringify(value: str) → str
+    /** A JSON number from a float. */
+    pub static fn ofFloat(f: float) → Json
+        → Json(makeFloat(f))
 
-/**
- * Wrap s in JSON string delimiters, escaping embedded '"' and '\' characters.
- * Returns a new heap-allocated JSON string literal.
- */
-@extern(fn: "nv_json_make_string") pub fn makeString(s: str) → str
+    /** JSON `true` or `false`. */
+    pub static fn ofBool(b: bool) → Json
+        → Json(makeBool(b))
 
-/** Return a heap-allocated JSON number string for integer n. */
-@extern(fn: "nv_json_make_int") pub fn makeInt(n: int) → str
+    /** JSON `null`. */
+    pub static fn null() → Json
+        → Json("null")
 
-/** Return a heap-allocated JSON number string for float f. */
-@extern(fn: "nv_json_make_float") pub fn makeFloat(f: float) → str
+    /** A JSON array of the items, in order. */
+    pub static fn array(items: [Json]) → Json
+        → Json(makeArray(items.map(j → j.raw)))
 
-/** Return the JSON literal "true" or "false" for boolean b. */
-@extern(fn: "nv_json_make_bool") pub fn makeBool(b: bool) → str
+    /** A JSON object with the fields as its members. */
+    pub static fn object(fields: [str: Json]) → Json
+        var names: [str] = []
+        var values: [str] = []
+        for (k, v) in fields
+            names.push(k)
+            values.push(v.raw)
+        → Json(makeObject(names, values))
 
-/** Return the JSON literal "null". */
-@extern(fn: "nv_json_make_null") pub fn makeNull() → str
+    /** True for JSON `null`. */
+    pub fn isNull() → bool
+        → kind(raw) == 0
+
+    /** True for a JSON array. */
+    pub fn isArray() → bool
+        → kind(raw) == 4
+
+    /** True for a JSON object. */
+    pub fn isObject() → bool
+        → kind(raw) == 5
+
+    /**
+     * The text of a JSON string, with escapes resolved.
+     *
+     * nil: this is not a JSON string.
+     */
+    pub fn asStr() → str?
+        if kind(raw) == 3
+            → strValue(raw)
+        → nil
+
+    /**
+     * A JSON number as an int.
+     *
+     * nil: this is not a JSON number.
+     */
+    pub fn asInt() → int?
+        if kind(raw) == 2
+            → intValue(raw)
+        → nil
+
+    /**
+     * A JSON number as a float.
+     *
+     * nil: this is not a JSON number.
+     */
+    pub fn asFloat() → float?
+        if kind(raw) == 2
+            → floatValue(raw)
+        → nil
+
+    /**
+     * A JSON boolean.
+     *
+     * nil: this is not a JSON boolean.
+     */
+    pub fn asBool() → bool?
+        if kind(raw) == 1
+            → boolValue(raw)
+        → nil
+
+    /** Number of elements of an array; 0 for anything else. */
+    pub fn len() → int
+        → arrayLen(raw)
+
+    /** The keys of an object. */
+    pub fn keys() → [str]
+        → _keys(raw)
+
+    /**
+     * A member of an object.
+     *
+     * nil: this is not an object, or has no member of that name.
+     * aka: get, member, property
+     */
+    pub fn field(key: str) → Json?
+        if let v = getField(raw, key)
+            → Json(v)
+        → nil
+
+    /**
+     * An element of an array, counted from 0.
+     *
+     * nil: this is not an array, or idx is out of range.
+     */
+    pub fn at(idx: int) → Json?
+        if let v = getIndex(raw, idx)
+            → Json(v)
+        → nil
+
+    /** The elements of an array. */
+    pub fn items() → [Json]
+        var out: [Json] = []
+        var i = 0
+        let n = arrayLen(raw)
+        while i < n
+            if let v = getIndex(raw, i)
+                out.push(Json(v))
+            i = i + 1
+        → out
+
+    /**
+     * The compact form: no space outside strings.
+     *
+     * aka: dumps, stringify, encode, serialize
+     */
+    pub fn toString() → str
+        → stringify(raw)

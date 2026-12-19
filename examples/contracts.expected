@@ -1,0 +1,6 @@
+isqrt(99) = 9
+isqrt requires n ≥ 0 (line 14)
+three laws hold
+∀ xs ∈ arbitrary<[int]>(): ∀ i ∈ [1, len(dedup(xs))[: dedup(xs)[i - 1] ≠ dedup(xs)[i] fails for xs = [0, 16, 16]
+balance 70
+Account.withdraw requires amount ≤ balance (line 52)

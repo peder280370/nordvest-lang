@@ -1,0 +1,13 @@
+fn f(x: int) → Result<str>
+    if x > 0
+        → Ok("hi")
+    → Err("bad")
+fn g(x: int) → Result<str>
+    let s = f(x)?
+    → Ok(s + "!")
+fn show(r: Result<str>) → str
+    match r
+        Ok(v):  → "ok:{v}"
+        Err(m): → "err:{m}"
+fn main()
+    print(show(g(0)))

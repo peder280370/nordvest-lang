@@ -1,0 +1,4 @@
+// Top-level claims are laws: property tests in `nv test`, theorems for clients in Lean.
+
+∀ xs ∈ arbitrary<[int]>(): xs.reversed().reversed() == xs
+∀ (xs, ys) ∈ arbitrary<([int], [int])>(): len(xs + ys) == len(xs) + len(ys)

@@ -23,12 +23,56 @@ class Formatter(private val asciiMode: Boolean = false) {
     private var indentLevel = 0
     private val indent get() = "    ".repeat(indentLevel)
 
-    fun format(file: SourceFile): String {
+    /** Comments not yet written, in source order. */
+    private val pending = ArrayDeque<nv.compiler.lexer.Comment>()
+    /** A comment that followed code on its line, waiting for that code's first output line. */
+    private var trailing: String? = null
+    /** Set while a doc comment or annotation is written, which a trailing comment must not attach to. */
+    private var holdTrailing = false
+
+    /**
+     * Writes the comments that come before source line [line]. One with a line to itself keeps its
+     * depth if that is deeper than the code that follows (a comment closing a block); a comment
+     * that followed code on line [line] itself is kept for the end of the next line written.
+     */
+    private fun comments(line: Int) {
+        if (line <= 0) return
+        trailing?.let { sb.append(indent).append(it).append("\n"); trailing = null }
+        while (pending.isNotEmpty() && pending.first().line < line) writeComment(pending.removeFirst())
+        if (pending.isNotEmpty() && pending.first().line == line && !pending.first().ownLine) trailing = pending.removeFirst().text
+    }
+
+    private fun writeComment(c: nv.compiler.lexer.Comment) {
+        val depth = if (c.ownLine) maxOf(indentLevel, (c.col - 1) / 4) else indentLevel
+        val lines = c.text.split('\n')
+        sb.append("    ".repeat(depth)).append(lines[0].trimEnd()).append("\n")
+        for (l in lines.drop(1)) sb.append(l.trimEnd()).append("\n")
+    }
+
+    /** Comments indented under the previous declaration belong above the blank lines that separate it from the next. */
+    private fun commentsClosing(line: Int) {
+        while (pending.isNotEmpty() && pending.first().line < line && pending.first().ownLine && pending.first().col > 1) writeComment(pending.removeFirst())
+    }
+
+    /**
+     * Formats [file]. [comments] are the comments the lexer found in it ([nv.compiler.lexer.Lexer.comments]);
+     * without them the output has none, since the syntax tree does not hold them.
+     */
+    fun format(file: SourceFile, comments: List<nv.compiler.lexer.Comment> = emptyList()): String {
         sb.clear()
         indentLevel = 0
+        pending.clear(); pending.addAll(comments.sortedBy { it.line })
+        trailing = null
 
         // Module declaration
+        file.docComment?.let {
+            val firstLine = (file.module?.span ?: file.imports.firstOrNull()?.span)?.start?.line ?: 0
+            // Comments above the doc comment stay above it.
+            while (pending.isNotEmpty() && pending.first().line < firstLine - it.lines().size) writeComment(pending.removeFirst())
+            formatDocComment(it)
+        }
         file.module?.let {
+            comments(it.span.start.line)
             appendLine("module ${it.name.text}")
             appendLine("")
         }
@@ -36,6 +80,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         // Import declarations
         if (file.imports.isNotEmpty()) {
             for (imp in file.imports) {
+                comments(imp.span.start.line)
                 formatImport(imp)
             }
             appendLine("")
@@ -45,6 +90,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         var first = true
         for (decl in file.declarations) {
             if (!first) {
+                commentsClosing(decl.span.start.line)
                 if (isTypeDecl(decl)) {
                     appendLine("")
                     appendLine("")
@@ -55,6 +101,10 @@ class Formatter(private val asciiMode: Boolean = false) {
             formatDecl(decl)
             first = false
         }
+
+        // Comments after the last declaration
+        trailing?.let { sb.append(it).append("\n"); trailing = null }
+        while (pending.isNotEmpty()) writeComment(pending.removeFirst())
 
         // Trailing newline
         val result = sb.toString()
@@ -68,6 +118,7 @@ class Formatter(private val asciiMode: Boolean = false) {
             sb.append("\n")
         } else {
             sb.append(line.trimEnd())
+            if (!holdTrailing) trailing?.let { sb.append("  ").append(it); trailing = null }
             sb.append("\n")
         }
     }
@@ -102,6 +153,7 @@ class Formatter(private val asciiMode: Boolean = false) {
     }
 
     private fun formatDecl(decl: Decl) {
+        comments(decl.span.start.line)
         when (decl) {
             is ModuleDecl      -> appendIndented("module ${decl.name.text}")
             is ImportDecl      -> formatImport(decl)
@@ -117,6 +169,8 @@ class Formatter(private val asciiMode: Boolean = false) {
             is EnumDecl        -> formatEnumDecl(decl)
             is ExtendDecl      -> formatExtendDecl(decl)
             is TypeAliasDecl   -> formatTypeAliasDecl(decl)
+            is InvariantDecl   -> appendIndented("invariant ${formatExpr(decl.condition)}")
+            is LawDecl         -> appendIndented(formatExpr(decl.claim))
             is LetDecl         -> formatLetDecl(decl)
             is VarDecl         -> formatVarDecl(decl)
             is FieldDecl       -> formatFieldDecl(decl)
@@ -135,9 +189,8 @@ class Formatter(private val asciiMode: Boolean = false) {
     }
 
     private fun formatAnnotations(annotations: List<NvAnnotation>) {
-        for (ann in annotations) {
-            appendIndented(formatAnnotation(ann))
-        }
+        holdTrailing = true
+        try { for (ann in annotations) appendIndented(formatAnnotation(ann)) } finally { holdTrailing = false }
     }
 
     private fun formatAnnotation(ann: NvAnnotation): String {
@@ -158,6 +211,11 @@ class Formatter(private val asciiMode: Boolean = false) {
 
     private fun formatDocComment(doc: String?) {
         doc ?: return
+        holdTrailing = true
+        try { writeDocComment(doc) } finally { holdTrailing = false }
+    }
+
+    private fun writeDocComment(doc: String) {
         val lines = doc.lines()
         if (lines.size == 1) {
             appendIndented("/** ${lines[0].trim()} */")
@@ -209,43 +267,69 @@ class Formatter(private val asciiMode: Boolean = false) {
         }})"
     }
 
-    private fun formatSuperTypes(types: List<TypeNode>): String {
+    private fun formatSuperTypes(types: List<TypeNode>, delegations: List<Pair<TypeNode, Expr>> = emptyList()): String {
         if (types.isEmpty()) return ""
-        return " : ${types.joinToString(", ") { formatType(it) }}"
+        return " : " + types.joinToString(", ") { t ->
+            val by = delegations.firstOrNull { it.first == t }?.second
+            formatType(t) + (if (by != null) " by ${formatExpr(by)}" else "")
+        }
     }
 
     // ── Function declarations ─────────────────────────────────────────────
 
     private fun formatFunctionDecl(decl: FunctionDecl) {
         formatDocComment(decl.docComment)
-        formatAnnotations(decl.annotations)
+        // `static fn` reaches the tree as an annotation; it is written back as the word.
+        formatAnnotations(decl.annotations.filter { it.name != "static" && it.name != "override" && it.name != "pure" })
         val vis = formatVisibility(decl.visibility)
-        val async = if (decl.isAsync) "async " else ""
+        val static = (if (decl.annotations.any { it.name == "pure" }) "pure " else "") +
+            (if (decl.annotations.any { it.name == "static" }) "static " else "") +
+            (if (decl.annotations.any { it.name == "override" }) "override " else "")
         val tps = formatTypeParams(decl.typeParams)
         val params = formatParams(decl.params)
         val ret = decl.returnType?.let { " ${arrow()} ${formatType(it)}" } ?: ""
         val throws = decl.throwsType?.let { " throws ${formatType(it)}" } ?: ""
-        appendIndented("${vis}${async}fn ${decl.name}${tps}${params}${ret}${throws}")
+        appendIndented("${vis}${static}fn ${decl.name}${tps}${params}${ret}${throws}")
         indentLevel++
+        for (c in decl.requires) { comments(c.span.start.line); appendIndented("requires ${formatExpr(c.condition)}") }
+        for (c in decl.ensures) { comments(c.span.start.line); appendIndented("ensures ${formatExpr(c.condition)}") }
+        for (x in decl.examples) formatExample(x)
         for (stmt in decl.body) formatStmt(stmt)
         indentLevel--
     }
 
+    private fun formatExample(x: Example) {
+        comments(x.span.start.line)
+        if (x.setup.isEmpty()) { appendIndented("example ${formatExpr(x.condition)}"); return }
+        appendIndented("example")
+        indentLevel++
+        for (s in x.setup) formatStmt(s)
+        comments(x.condition.span.start.line)
+        appendIndented(formatExpr(x.condition))
+        indentLevel--
+    }
+
     private fun formatFunctionSigDecl(decl: FunctionSignatureDecl) {
-        formatAnnotations(decl.annotations)
-        val vis = formatVisibility(decl.visibility)
-        val async = if (decl.isAsync) "async " else ""
+        formatAnnotations(decl.annotations.filter { it.name != "pure" })
+        val vis = formatVisibility(decl.visibility) + (if (decl.annotations.any { it.name == "pure" }) "pure " else "")
         val tps = formatTypeParams(decl.typeParams)
         val params = formatParams(decl.params)
         val ret = decl.returnType?.let { " ${arrow()} ${formatType(it)}" } ?: ""
         val throws = decl.throwsType?.let { " throws ${formatType(it)}" } ?: ""
-        appendIndented("${vis}${async}fn ${decl.name}${tps}${params}${ret}${throws}")
+        appendIndented("${vis}fn ${decl.name}${tps}${params}${ret}${throws}")
+        indentLevel++
+        for (c in decl.requires) { comments(c.span.start.line); appendIndented("requires ${formatExpr(c.condition)}") }
+        for (c in decl.ensures) { comments(c.span.start.line); appendIndented("ensures ${formatExpr(c.condition)}") }
+        for (x in decl.examples) formatExample(x)
+        indentLevel--
     }
 
     private fun formatComputedPropertyDecl(decl: ComputedPropertyDecl) {
-        formatAnnotations(decl.annotations)
+        // `model → T` is a line of its own kind: no `fn`, and no visibility to write.
+        val isModel = decl.annotations.any { it.name == "model" }
+        formatAnnotations(decl.annotations.filter { it.name != "model" })
         val vis = formatVisibility(decl.visibility)
-        appendIndented("${vis}fn ${decl.name} ${arrow()} ${formatType(decl.returnType)}")
+        appendIndented(if (isModel) "model ${arrow()} ${formatType(decl.returnType)}" else "${vis}fn ${decl.name} ${arrow()} ${formatType(decl.returnType)}")
         indentLevel++
         if (decl.setter != null) {
             appendIndented("get")
@@ -265,11 +349,10 @@ class Formatter(private val asciiMode: Boolean = false) {
     private fun formatSubscriptDecl(decl: SubscriptDecl) {
         formatAnnotations(decl.annotations)
         val vis = formatVisibility(decl.visibility)
-        val params = formatParams(decl.params)
+        val params = formatParams(decl.params + listOfNotNull(decl.setterValueParam))
         val ret = decl.returnType?.let { " ${arrow()} ${formatType(it)}" } ?: ""
-        val setterVal = decl.setterValueParam?.let { ", ${it.name}: ${formatType(it.type)}" } ?: ""
         if (decl.isSetter) {
-            appendIndented("${vis}fn []=${params}${setterVal}${ret}")
+            appendIndented("${vis}fn []=${params}${ret}")
         } else {
             appendIndented("${vis}fn []${params}${ret}")
         }
@@ -286,7 +369,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         val vis = formatVisibility(decl.visibility)
         val tps = formatTypeParams(decl.typeParams)
         val ctor = formatConstructorParams(decl.constructorParams)
-        val supers = formatSuperTypes(decl.superTypes)
+        val supers = formatSuperTypes(decl.superTypes, decl.delegations)
         val where = formatWhereClause(decl.whereClause)
         appendIndented("${vis}class ${decl.name}${tps}${ctor}${supers}${where}")
         indentLevel++
@@ -351,6 +434,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         appendIndented("${vis}sealed class ${decl.name}${tps}${supers}")
         indentLevel++
         for (v in decl.variants) {
+            comments(v.span.start.line)
             val params = if (v.params.isEmpty()) "" else formatConstructorParams(v.params)
             appendIndented("${v.name}${params}")
         }
@@ -365,6 +449,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         appendIndented("${vis}enum ${decl.name}${rawType}")
         indentLevel++
         for (case in decl.cases) {
+            comments(case.span.start.line)
             val raw = case.rawValue?.let { " = ${formatExpr(it)}" } ?: ""
             val assoc = if (case.associatedParams.isEmpty()) "" else formatConstructorParams(case.associatedParams)
             appendIndented("${case.name}${assoc}${raw}")
@@ -472,11 +557,13 @@ class Formatter(private val asciiMode: Boolean = false) {
     // ── Statements ────────────────────────────────────────────────────────
 
     private fun formatStmt(stmt: Stmt) {
+        comments(stmt.span.start.line)
         when (stmt) {
             is LetStmt -> {
                 val weak = if (stmt.isWeak) "weak " else ""
                 val binding = formatBinding(stmt.binding)
                 val typeAnn = stmt.typeAnnotation?.let { ": ${formatType(it)}" } ?: ""
+                if (appendWithSpawnBlock("${weak}let ${binding}${typeAnn} = ", stmt.initializer)) return
                 val init = stmt.initializer?.let { " = ${formatExpr(it)}" } ?: ""
                 appendIndented("${weak}let ${binding}${typeAnn}${init}")
             }
@@ -484,10 +571,12 @@ class Formatter(private val asciiMode: Boolean = false) {
                 val weak = if (stmt.isWeak) "weak " else ""
                 val binding = formatBinding(stmt.binding)
                 val typeAnn = stmt.typeAnnotation?.let { ": ${formatType(it)}" } ?: ""
+                if (appendWithSpawnBlock("${weak}var ${binding}${typeAnn} = ", stmt.initializer)) return
                 val init = stmt.initializer?.let { " = ${formatExpr(it)}" } ?: ""
                 appendIndented("${weak}var ${binding}${typeAnn}${init}")
             }
             is ReturnStmt -> {
+                if (appendWithSpawnBlock("${arrow()} ", stmt.value)) return
                 val value = stmt.value?.let { " ${formatExpr(it)}" } ?: ""
                 appendIndented("${arrow()}${value}")
             }
@@ -503,6 +592,7 @@ class Formatter(private val asciiMode: Boolean = false) {
                 val label = stmt.label?.let { "@$it " } ?: ""
                 appendIndented("${label}for ${formatBinding(stmt.binding)} in ${formatExpr(stmt.iterable)}")
                 indentLevel++
+                for (c in stmt.invariants) { comments(c.span.start.line); appendIndented("invariant ${formatExpr(c.condition)}") }
                 for (s in stmt.body) formatStmt(s)
                 indentLevel--
             }
@@ -510,10 +600,13 @@ class Formatter(private val asciiMode: Boolean = false) {
                 val label = stmt.label?.let { "@$it " } ?: ""
                 appendIndented("${label}while ${formatExpr(stmt.condition)}")
                 indentLevel++
+                for (c in stmt.invariants) { comments(c.span.start.line); appendIndented("invariant ${formatExpr(c.condition)}") }
+                stmt.decreases?.let { c -> comments(c.span.start.line); appendIndented("decreases ${formatExpr(c.condition)}") }
                 for (s in stmt.body) formatStmt(s)
                 indentLevel--
             }
             is MatchStmt -> formatMatchExprLines(stmt.expr)
+            is AssertStmt -> appendIndented("assert ${formatExpr(stmt.condition)}")
             is DeferStmt -> {
                 when (val body = stmt.body) {
                     is SingleStmtDefer -> appendIndented("defer ${formatStmtInline(body.stmt)}")
@@ -525,61 +618,43 @@ class Formatter(private val asciiMode: Boolean = false) {
                     }
                 }
             }
-            is TryCatchStmt -> {
-                appendIndented("try")
-                indentLevel++
-                for (s in stmt.tryBody) formatStmt(s)
-                indentLevel--
-                for (clause in stmt.catchClauses) {
-                    val typeAnn = clause.type?.let { ": ${formatType(it)}" } ?: ""
-                    appendIndented("catch ${clause.binding}${typeAnn}")
-                    indentLevel++
-                    for (s in clause.body) formatStmt(s)
-                    indentLevel--
-                }
-                stmt.finallyBody?.let { fb ->
-                    appendIndented("finally")
-                    indentLevel++
-                    for (s in fb) formatStmt(s)
-                    indentLevel--
-                }
-            }
             is ThrowStmt  -> appendIndented("throw ${formatExpr(stmt.expr)}")
-            is GoStmt -> {
+            is SpawnBlockStmt -> {
                 val caps = if (stmt.captureList.isEmpty()) "" else
-                    "[${stmt.captureList.joinToString(", ") { if (it.isCopy) "copy ${it.name}" else it.name }}] "
-                when (val body = stmt.body) {
-                    is GoBlockBody -> {
-                        appendIndented("go ${caps}")
-                        indentLevel++
-                        for (s in body.stmts) formatStmt(s)
-                        indentLevel--
-                    }
-                    is GoExprBody -> appendIndented("go ${caps}${formatExpr(body.expr)}")
-                }
+                    "[${stmt.captureList.joinToString(", ") { if (it.isCopy) "copy ${it.name}" else it.name }}]"
+                appendIndented("spawn $caps".trimEnd())
+                indentLevel++
+                for (s in stmt.body) formatStmt(s)
+                indentLevel--
             }
             is SpawnStmt  -> appendIndented("spawn ${formatExpr(stmt.expr)}")
+            is ParallelStmt -> {
+                appendIndented("parallel")
+                indentLevel++
+                for (s in stmt.body) formatStmt(s)
+                indentLevel--
+            }
             is SelectStmt -> {
                 appendIndented("select")
                 indentLevel++
                 for (arm in stmt.arms) {
+                    comments(arm.span.start.line)
                     when (arm) {
                         is ReceiveSelectArm -> {
-                            val binding = arm.binding?.let { "let $it = " } ?: ""
-                            appendIndented("${binding}<- ${formatExpr(arm.channel)}")
+                            appendIndented("${arm.binding ?: "_"} from ${formatExpr(arm.channel)}:")
                             indentLevel++
                             for (s in arm.body) formatStmt(s)
                             indentLevel--
                         }
                         is AfterSelectArm -> {
                             val dur = formatDuration(arm.duration)
-                            appendIndented("after $dur")
+                            appendIndented("after $dur:")
                             indentLevel++
                             for (s in arm.body) formatStmt(s)
                             indentLevel--
                         }
                         is DefaultSelectArm -> {
-                            appendIndented("default")
+                            appendIndented("default:")
                             indentLevel++
                             for (s in arm.body) formatStmt(s)
                             indentLevel--
@@ -601,11 +676,11 @@ class Formatter(private val asciiMode: Boolean = false) {
                 val feats = if (stmt.features.isEmpty()) "" else ", ${stmt.features.joinToString(", ")}"
                 appendIndented("@asm[${stmt.arch}${feats}]")
                 indentLevel++
-                for (instr in stmt.instructions) appendIndented(instr)
-                indentLevel--
+                for (instr in stmt.instructions) appendIndented("\"$instr\"")
                 if (stmt.clobbers.isNotEmpty()) {
-                    appendIndented("clobbers: ${stmt.clobbers.joinToString(", ")}")
+                    appendIndented("clobbers: [${stmt.clobbers.joinToString(", ") { "\"$it\"" }}]")
                 }
+                indentLevel--
             }
             is BytesStmt -> {
                 val hex = stmt.bytes.joinToString(", ") { "0x${it.toString(16).padStart(2, '0')}" }
@@ -625,10 +700,28 @@ class Formatter(private val asciiMode: Boolean = false) {
             }
             is AssignStmt -> {
                 val op = formatAssignOp(stmt.op)
+                if (appendWithSpawnBlock("${formatExpr(stmt.target)} $op ", stmt.value)) return
                 appendIndented("${formatExpr(stmt.target)} $op ${formatExpr(stmt.value)}")
             }
             is ExprStmt -> appendIndented(formatExpr(stmt.expr))
         }
+    }
+
+    /**
+     * `prefix spawn [captures]` followed by an indented block, when [value] is the block form of
+     * spawn. Returns false, writing nothing, for any other value.
+     */
+    private fun appendWithSpawnBlock(prefix: String, value: Expr?): Boolean {
+        val lambda = (value as? SpawnExpr)?.expr as? LambdaExpr ?: return false
+        val body = lambda.body as? BlockLambdaBody ?: return false
+        if (lambda.params.isNotEmpty()) return false
+        val caps = if (lambda.captureList.isEmpty()) "" else
+            " [${lambda.captureList.joinToString(", ") { if (it.isCopy) "copy ${it.name}" else it.name }}]"
+        appendIndented("${prefix}spawn${caps}")
+        indentLevel++
+        for (s in body.stmts) formatStmt(s)
+        indentLevel--
+        return true
     }
 
     private fun formatStmtInline(stmt: Stmt): String {
@@ -656,6 +749,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         for (s in stmt.thenBody) formatStmt(s)
         indentLevel--
         for (clause in stmt.elseIfClauses) {
+            comments(clause.span.start.line)
             val clauseBind = clause.letBinding?.let {
                 val typeAnn = it.typeAnnotation?.let { t -> ": ${formatType(t)}" } ?: ""
                 "let ${it.name}${typeAnn} = "
@@ -677,6 +771,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         appendIndented("match ${formatExpr(expr.subject)}")
         indentLevel++
         for (arm in expr.arms) {
+            comments(arm.span.start.line)
             val guard = arm.guard?.let { " if ${formatExpr(it)}" } ?: ""
             val pat = formatPattern(arm.pattern)
             when (val body = arm.body) {
@@ -712,12 +807,18 @@ class Formatter(private val asciiMode: Boolean = false) {
         AssignOp.MOD_ASSIGN     -> "%="
         AssignOp.AMP_ASSIGN     -> "&="
         AssignOp.PIPE_ASSIGN    -> "|="
-        AssignOp.XOR_ASSIGN     -> "⊕="
+        AssignOp.XOR_ASSIGN     -> if (asciiMode) "xor=" else "⊕="
         AssignOp.LSHIFT_ASSIGN  -> "<<="
         AssignOp.RSHIFT_ASSIGN  -> ">>="
     }
 
     // ── Expressions ───────────────────────────────────────────────────────
+
+    /** An expression on one line, as it is quoted in the message of a failed contract or claim. */
+    fun expression(expr: Expr): String = formatExpr(expr)
+
+    /** A loop or quantifier binding: `x` or `(a, b)`. */
+    fun binding(binding: Binding): String = formatBinding(binding)
 
     private fun formatExpr(expr: Expr): String = when (expr) {
         is IntLitExpr   -> expr.text
@@ -726,8 +827,8 @@ class Formatter(private val asciiMode: Boolean = false) {
         is NilExpr      -> "nil"
         is CharLitExpr  -> expr.text
         is RawStringExpr -> expr.text
-        is ConstPiExpr  -> "π"
-        is ConstInfExpr -> "∞"
+        is ConstPiExpr  -> if (asciiMode) "math.pi" else "π"
+        is ConstInfExpr -> if (asciiMode) "math.inf" else "∞"
         is ConstEExpr   -> "e"
         is IdentExpr    -> expr.name
         is WildcardExpr -> "_"
@@ -764,8 +865,9 @@ class Formatter(private val asciiMode: Boolean = false) {
                 val name = arg.name?.let { "$it: " } ?: ""
                 "$name${formatExpr(arg.expr)}"
             }
-            val trailing = expr.trailingLambda?.let { " ${formatLambdaInline(it)}" } ?: ""
-            "${callee}(${args})${trailing}"
+            val trailing = expr.trailingLambda?.let { " ${formatLambdaInline(it, trailing = true)}" } ?: ""
+            val typeArgs = if (expr.typeArgs.isEmpty()) "" else expr.typeArgs.joinToString(", ", "<", ">") { formatType(it) }
+            "${callee}${typeArgs}(${args})${trailing}"
         }
         is IndexExpr -> {
             val indices = expr.indices.joinToString(", ") { idx ->
@@ -782,8 +884,8 @@ class Formatter(private val asciiMode: Boolean = false) {
         is TypeTestExpr  -> "${formatExpr(expr.operand)} is ${formatType(expr.type)}"
         is SafeCastExpr  -> "${formatExpr(expr.operand)} as? ${formatType(expr.type)}"
         is ForceCastExpr -> "${formatExpr(expr.operand)} as! ${formatType(expr.type)}"
-        is AwaitExpr     -> "await ${formatExpr(expr.operand)}"
         is SpawnExpr     -> "spawn ${formatExpr(expr.expr)}"
+        is ParExpr       -> "${formatExpr(expr.iterable)} par"
 
         is InlineIfExpr -> {
             val sb2 = StringBuilder()
@@ -803,9 +905,9 @@ class Formatter(private val asciiMode: Boolean = false) {
         is RangeExpr -> {
             val (open, close) = when (expr.kind) {
                 RangeKind.CLOSED         -> Pair("[", "]")
-                RangeKind.HALF_OPEN_LEFT -> Pair("[", "[")
+                RangeKind.HALF_OPEN_RIGHT -> Pair("[", "[")
                 RangeKind.OPEN           -> Pair("]", "[")
-                RangeKind.HALF_OPEN_RIGHT -> Pair("]", "]")
+                RangeKind.HALF_OPEN_LEFT -> Pair("]", "]")
             }
             "${open}${formatExpr(expr.start)}, ${formatExpr(expr.end)}${close}"
         }
@@ -826,11 +928,13 @@ class Formatter(private val asciiMode: Boolean = false) {
                 QuantifierOp.PRODUCT -> if (asciiMode) "product" else "∏"
             }
             val bindPart = if (expr.binding != null && expr.iterable != null) {
-                " ${formatBinding(expr.binding)} ∈ ${formatExpr(expr.iterable)}:"
+                " ${formatBinding(expr.binding)} ${if (asciiMode) "in" else "∈"} ${formatExpr(expr.iterable)}:"
             } else ""
             val body = when (val b = expr.body) {
                 is InlineQuantifierBody -> " ${formatExpr(b.expr)}"
-                is BareIterableBody     -> " ${formatExpr(b.iterable)}"
+                // `sum xs` would read as two names, so in ASCII the short form is written out.
+                is BareIterableBody     -> if (asciiMode && bindPart.isEmpty()) " x in ${formatExpr(b.iterable)}: x"
+                                           else " ${formatExpr(b.iterable)}"
                 is BlockQuantifierBody  -> " { ... }" // inline repr
             }
             "${opStr}${bindPart}${body}"
@@ -853,11 +957,11 @@ class Formatter(private val asciiMode: Boolean = false) {
         }
     }
 
-    private fun formatLambdaInline(expr: LambdaExpr): String {
+    private fun formatLambdaInline(expr: LambdaExpr, trailing: Boolean = false): String {
         val caps = if (expr.captureList.isEmpty()) "" else
             "[${expr.captureList.joinToString(", ") { if (it.isCopy) "copy ${it.name}" else it.name }}] "
         val params = when {
-            expr.params.isEmpty() -> ""
+            expr.params.isEmpty() -> if (trailing) "" else "() "
             expr.params.size == 1 && expr.params[0].type == null -> "${expr.params[0].name} "
             else -> {
                 val ps = expr.params.joinToString(", ") { p ->
@@ -887,10 +991,11 @@ class Formatter(private val asciiMode: Boolean = false) {
     }
 
     private fun binaryOpPrecedence(op: BinaryOp): Int = when (op) {
+        BinaryOp.IMPLIES       -> 0
         BinaryOp.OR            -> 1
         BinaryOp.AND           -> 2
         BinaryOp.EQ, BinaryOp.NEQ, BinaryOp.LT, BinaryOp.GT,
-        BinaryOp.LEQ, BinaryOp.GEQ -> 3
+        BinaryOp.LEQ, BinaryOp.GEQ, BinaryOp.ELEM_OF, BinaryOp.NOT_ELEM_OF -> 3
         BinaryOp.NULL_COALESCE -> 4
         BinaryOp.BIT_OR        -> 5
         BinaryOp.BIT_XOR       -> 6
@@ -899,7 +1004,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         BinaryOp.PLUS, BinaryOp.MINUS -> 9
         BinaryOp.STAR, BinaryOp.SLASH, BinaryOp.INT_DIV, BinaryOp.MOD -> 10
         BinaryOp.POWER         -> 11
-        BinaryOp.PIPELINE      -> 0
+        BinaryOp.PIPELINE      -> -1
     }
 
     private fun formatBinaryOp(op: BinaryOp): String = when (op) {
@@ -912,11 +1017,14 @@ class Formatter(private val asciiMode: Boolean = false) {
         BinaryOp.POWER    -> "^"
         BinaryOp.BIT_AND  -> "&"
         BinaryOp.BIT_OR   -> "|"
-        BinaryOp.BIT_XOR  -> "⊕"
+        BinaryOp.BIT_XOR  -> if (asciiMode) "xor" else "⊕"
         BinaryOp.LSHIFT   -> "<<"
         BinaryOp.RSHIFT   -> ">>"
         BinaryOp.AND      -> and()
         BinaryOp.OR       -> or()
+        BinaryOp.IMPLIES  -> if (asciiMode) "==>" else "⇒"
+        BinaryOp.ELEM_OF  -> if (asciiMode) "in" else "∈"
+        BinaryOp.NOT_ELEM_OF -> if (asciiMode) "!in" else "∉"
         BinaryOp.EQ       -> "=="
         BinaryOp.NEQ      -> neq()
         BinaryOp.LT       -> "<"

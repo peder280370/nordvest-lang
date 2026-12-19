@@ -1,0 +1,28 @@
+// A Result that is dropped is a compile error (see CompileErrorTest); these are the ways to use one.
+// `_ = f()` says that the outcome does not matter.
+
+fn save(n: int) → Result<int, str>
+    if n < 0
+        → Err("negative")
+    → Ok(n)
+
+fn store(n: int) throws str → int
+    if n < 0
+        throw "negative"
+    → n
+
+fn both(n: int) → Result<int, str>
+    save(n)?                      // passed on
+    let m = store(n)?
+    → Ok(m + 1)
+
+fn main()
+    _ = save(-1)                  // discarded on purpose
+    _ = store(-1)
+    let r = save(2)
+    print(r.isOk())
+    match save(-2)
+        Ok(v): print(v)
+        Err(e): print(e)
+    print(both(3).unwrapOr(0))
+    print(both(-3).unwrapOr(0))

@@ -1,0 +1,45 @@
+// `model → T` in a class says what an object is, for its contracts: this queue is an array, a
+// head index and nothing else to its code, and a plain list of ints to anyone reasoning about it.
+// A model is read only in clauses (not in `requires`), so nothing that runs can depend on it.
+
+class IntQueue
+    var items: [int] = []
+    var head: int = 0
+
+    model → [int]
+        → items.drop(head)
+
+    invariant 0 ≤ head ∧ head ≤ len(items)
+
+    pub fn enqueue(item: int)
+        ensures model == old(model) + [item]
+        items.push(item)
+
+    pub fn dequeue() → int?
+        ensures model == old(model).drop(1)
+        if head ≥ len(items)
+            → nil
+        let x = items[head]
+        head = head + 1
+        → x
+
+    pub fn size() → int
+        ensures result == len(model)
+        → len(items) - head
+
+    // Wrong on purpose: it forgets the item, and its contract says so.
+    pub fn enqueueBroken(item: int)
+        ensures model == old(model) + [item]
+        head = head
+
+fn main()
+    let q = IntQueue()
+    q.enqueue(3)
+    q.enqueue(5)
+    q.enqueue(8)
+    print(q.size())
+    print(q.dequeue() ?? -1)
+    print(q.dequeue() ?? -1)
+    print(q.size())
+    print(panicMessage(() → q.enqueueBroken(9)) ?? "no panic")
+    print(q.dequeue() ?? -1, q.dequeue() ?? -1)

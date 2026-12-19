@@ -1,0 +1,25 @@
+// Mutex counter: WORKERS tasks each add to one shared counter ROUNDS times, taking a
+// mutex for every addition. Measures a contended lock.
+import std.concurrent
+
+let WORKERS = 8
+let ROUNDS = 2500000
+
+class Counter(var n: int)
+
+fn work(counter: Counter, lock: Mutex, finished: WaitGroup)
+    for i in [0, ROUNDS[
+        lock.lock()
+        counter.n += 1
+        lock.unlock()
+    finished.done()
+
+fn main()
+    let counter = Counter(0)
+    let lock = Mutex()
+    let finished = WaitGroup()
+    for i in [0, WORKERS[
+        finished.add(1)
+        spawn work(counter, lock, finished)
+    finished.wait()
+    println(counter.n)

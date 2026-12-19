@@ -1,0 +1,23 @@
+// Sieve of Eratosthenes: counts the primes up to LIMIT and prints the largest.
+import std.collections
+
+let LIMIT = 50000000
+
+fn main()
+    let composite = BitSet(LIMIT + 1)
+    var i = 2
+    while i * i <= LIMIT
+        if !composite[i]
+            var j = i * i
+            while j <= LIMIT
+                composite.add(j)
+                j += i
+        i += 1
+    var count = 0
+    var largest = 0
+    for n in [2, LIMIT]
+        if !composite[n]
+            count += 1
+            largest = n
+    println(count)
+    println(largest)

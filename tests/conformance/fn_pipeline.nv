@@ -1,0 +1,5 @@
+fn dbl(x: int) → int
+    → x * 2
+fn main()
+    let r = 2 |> dbl(_) |> dbl(_)
+    print("{r}")

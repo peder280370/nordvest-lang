@@ -1,0 +1,29 @@
+// Building an array it created, and a nullable result.
+
+pure fn squares(n: int) → [int]
+    requires n ≥ 0
+    ensures len(result) == n
+    var out: [int] = []
+    var i = 0
+    while i < n
+        invariant 0 ≤ i ∧ i ≤ n ∧ len(out) == i
+        decreases n - i
+        out.push(i * i)
+        i = i + 1
+    → out
+
+pure fn firstPositive(xs: [int]) → int?
+    ensures result ≠ nil ⇒ result > 0
+    for x in xs
+        invariant true
+        if x > 0
+            → x
+    → nil
+
+pure fn allPositive(xs: [int]) → bool
+    ensures result == (∀ x ∈ xs: x > 0)
+    for x in xs
+        invariant ∀ y ∈ seen: y > 0
+        if x ≤ 0
+            → false
+    → true

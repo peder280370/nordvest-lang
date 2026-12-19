@@ -1,0 +1,12 @@
+trimmed:    'Hello, Nordvest!'
+upper:      HELLO, NORDVEST!
+lower:      hello, nordvest!
+slice[7:12]: World
+indexOf 'World': 7
+contains 'World': yes
+startsWith 'Hello': yes
+endsWith '!': yes
+replace:    Hello, Nordvest!
+--------------------
+parseInt('42'): 42
+parseFloat('3.14'): 3.14

@@ -1,0 +1,5 @@
+record Pt(x: int, y: int)
+fn main()
+    let a = Pt(1, 2)
+    let b = Pt(1, 2)
+    print("{a == b}")

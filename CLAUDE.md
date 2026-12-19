@@ -1,205 +1,254 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for Claude Code (claude.ai/code) when working in this repository.
 
-## Repository State
+## What this is
 
-This repository is in **active development** — Phases 0–5 are complete (5.1–5.6 done). The bootstrap compiler (Kotlin) has 694 passing tests and produces working native binaries via LLVM IR. It includes an LSP server, canonical formatter, incremental compilation, package manager, and a real standard library (string, collections, I/O, fs, time, process, rand, hash, fmt, iter — all backed by inline LLVM IR runtime functions). Next up: Phase 6 — IDE Plugins.
+Nordvest is a statically typed, compiled, indentation-sensitive language with mathematical notation in the grammar. This repository holds the compiler (Kotlin, emits textual LLVM IR, links with Clang), its C runtime, the standard library (Nordvest source), the `nv` CLI, an IntelliJ plugin, and the design documents.
 
-Key documents:
-- `EXAMPLE.txt` — language design and feature examples (the authoritative source for syntax and semantics)
-- `PLAN.txt` — phased implementation roadmap, formal syntax specification outline, standard library design, and tooling plan
-- `IMPL.txt` — current implementation progress tracker (authoritative status for each phase item)
+**Status:** `PLAN.txt` milestones M1 to M7 are implemented: 122 of 122 programs in `tests/conformance/` and 26 of 26 examples pass on macOS arm64, and the conformance programs on Linux arm64 and x86_64. Memory is reclaimed by a collector in the runtime. The gaps are listed at the top of `IMPL.txt`; the large one is that nothing has been linked or run on Windows. The Kotlin compiler is the permanent implementation; self-hosting is not a goal. Portability to macOS, Linux and Windows is a goal (`PLAN.txt` section 4).
 
-## After Implementing a Substantial Feature
+| Document | Use it for |
+|---|---|
+| `IMPL.txt` | What runs today, feature by feature, each row backed by a conformance program. |
+| `PLAN.txt` | Goals, principles, architecture and where it departs from the decisions on record, portability rules, roadmap (M1–M10), design decisions. |
+| `EXAMPLE.txt` | Language design by example. Authoritative for intended syntax and semantics. |
+| `spec/language.md`, `spec/nv.peg` | Prose specification and PEG grammar. |
+| `spec/decisions/ADR-*.md` | Accepted decisions: garbage collection (ADR-004, which replaced the reference counting of ADR-001), proofs in Lean and library models (ADR-005, which also lists what `nv prove` does not do yet), what the language and its tools do for coding agents (ADR-006: diagnostics, the commands that answer questions, doc comments, one error model), UTF-8/Unicode policy, textual LLVM IR backend. |
+| `STDLIB_PLAN.md` | The sketch that milestone M5 followed: the library as classes (`File`, `Path`, `Regex`, …). |
 
-After completing any substantial feature (a new language construct, stdlib module, codegen pass, annotation, etc.), always:
+`EXAMPLE.txt` and the spec describe the language as designed. Not all of it runs. Check `IMPL.txt` before assuming a feature works: a row there is backed by a program that was run.
 
-1. Check every `.nv` file under `examples/` — compile each with `nv run` and confirm it runs without error
-2. If an example uses or could benefit from the new feature, update it to demonstrate the feature
-3. If an example fails to compile due to a pre-existing stub or missing feature, note it but do not fix unrelated issues
+## Commands
 
-## Language Overview
+```bash
+./gradlew build                 # compile everything and run all JUnit tests
+./gradlew :tools:fatJar         # build tools/build/libs/nv.jar, which ./nv needs
+./gradlew :tests:test --tests 'nv.tests.ParserTest'            # one test class
+./gradlew :tests:test --tests 'nv.tests.ParserTest.some name'  # one test
 
-Nordvest is a statically typed, compiled, indentation-sensitive language. Key distinguishing features:
-
-- **Mathematical notation as first-class syntax:** `∀ ∃ ∑ ∏ ∈ ∧ ∨ ¬ π e ∞ →` are part of the grammar, not library symbols
-- **Range notation:** `[a, b[` (half-open), `[a, b]` (closed), `]a, b[` (open) — mirrors mathematical interval notation
-- **Dual return syntax:** `→` and `->` are interchangeable; `→ expr` is a return statement
-- **Null safety:** nullable types with `?`, safe navigation `?.`, null-coalescing `??`, `if let`, `guard let`
-- **Result<T> with `?` propagation** for recoverable errors; checked exceptions (`throws`) for I/O
-- **Sealed classes** for discriminated unions; exhaustive `match`
-- **Extension functions** via `extend TypeName`; statically dispatched, no private field access
-- **Primary constructors** declared on the class line; body fields are per-instance initializers (not constructor args)
-- **Pipeline operator `|>`** with `_` as positional hole for the piped value
-- **Bitwise operators:** `&` `|` `~` `⊕`/`xor` `<<` `>>` — `^` is exponentiation, not XOR; `÷` is integer division; `//` is **always a comment**, never an operator
-- **Three-tier visibility:** `pub` (exported), `pub(pkg)` (package-internal), default (file-private)
-- **Computed properties:** `fn name → T` (no parameter list) distinguishes properties from methods; settable via `get`/`set` blocks
-- **Subscript operators:** `fn [](...)` and `fn []=(...)`  enable `obj[key]` / `obj[key] = val` on user types
-- **Lazy sequences:** `yield` in a `Sequence<T>`-returning function produces a generator; `Iterator`/`Iterable` interfaces use associated types
-- **Associated types** in interfaces: `type Item`; constraint form `where C.Item: Printable`
-- **Defer:** `defer stmt` runs LIFO when the enclosing scope exits
-- **Type casts:** `is` (smart cast — narrows type in then-branch), `as?` (explicit safe → T?), `as!` (forced, panics)
-- **Labeled loops:** `@label for/while`; `break @label` / `continue @label`
-- **Conditional compilation:** `@if(platform == "linux")` / `@else` at declaration scope; predicates `platform`, `arch`, `debug`, `release`, `feature("name")`
-- **Closure captures:** by-reference (RC) by default; `[name] x → expr` snapshots by value; `[copy name]` for `go` coroutines
-- **Raw strings:** `r"..."` (no escapes, no interpolation); `r"""..."""` multi-line
-- **Multi-file modules:** all `.nv` files in a directory sharing a `module` declaration form one module; subdirectories are sub-modules; `mod.nv` controls re-exports with `pub import`
-- **Value types:** `struct` is stack-allocated, copied on assignment, no RC overhead; `class` is reference-counted; `record` is immutable reference type
-- **Weak/unowned references:** `weak var x: T?` and `unowned let x: T` break RC cycles
-- **Map type:** `[K: V]` (e.g. `[str: int]`); map literal `["a": 1]`; empty map `[:]`
-- **Inline if:** `if cond then a else b` — no ternary `?:` operator
-- **No ternary operator:** `?` is only used for nullable types (`T?`) and Result propagation (`expr?`)
-- **async/await compile-time:** `await` is only valid inside `async fn`; calling async from non-async requires `spawn` or `go`
-- **throws sugar:** `fn f() throws E` desugars to `fn f() → Result<T, E>`; the two interoperate via `?` propagation
-- **Unsafe blocks:** `unsafe { }` required for `ptr<T>` operations in Nordvest code; `@c`/`@cpp` blocks are implicitly unsafe
-- **Derive annotations:** `@derive(traits)` auto-generates `Show`, `Eq`, `Compare`, `Hash`, `Copy`; `@derive(All)` is the shorthand for all five; `.copy(field: val)` for shallow-copy-with-override (requires `Copy`/`All`)
-- **`@builder`:** generates a Builder class and `.build { }` DSL block for complex construction; required fields validated at `.build()` time
-- **`@newtype`:** `@newtype struct T(U)` — zero-cost nominal wrapper; `.value` unwraps; auto-derives `Eq`/`Hash`/`Compare`/`Show` from the inner type
-- **`@lazy` fields:** `@lazy val/var field = expr` — computed once on first access (`val`) or recomputed after `nil` assignment (`var`); body fields only, not constructor params
-- **`by` delegation:** `class C : I by expr` delegates all methods of interface `I` to `expr`; C may override individually; statically dispatched
-- **`@config`:** `@config("prefix")` on a struct/record/class generates a static `.load(from: Config) → Result<T>` at compile time; fields with defaults are optional, non-nullable fields without defaults are required; `@config("prefix", reload: true)` enables hot-reload via `cfg.onReload { }`
-- **`@env`:** `@env("VAR_NAME")` on a field inside a `@config` struct binds a specific env var (wins over TOML); `@env("VAR_NAME", sensitive: true)` masks the value in `Show`, logs, and debug output; env names are auto-derived as `UPPER_SNAKE(prefix)_UPPER_SNAKE(field)` when `@env` is absent
-- **`std.config`:** `ConfigLoader.default()` merges env vars > `config.local.toml` > `config.{NV_ENV}.toml` > `config.toml` > defaults; `cfg.bind<T>()` calls the generated `.load()` and optionally `validate()`; `ConfigValue` supports `Duration` coercion from strings like `"30s"`
-
-## Implementation Plan Summary
-
-See `PLAN.txt` for full details. The four phases:
-
-1. **Phase 1 (bootstrap):** Kotlin implementation targeting LLVM IR — lexer with Unicode/INDENT handling, PEG parser, type checker, IR lowering. Delivers `nv run`, `nv build`.
-2. **Phase 2 (full features):** Async/await, channels, `@asm`/`@gpu`/`@extern`, complete stdlib. Delivers `nv test`, `nv doc`, `nv pkg`.
-3. **Phase 3 (tooling):** LSP server, canonical formatter, incremental compilation, package registry.
-4. **Phase 4 (self-hosting):** Rewrite `nv` in Nordvest; staged bootstrap K0 → nvcc0 → nvcc1 → nvcc2.
-
-## Planned `nv` CLI
-
-```
-nv run main.nv        # compile + run
-nv build main.nv      # compile to native binary
-nv test               # run tests
-nv fmt main.nv        # format source
-nv doc                # generate HTML/Markdown docs from /** */ doc comments
-nv pkg add <pkg>      # add a dependency
-nv new <name>         # scaffold a new project
+./nv run   file.nv              # compile and run
+./nv build file.nv [-o out] [--release] [-g] [--emit-llvm] [--contracts own|all|none] [--checked]
+./nv debug file.nv [args]       # build with -g and open lldb with nv_lldb.py loaded; --script prints its path
+./nv fmt   file.nv [--check] [--stdout] [--ascii]
+./nv check <path>… [--json]     # errors without building, and each todo() with the type it needs; a directory means every .nv file in it
+./nv outline <path>… [--pub] [--json]   # declarations without bodies: signatures, contracts, doc summaries
+./nv api [module | symbol] [--search word] [--json]   # the library: a module's declarations, or one in full
+./nv example [program | words]  # a conformance program for a feature, with what it prints
+./nv prove file.nv [--emit] [--assumptions] [--json]   # the pure functions as Lean 4, their contracts proved by Lean (needs elan)
+./nv explain [code]             # describe an error code such as type-mismatch, or list them
+./nv guide                      # a short reference to the language as it runs
+./nv test  [path]               # TAP output; runs @test functions, compile-checks other files
+./nv doc   [path] [--html]
+./nv doc --check <path>… | --std [module…]   # what the doc comments of public declarations lack
+./nv pkg   init | new <name> | add <pkg[@ver]> | install | list
+./nv lsp                        # LSP server on stdio
+./nv clean                      # delete .nv-cache/ in the current directory
+tests/conformance/run.sh        # every conformance program against its .expected
+tests/proofs/run.sh             # the hand-written Lean of tests/proofs (skips without Lean)
+examples/run.sh                 # every example; compares output where an .expected exists
+performance-tests/run.py        # time 19 problems in Nordvest, C and Java (not part of the build or CI)
 ```
 
-## Standard Library Modules (planned)
+- **Gradle needs JDK 21.** The wrapper is Gradle 8.12, which does not start on JDK 24 or newer, and the build pins a Java 21 toolchain. If the default `java` is newer, set `JAVA_HOME` to a JDK 21 for Gradle. `./nv` itself runs on any Java 21+.
+- **Clang must be on `PATH`** (LLVM 15 or newer: the IR uses opaque pointers). Tests that run binaries skip themselves when it is missing.
+- **Rebuild the JAR after any change to the compiler, the C runtime or `stdlib/std/`.** `./nv` runs the fat JAR, and the runtime and library travel inside it. `./gradlew build` does not build it.
+- **The caches key on the compiler build.** `nv run` and `nv build` cache IR in `./.nv-cache/`, and the compiled runtime lives in a per-user cache directory (`~/Library/Caches/nordvest`, `$XDG_CACHE_HOME/nordvest` or `%LOCALAPPDATA%\nordvest`). Both are rebuilt when the JAR changes. If a result looks stale anyway, `rm -rf .nv-cache`.
+- `GoldenFileTest` skips when `nv.jar` does not exist, so on a clean checkout build the JAR and run the tests again to exercise `tests/golden/`.
 
-`std.io`, `std.fs`, `std.math`, `std.string`, `std.collections`, `std.net.http`, `std.json`, `std.concurrent`, `std.test`, `std.gpu`, `std.ffi`, `std.process`, `std.time`, `std.log`, `std.crypto`, `std.encoding`, `std.net`, `std.compress`, `std.cli`, `std.regex`, `std.rand`, `std.hash`, `std.iter`, `std.net.url`, `std.fmt`, `std.uuid`, `std.bytes`, `std.config`, `std.sql`, `std.csv`, `std.xml`, `std.toml`, `std.unicode`, `std.bignum`, `std.archive`, `std.html`, `std.stats`, `std.mime`, `std.signal`, `std.template`, `std.debug`
+The IntelliJ plugin is a separate Gradle build with its own wrapper (Gradle 9.4.1): `cd ide/nv-intellij && ./gradlew runIde | test | buildPlugin`.
 
-## Key Syntax Reference
+## Architecture
+
+Gradle subprojects: `compiler` (library), `tools` (CLI, depends on compiler), `tests` (all compiler and CLI tests, depends on both).
+
+`Compiler.compile(source, path, targetArch, testMode, debugInfo)` in `compiler/src/main/kotlin/nv/compiler/Compiler.kt` runs the pipeline on a program and the files it imports, and returns `CompileResult.IrSuccess(llvmIr, dependencies, hasMain)` or `Failure(errors)`:
+
+| Stage | Package | Notes |
+|---|---|---|
+| Lexer | `lexer/` | Unicode-aware; synthesises INDENT/DEDENT; decides whether a `[` closes an interval such as `[a, b[`. |
+| Parser | `parser/` | Hand-written recursive descent producing the AST in `Ast.kt`. Results are `Success`, `Recovered` or `Failure`. `AstPrinter` gives the S-expression form used by parse golden tests. |
+| Elaborator | `nir/` | Name resolution, type inference and checking, exhaustiveness, desugaring, in one pass. `Elaborator.kt` holds declarations and scopes; `ElabStmt.kt`, `ElabExpr.kt`, `ElabCall.kt` and `ElabUnsafe.kt` are extension functions over it. Output is NIR (`Tree.kt`, types in `Types.kt`). |
+| Emitter | `backend/LlvmEmitter.kt` | Translates NIR to one `.ll` module as text. |
+| Toolchain | `backend/Toolchain.kt` | Compiles the C runtime once per compiler build, then links each program with Clang. |
+| Formatter | `format/` | Used by `nv fmt` and LSP formatting. Comments are not in the AST: pass `Lexer.comments` to `Formatter.format` or they are lost. |
+
+Things that are not obvious from the file list:
+
+- **The runtime is C**, in `compiler/src/main/resources/nv/runtime/`: `nv_gc.c` (the heap and its collector), `nv_core.c` (strings, arrays, maps, printing, dispatch), `nv_std.c` (methods, test runner), `nv_conc.c` (tasks, channels, generators), `nv_lib.c` (files, processes, time, JSON, hashes, …), `nv_regex.c`. Only `nv_platform_posix.c` and `nv_platform_win32.c` may include system headers; everything else uses the C standard library and `nv_platform.h`.
+- **The library is Nordvest source.** `stdlib/std/*.nv` is packed into the JAR. A module is loaded on `import std.x`, or when a program first uses a name the module defines (an index of names is built by regular expression in `Compiler.kt`). Library function bodies are elaborated only when called. Inside a class a bare name means the method, so library classes call `_name` duplicates of their `@extern` functions.
+- **One representation per type.** `int`, `char`, enums and type parameters are `i64`; `float` is `double`; `bool` is `i1`; everything else is a pointer to a heap object with a header. `T?` of a reference is that reference or null; of anything else (a number, a bool, an enum, another nullable) it is null or a box. For a type parameter the descriptor decides at run time: `optKind` in `Elaborator.kt` and `nv_some` / `nv_opt_value` in the runtime hold the one rule, so a type parameter's descriptor must be right, and a runtime function that returns a `T?` builds it with `nv_some`. Where a `T?` of a number comes straight from a runtime call and is taken apart at once (`??`, `if let`, `guard let`, `for`), `taken` in `Elaborator.kt` calls the function's `_into` twin instead, which writes the value to a local and returns whether there was one; the names with a twin are in `INTO`. Generics are erased, with type descriptors as hidden arguments. Dynamic calls go through per-type method tables of word-ABI thunks.
+- **`@extern` ABI.** A symbol starting with `nv_` uses the runtime's types. Any other symbol is foreign: `str` crosses as `char*` and a nullable reference as a pointer that may be NULL.
+- **Memory is collected** by `nv_gc.c`: conservative, non-moving, stop-the-world mark-and-sweep. The compiler tells it nothing except where the module's globals are (`nv_gc_add_root`, emitted in `main`). Any word that looks like an address into a block keeps the block alive, so runtime C code may hold objects in locals. Rules for runtime code: allocate with `nv_alloc` (may hold references), `nv_alloc_atomic` (holds none: strings) or `nv_alloc_final` (has a finaliser: tasks, channels); never store an object's only reference in `malloc` memory, a C `static` or a thread-local, which are not scanned unless registered as a root; `free` is for `malloc` memory only, `nv_free` for the rest. While the world is stopped the collector must not call `malloc` or `free`. `NV_GC=stress` collects at every allocation: run the tests that way after touching the runtime. `NV_GC=off` and `NV_GC_STATS=1` also exist. The `rc` field of the object header is unused.
+- **Array indexing is emitted inline** (`arrayElement` in `LlvmEmitter.kt`), with the layout of `NvArray` written into the emitter: change the struct and the emitter together. An innermost counted loop that calls nothing is emitted twice (`hoistPlan` and `emitHoisted`): one test in front decides between a copy without bounds checks, which Clang can vectorise, and the original. A new NIR node must be added to `hoistPlan`'s walk only if it cannot shorten or replace an array; unknown nodes rule the loop out. Loads and stores carry `!tbaa` tags (`tbaa` in the emitter): word *k* of any object is one kind, array elements another, and kinds never overlap. Code that reads or writes object memory any other way (a new inline primitive, say) must leave its accesses untagged.
+- **Editor tooling asks the elaborator.** `Compiler.analyze(source, path)` returns errors, the type of each expression, where each name is declared and the members of each type (`nir/Analysis.kt`). `LspServer.kt` uses nothing else. There is no second front end.
+- **C inside a program.** An `@c` or `@cpp` block becomes a C function, and `@include` a header line, in a companion C file that `backend/CCompanion.kt` writes as comment lines at the top of the `.ll` module; `Toolchain.link` extracts and compiles it. The lexer hands the block over raw (`C_SOURCE`).
+- **Contracts and claims.** `nir/ElabContract.kt` holds them. `requires` checks are statements at the top of the function's NIR; `ensures` checks and class invariants are an `FnExit` on the `Fn`, which the emitter runs at every `SReturn`; `old(e)` is a local set between the two (`oldSink`). Loop invariants are checks before the loop and in the `step` of its `SWhile`; with `seen` or `rest` the `for` is rewritten over an array (`forWithInvariants`). An `example` clause or a top-level claim (`LawDecl`) becomes a function with a `Checked` as its `decl`, marked as a test and removed from the program unless `testMode`. An `@extern` declaration with clauses becomes a body that calls a twin holding the C symbol (`FnInfo.unchecked`). `Compiler.compile(release = true)` leaves all of it out: every check list is empty then, so the loops reach `hoistPlan` unchanged. A `∀` statement is lowered by `claim` in `ElabStmt.kt`: a loop, or over `arbitrary<T>()` a call to `nv_claim` with a generator tree built by `generatorOf` and the condition as a closure. Generation, shrinking and caught panics are at the end of `nv_std.c`.
+- **Purity, models and which clauses run.** `pure fn` reaches the tree as an annotation named `pure`, and `nir/Purity.kt` checks it after elaboration, over the NIR, so it sees what each call resolved to; a runtime function is pure unless `runtimeEffect` lists it. `model → T` in a class is a `ComputedPropertyDecl` with a `model` annotation; `Elaborator.clause` says which kind of clause is being elaborated, and `modelUse` refuses a read anywhere else. `checksOn(word)` in `ElabContract.kt` decides whether a clause runs: all of them in the program's files, only `requires` in a dependency (`<std>/…` or `.nv-packages/`), unless `--contracts all` or `none`. `--checked` sets `Program.checked`, and the emitter then uses the `with.overflow` intrinsics for `+ - *` and negation on `int`.
+- **`nv prove`.** `Compiler.lean` runs the front end as for `nv test` with an `Analysis` that keeps expression types for every file, and `lean/LeanEmitter.kt` writes Lean from the syntax tree: one function at a time, callees first, and a construct with no model throws `NotProvable`, which leaves that function out with the reason. A class of the file that states a `model` is also written from its body (`classBody` and `method`): the fields as `structure C.Impl`, each pure method as a definition that returns the object beside its value, with `Impl` in the emitter's state saying which fields the method changes; a client of the class never sees it and still reasons from the contract. `tools/Prove.kt` builds the prelude (`resources/nv/lean/`) once per compiler build in the cache directory, runs `lake env lean`, and sorts Lean's messages by the lines of each item. The rules of the translation are in `tests/proofs/README.md`; change the prelude, the emitter and that list together, and run `LeanProofTest`.
+- **Diagnostics.** The parser keeps the first error on each line and rewrites it when the tokens around it are another language's idiom (`reported` and `foreignIdiom` in `Parser.kt`). A file with syntax errors is still elaborated: `Compiler.front` passes the lines the parser reported on (`damaged`), the elaborator leaves statements on those lines out, and a name whose declaration failed is `poisoned`, so that using it raises `FOLLOWS_FROM_AN_ERROR`, which is never shown. New messages go in `DiagnosticsTest`.
+- **Error codes.** Every `CompileError` has a `code`, a short name. `err(message, span)` gives none: `ErrorCodes.of` in `Diagnostics.kt` derives it from the message by a table of patterns, so a new kind of error needs a pattern there and an entry in `ErrorCodes.explanations` (text, a wrong program, the right one), which `ErrorCodeTest` compiles. To carry more than a message, throw `ElabError` with `code`, `expected`/`found` or a `fix` (a `Suggestion`: spans and their replacement). A fix must be safe to apply without judgement; `ErrorCodeTest` applies them and compiles the result.
+- **Outlines and doc comments.** `doc/Outline.kt` gives a file as declarations without bodies (`OutlineEntry`), from the syntax tree for structure and the source lines for the text. `nv outline`, `nv api`, `nv doc` and the lint `nv doc --check` (`Outline.lint`) all read it; the commands are in `tools/Api.kt`. A doc comment reaches the parser only as the first thing in a file: anywhere else the lexer keeps `/** … */` with the comments, and the outline finds it there by the line it ends on. `DocComment` holds the fixed shape (summary, paragraphs, then the fields `nil:` `Err:` `panics:` `aka:` `see:`). `OutlineTest` keeps every public declaration of the 17 library modules documented: a new library function needs a summary, and `nil:` or `Err:` if it can fail. The LSP's hover reads the same outline (`declarationAt`), and `Aka` in that file gives "did you mean" the names of `aka:` fields when nothing is close by spelling.
+- **`nv example`.** `compiler/build.gradle.kts` packs `tests/conformance/` and `IMPL.txt` into the JAR; `doc/Examples.kt` finds a program through the rows of `IMPL.txt` that name it in their right-hand column, so that column is read by a tool.
+- **ASCII spellings.** `forall`, `exists`, `sum`, `product` (`quantifierWord` in `Parser.kt`) and `div` (`atDivWord`) are recognised by the parser where they can only be that; `!in` and `xor=` by the lexer. A new symbol needs an ASCII form in the lexer or parser and in `Formatter` (`asciiMode`); `FormatterCommentTest` formats every conformance program and example to ASCII and reads it back.
+- **The guide.** `nv guide` prints `compiler/src/main/resources/nv/guide.md`. Each `nv` block in it is a whole program followed by an `output` block, and `GuideTest` runs them. Change the guide when the language changes, and take the output from a run.
+- **Panic traces.** Unless built with `--release`, each function links a frame `{ caller's frame, { name, file }, line }` into the thread-local `nv_trace_top` on entry, stores the line at each `SLine`, and unlinks before every `ret` (`beginTrace` and `endTrace` in `LlvmEmitter.kt`; `NvFrame` and `print_trace` in the runtime). Runtime code that leaves a function by `longjmp` must put `nv_trace_top` back, as `call_caught` does.
+- **Debug information.** With `debugInfo`, the emitter gives each function a `DISubprogram`, each statement its line, and each named variable a `dbg.declare` on its slot (`debugVar` in `LlvmEmitter.kt`); `backend/DebugTypes.kt` describes the types. A reference type is a typedef, under its Nordvest name, of a pointer to a structure named `nv.<type>`: that prefix is what `nv/runtime/nv_lldb.py` recognises. The script reads strings from memory and calls `nv_debug_describe` in the stopped process for everything else. Lambdas have no source position and so no debug information. `DebuggerTest` runs lldb.
+- **`testMode`** drops the user `main()` and emits a TAP runner over the `@test` functions. `nv test` uses it for files containing `@test`.
+- **The CLI and LSP live in `tools/`**: `Main.kt` (commands, cache, `nv.pkg` handling) and `LspServer.kt` (diagnostics, hover, definition, references, completion, formatting; no rename).
+
+### Adding a runtime-backed library function
+
+1. Write the C function in the matching `nv_*.c`, with its prototype in `nv_runtime.h` if other files need it. Anything that needs the operating system goes through a new `nv_plat_…` function implemented in both platform files.
+2. Declare it in `stdlib/std/<module>.nv` with `@extern(fn: "nv_…")` and a doc comment (a summary, and a `nil:` or `Err:` field if it returns `T?` or a `Result`; `./nv doc --check --std <module>` says what is missing), and wrap it in a class method where the module has a class.
+3. A new module also needs its name in `STD_MODULES` (`nir/Elaborator.kt`).
+4. Add a conformance program, and tests to `tests/src/test/kotlin/nv/tests/<Module>RuntimeTest.kt`.
+
+## Tests
+
+All compiler tests are in `tests/src/test/kotlin/nv/tests/` (JUnit 5; 1162 tests, all passing, in December 2026). Extend `NvCompilerTestBase` and use `compileOk(src)` to get IR, `compileErrors(src)` to get messages, and `runProgramOrSkip(ir)` to link with Clang and capture stdout. Test behaviour, not the text of the IR; `runtimeDefines(name)` checks that the C runtime has a function.
+
+- `tests/conformance/<area>_<feature>.nv` with `.expected`: one small program per feature, run by `tests/conformance/run.sh` (a script, also run in CI; all pass). `examples/run.sh` does the same for the examples that have an `.expected` file. This is the measure of progress. `CompileErrorTest` holds the programs that must be rejected. Add the conformance program before implementing or fixing a feature.
+- `tests/golden/<name>/<name>.nv` with a sibling `.expected`: `GoldenFileTest` runs `nv run` and compares stdout.
+- `tests/parse/<name>.nv` with `<name>.ast.expected`: `ParseGoldenTest` compares `AstPrinter` output. A missing `.expected` file is written on the first run, so review it before committing.
+
+## Conventions
+
+- **Name things after what they are, never after a phase.** `HashRuntime`, `StmtEmitter`, `RegexRuntimeTest`; not `Phase5Runtime`. (`Phase3Test.kt` and `Phase4Test.kt` are older files that predate this rule.)
+- **After any substantial feature** (language construct, stdlib module, codegen pass, annotation):
+  1. Run `examples/run.sh` and confirm every example passes (`--record` rewrites the `.expected` files after an intended change).
+  2. Update any example that uses or could demonstrate the feature.
+  3. If an example fails because of an unrelated stub or missing feature, note it and leave it.
+  4. Run `tests/conformance/run.sh` and update `IMPL.txt`: the rows that changed and the counts at the top.
+- **A mistake you make while writing Nordvest is a finding.** When a program you wrote (an example, a test, a library function) fails to compile or runs wrongly because you guessed the language or the library wrong, fix the program, and then ask what would have stopped the next writer making the same mistake (ADR-006). Usually one of these, in the order they pay:
+  1. The error did not say what to write instead: improve the message, add a recogniser for the habit (`foreignIdiom` in `Parser.kt`), a fix, or an `nv explain` entry (`Diagnostics.kt`), with a case in `DiagnosticsTest`.
+  2. There was no error at all and the program did the wrong thing: that is the worst kind. Say so to the user; it may need a language decision (`PLAN.txt` section 6).
+  3. The right name was not found: add it to the `aka:` field of the library declaration, or to the alias lists in `ElabCall.kt`.
+  4. The doc comment was missing what mattered (when it gives nil, what it panics on): fix the comment, and `nv doc --check` if the gap is a kind the lint could catch.
+  5. `nv guide` was silent or misleading on the point: add it to the table of differences at its top, with a program that `GuideTest` runs.
+
+  Make the change when it is small and plainly right; otherwise mention the mistake and the proposed change at the end of the task. Do not let it pass unremarked: you are the kind of writer these tools are for, so each mistake is a free test of them.
+- A feature is done when its conformance program prints the right output. Parsing and type-checking alone is not done.
+- If codegen cannot compile a construct, emit a compile error. Never emit a placeholder that runs.
+- Keep platform-specific code out of the compiler and, once the C runtime exists, inside the platform layer only (`PLAN.txt` section 4).
+- Keep `README.md` and this file in step with `IMPL.txt` when a milestone completes.
+
+## Known limitations
+
+`IMPL.txt` is the full list. The ones most likely to bite when writing examples or tests:
+
+| Limitation | Workaround |
+|---|---|
+| `{` in a string always starts interpolation; `{}` and `{3}` do not parse as text | `\{`, or a raw string `r"…"` (always for regular expressions) |
+| `@asm` instructions must be quoted strings; operands are `{name}`, the result `{ret}` | See `examples/fast_math.nv` |
+| A spawned block cannot capture a `var` | `spawn [copy name]`, or pass the value to a function: `spawn f(name)` |
+| `fn f() → T → expr` on one line does not parse | Put the body on the next line |
+| A generic class cannot have a `static fn` | A top-level function |
+| After a `nil:` arm, a binding arm is still nullable | `if let`, or `??` |
+| A SIMD vector cannot go into an array, field or closure | `.store(array, i)` or `.toArray()` |
+| An `@c` block takes only `int`, `float`, `bool`, `char`, `str`, `ptr<T>`, `[int]` and `[float]` variables | Pass the parts of anything else as separate variables |
+| Memory from `malloc` (through `@extern` or in an `@c` block) is not scanned by the collector | Keep a Nordvest variable pointing at any object C code still uses |
+| `GpuBuffer` and the parked library modules are compile errors | — |
+
+`e` and `π` are constants, but a local binding named `e` hides the constant. `xor` is reserved. `static`, `override`, `get` and `set` are words only where the grammar needs them.
+
+## Language reference
+
+Points that are easy to get wrong:
+
+- `→` and `->` are interchangeable. `→ expr` as a statement is a return.
+- `^` is exponentiation. XOR is `⊕` or `xor`. Integer division is `÷`. `//` is **always** a comment.
+- There is no ternary operator. Use `if cond then a else b`. `?` means only nullable type (`T?`) or Result propagation (`expr?`).
+- Ranges follow interval notation: `[a, b]` closed, `[a, b[` half-open, `]a, b[` open. Where something is iterated (`for`, `∈`, comprehensions) `[a, b]` is the closed range; elsewhere it is a two-element array. `xs[i, j]` and `s[i, j]` are closed slices.
+- `struct` is a value type copied on assignment. `class` is a reference type. `record` is an immutable reference type with generated `==` and hash. All are garbage-collected; nothing runs when an object is reclaimed, so resources are released with `defer`.
+- Primary constructors go on the declaration line. Fields in the body are per-instance initialisers, not constructor arguments.
+- `fn name → T` with no parameter list is a computed property. `fn [](…)` and `fn []=(…)` define subscripts. `static fn` belongs to the type: `Type.name(…)`.
+- Visibility: `pub` (exported), `pub(pkg)` (the files of one directory), default (file-private). It applies to functions, types, fields and methods, so a library type needs `pub` on what other files touch.
+- `override fn` is required to replace a superclass method and is an error when it replaces nothing. A function with a return type must return on every path. `x!` on a value that cannot be nil is an error.
+- Map type is `[K: V]`, literal `["a": 1]`, empty `[:]`.
+- `fn f() throws E → T` is sugar for `→ Result<T, E>`; both work with `?`.
+- Concurrency: functions are not split into sync and async kinds, and waiting calls block their task. Use `par` after the collection of a quantifier, comprehension or `for` (`∑ x ∈ xs par: f(x)`), `spawn f()` returning `Task<T>` with `.wait()`, a `parallel` block that joins everything spawned inside it, and channels with `select` (`v from ch:`, `after 50ms:`, `default:`). `ch.receive()` gives `T?`, nil once the channel is closed and empty. `async`, `await` and `go` are not syntax.
+- Closures capture by reference. `[name] x → expr` snapshots by value; `spawn [copy name]` is required to capture a `var` in a spawned block. `spawn f(x)` snapshots the variables in its arguments by itself.
+- `is` smart-casts in the then-branch. `as?` gives `T?`. `as!` panics on failure.
+- `unsafe` followed by an indented block is required to read, write or offset a `ptr<T>`; casts are `p as! ptr<int>`. `@c` and `@cpp` followed by an indented block hold C or C++ that sees the variables it names; `@include("x.h")` compiles a header in. SIMD vectors (`f64x4`, `i64x2`, …) need no `unsafe`.
+- Annotations: `@derive(Show, Eq, Compare, Hash, Copy)` or `@derive(All)`, where `.copy(field: v)` needs `Copy`; `@builder` generates `Type.build` with an indented field block; `@newtype struct T(U)` with `.value`; `@lazy val/var` on body fields only; `class C : I by expr` for delegation; `@config("prefix")` generates `T.configLoad() → Result<T, str>` from environment variables, with `@env("VAR", sensitive: true)` on fields (both are to move from the compiler into `std.config`, `PLAN.txt` D3); `@if(platform == "linux")` / `@else` for conditional compilation; `@test` marks test functions.
+- `pure fn` has no effect outside what it is given (no I/O, changing globals, tasks, `unsafe`, or calls to functions not declared `pure`); it may change what it made or was passed. `model → T` followed by an indented body, in a class, says what an object is for its contracts, and only clauses other than `requires` may read it. In a library, write `ensures model == …` and `ensures result == …` on each method: that is what `nv prove` reasons with. Make the methods `pure`, and state what the fields must satisfy as a class `invariant`: `nv prove` on the library's file then proves each body against the model (`nv prove stdlib/std/collections.nv` must stay fully proved).
+- `+ - *` on `int` wrap; `a.wrappingAdd(b)` says so, `a.checkedAdd(b)` gives `int?`; `--checked` makes the plain operators panic.
+- Contracts: `requires cond`, `ensures cond` and `example cond` lines open a function body, with `result` for the value returned and `old(e)` for what `e` was on entry; a declaration without a body takes them as an indented block. `invariant cond` and `decreases e` open a loop body (`seen` and `rest` in a `for` invariant); `invariant cond` in a class body holds after construction and every `pub` method; `assert cond` is a statement. Checked at run time, dropped by `nv build --release`; examples run under `nv test` only. All the words are contextual.
+- There is no `try` / `catch` / `finally` (the words are reserved and are the error `no-try-catch`): `match` on the `Result`, or `?`. `throw e` is `Err(e)` and needs a function that is declared `throws` or returns a `Result`.
+- A `Result` that is dropped is a compile error; `_ = f()` discards one on purpose. `todo()` has whatever type its place needs and panics if reached; `nv check` lists each with that type.
+- Every symbol has an ASCII spelling that `nv fmt` turns into the symbol: `forall x in xs: p`, `exists`, `sum`, `product`, `div`, `!in`, `==>`, `xor`, `math.pi`, `math.inf`. The quantifier words and `div` are names anywhere else.
+- After `in`, `["a", "b"]` (elements written as strings, floats, tuples, arrays) is the array; `[a, b]` with two names is the interval.
+- `x ∈ xs` / `x ∉ xs` (`in`, `!in`) are conditions; after `∈`, `[a, b]` is the interval for a number or char. `p ⇒ q` (`==>`) binds looser than `∨`.
+- `÷` rounds down and `%` truncates, so they disagree for operands of different sign; `/` on two ints gives a float.
+- A `∀ x ∈ xs: p` statement is a claim and panics with a counterexample; at the top level of a file it is a law that `nv test` runs; as the last line of a function declared `→ bool` it is the value. `arbitrary<T>()` (compiler builtin, `count:` optional) gives values to claim over, and the counterexample is shrunk. `panicMessage(() → f())` and `assertPanics` in `std.test` catch a panic.
+- Also in the language: `|>` with `_` as the hole, `defer`, labelled loops (`@outer for …`, `break @outer`), `weak var` / `unowned let` (accepted, ordinary references), raw strings `r"…"` and `r"""…"""`, associated types in interfaces (`type Item`, `where C.Item: Printable`).
 
 ```
-// Variables
-let x = 42          // immutable, type inferred
-var y: int = 0      // mutable
+let x = 42                         // immutable, inferred
+var y: int = 0                     // mutable
 
-// Functions — return type optional when inferred from → expr
 fn square(x: float) → float
     → x * x
 
-// Inline if (no ternary operator)
 let abs = x → if x < 0.0 then -x else x
-
-// Lambda
 [1, 2, 3].map(x → x * 2)
 
-// Nullable + weak references
 fn find(id: int) → User?
 let name = user?.name ?? "Guest"
-weak var delegate: Listener?   // does not keep delegate alive
 
-// Pattern matching (exhaustive)
 match value
     0:       → "zero"
     [1, 9]:  → "small"
     _:       → "other"
 
-// Sealed class
 sealed class Shape
     Circle(radius: float)
     Rect(w: float, h: float)
 
-// is smart cast — narrows type in then-branch
 if shape is Circle
-    print(shape.radius)   // shape is Circle here
+    print(shape.radius)            // shape is Circle here
 
-// Value types
-struct Vec2(x: float, y: float)   // stack-allocated, copied on assignment
-record Point(x: float, y: float)  // immutable reference type, auto ==/hash
+struct Vec2(x: float, y: float)
+record Point(x: float, y: float)
 
-// Result propagation; throws as sugar
 fn compute(s: str) → Result<float>
-    let n = parseInt(s)?    // propagates Err upward
+    let n = parseInt(s)?           // propagates Err
     → Ok(n.toFloat())
 
-fn readFile(path: str) throws IOError → str   // sugar for → Result<str, IOError>
-
-// Map type and literal
 let scores: [str: int] = ["Alice": 95, "Bob": 87]
-let empty: [str: int] = [:]
-
-// Integer division — ÷ only; // is always a comment
 let half = n ÷ 2
 
-// Mathematical quantifiers
 → ∀ x ∈ values: x > 0.0
 → ∑ x ∈ values: x^2
 
-// Modules
 module myapp.geometry
 import std.math
 pub class Vector2D(pub x: float, pub y: float)
 
-// Derive annotations
-@derive(All)                              // Show Eq Compare Hash Copy
-struct Point(x: float, y: float)
-let p2 = p1.copy(y: 9.0)                 // requires Copy or All
+@derive(All)
+struct P(x: float, y: float)
+let p2 = p1.copy(y: 9.0)
 
-@derive(Show, Eq, Hash)
-class Color(pub r: int, pub g: int, pub b: int)
-
-// Builder
 @builder
-class Request(url: str, method: str = "GET", timeout: Duration = Duration.seconds(30))
+class Request(url: str, method: str = "GET")
 let req = Request.build
     url    = "https://example.com"
     method = "POST"
 
-// Newtype — zero-cost nominal wrapper
 @newtype struct UserId(int)
-@newtype struct Seconds(float)
-let id: UserId = UserId(42)
-let raw: int   = id.value
+let raw: int = UserId(42).value
 
-// Lazy fields
-class Parser(source: str)
-    @lazy val tokens: [Token] = tokenize(source)
-
-// by delegation
 class LoggingList<T>(inner: MutableList<T>) : MutableList<T> by inner
     override fn add(item: T) → bool
         log("add {item}")
         → inner.add(item)
 
-// Configuration — @config binds a TOML subtree + env vars to a typed struct
-@config("server")
-struct ServerConfig(
-    host: str = "0.0.0.0",
-    port: int = 8080,
-    tls:  bool = false
-)
-
 @config("database")
 struct DatabaseConfig(
     @env("DATABASE_URL")
-    url: str,                              // required — no default
+    url: str,                              // required: no default
     @env("DB_PASSWORD", sensitive: true)
-    password: str? = nil                   // optional; masked in logs/Show
+    password: str? = nil
 )
-
-fn main() throws
-    let cfg    = ConfigLoader.default().load()?   // merges files + env vars
-    let server = cfg.bind<ServerConfig>()?
-    let db     = cfg.bind<DatabaseConfig>()?
 ```

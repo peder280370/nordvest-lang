@@ -1,22 +1,80 @@
+/**
+ * The process: its environment, arguments, and commands it runs.
+ *
+ *     an environment variable   Env.of("HOME") → str?, Env.orElse(name, fallback), Env.require(name)?
+ *     arguments                 args()                       → [str]
+ *     run a command             run(cmd) → int (its status), capture(cmd) → str (its output)
+ *     leave                     exit(code)
+ */
 module std.process
 
-/** Get an environment variable value. */
+/**
+ * The value of an environment variable.
+ *
+ * nil: the variable is not set.
+ * aka: getenv, environ
+ * see: Env.require, Env.orElse
+ */
 @extern(fn: "nv_process_getenv")  pub fn env(name: str) → str?
-
-/** Set an environment variable. */
+/** Set an environment variable for this process and its children. */
 @extern(fn: "nv_process_setenv")  pub fn setEnv(name: str, value: str)
-
-/** Exit the process with the given exit code. */
+/** End the process with a status code. */
 @extern(fn: "nv_process_exit")    pub fn exit(code: int)
-
-/** Get the current process ID. */
+/** The process id. */
 @extern(fn: "nv_process_pid")     pub fn pid() → int
-
-/** Get the current working directory. */
+/** The working directory. */
 @extern(fn: "nv_process_cwd")     pub fn cwd() → str
-
-/** Change the current working directory. Returns 0 on success. */
+/** Change the working directory. 0 on success. */
 @extern(fn: "nv_process_chdir")   pub fn chdir(path: str) → int
-
-/** Run a subprocess and capture stdout as a string. */
+/**
+ * Run a command through the system shell and return what it wrote to standard output.
+ *
+ * aka: exec, shell, popen, check_output, backticks
+ * see: run
+ */
 @extern(fn: "nv_process_capture") pub fn capture(cmd: str) → str
+/**
+ * Run a command through the system shell and return its exit status, or -1.
+ *
+ * aka: system, exec, spawn a process
+ * see: capture
+ */
+@extern(fn: "nv_process_run")     pub fn run(cmd: str) → int
+/**
+ * The command-line arguments after the program name.
+ *
+ * aka: argv, arguments
+ */
+@extern(fn: "nv_args")            pub fn args() → [str]
+
+/** The environment of the process. */
+pub class Env
+    /**
+     * The value of a variable.
+     *
+     * nil: the variable is not set.
+     */
+    pub static fn of(name: str) → str?
+        → env(name)
+
+    /** The value of a variable, or a fallback. */
+    pub static fn orElse(name: str, fallback: str) → str
+        → env(name) ?? fallback
+
+    /** True if the variable is set. */
+    pub static fn has(name: str) → bool
+        → env(name) != nil
+
+    /** Set a variable for this process and its children. */
+    pub static fn put(name: str, value: str)
+        setEnv(name, value)
+
+    /**
+     * The value of a variable that must be set.
+     *
+     * Err: the variable is not set; the message names it.
+     */
+    pub static fn require(name: str) → Result<str>
+        if let v = env(name)
+            → Ok(v)
+        → Err("environment variable {name} is not set")

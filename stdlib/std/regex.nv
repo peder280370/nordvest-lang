@@ -1,71 +1,172 @@
+/**
+ * Regular expressions.
+ *
+ *     compile          Regex.compile(r"(\d+)-(\d+)")?     → Regex
+ *     test             re.matches(s) (all of s), re.contains(s)
+ *     find             re.find(s) → Match?, re.findAll(s) → [Match]
+ *     parts of a match m.value(), m.group(1), m.start(), m.end()
+ *     rewrite          re.replaceAll(s, "$2-$1"), re.split(s)
+ *
+ * Patterns: literals, `.`, classes `[a-z]` `[^…]` `[[:alpha:]]`, escapes
+ * `\d \w \s \b`, groups `(…)` `(?:…)` `(?P<name>…)`, alternation, `* + ? {m,n}`
+ * and their lazy forms, `^` and `$`.
+ */
 module std.regex
 
-// ── Compilation ───────────────────────────────────────────────────────────────
+// Patterns: literals, `.`, classes `[a-z]` `[^…]` `[[:alpha:]]`, escapes
+// `\d \w \s \b`, groups `(…)` `(?:…)` `(?P<name>…)`, alternation, `* + ? {m,n}`
+// and their lazy forms, `^` and `$`. Write patterns as raw strings (r"…") so
+// that `{` and `\` reach the matcher.
+
+// ── The C surface ─────────────────────────────────────────────────────────────
+// A regex or match handle is an opaque value; Regex and Match wrap them.
 
 /**
- * Compile a POSIX extended regular expression.
- * Named groups (?P<name>...) are supported and converted to plain (...) internally.
- * Returns Ok(regex_handle) on success or Err(error_message) on failure.
- * Cache the returned handle in a variable when matching in a loop.
+ * Compile a pattern.
+ *
+ * Err: the pattern is not valid; the message gives the reason.
+ * see: Regex.compile
  */
 @extern(fn: "nv_regex_compile")      pub fn compile(pattern: str) → Result<str>
-
-/** Free a compiled regex handle (optional; safe to call with any handle). */
-@extern(fn: "nv_regex_free")         pub fn free(regex: str) → void
-
-// ── Matching ──────────────────────────────────────────────────────────────────
-
-/** True if the pattern matches the ENTIRE string s (anchored). */
+/** Kept for old programs; patterns live as long as the program. */
+@extern(fn: "nv_regex_free")         pub fn free(regex: str)
+/** True if the pattern matches the whole of s. */
 @extern(fn: "nv_regex_matches")      pub fn matches(regex: str, s: str) → bool
-
-/** True if the pattern appears anywhere in s. */
+/** True if the pattern matches somewhere in s. */
 @extern(fn: "nv_regex_contains")     pub fn contains(regex: str, s: str) → bool
-
-// ── Searching ─────────────────────────────────────────────────────────────────
-
-/** Return an opaque Match handle for the first occurrence, or nil if none. */
+/**
+ * The first match.
+ *
+ * nil: the pattern matches nowhere in s.
+ */
 @extern(fn: "nv_regex_find")         pub fn find(regex: str, s: str) → str?
-
-/** Return all non-overlapping Match handles. */
+/** Every non-overlapping match, left to right. */
 @extern(fn: "nv_regex_find_all")     pub fn findAll(regex: str, s: str) → [str]
-
-// ── Replacement ───────────────────────────────────────────────────────────────
-
-/**
- * Replace the first match. In 'repl', $0 is the whole match and $1..$N are
- * capture groups. Returns s unchanged if there is no match.
- */
+/** Replace the first match. `$1`, `${2}` and `${name}` in repl refer to groups. */
 @extern(fn: "nv_regex_replace")      pub fn replace(regex: str, s: str, repl: str) → str
-
-/**
- * Replace every non-overlapping match. $0/$1/$N substitution applies.
- */
+/** Replace every match. */
 @extern(fn: "nv_regex_replace_all")  pub fn replaceAll(regex: str, s: str, repl: str) → str
-
-// ── Splitting ─────────────────────────────────────────────────────────────────
-
-/** Split s on each match; returns the substrings between matches. */
+/** The pieces of s between matches. */
 @extern(fn: "nv_regex_split")        pub fn split(regex: str, s: str) → [str]
-
-// ── Match accessors ───────────────────────────────────────────────────────────
-
 /** The matched text. */
 @extern(fn: "nv_match_value")        pub fn matchValue(m: str) → str
-
-/** Start byte offset of the match in the source string. */
+/** Index of the first matched character. */
 @extern(fn: "nv_match_start")        pub fn matchStart(m: str) → int
-
-/** End byte offset (exclusive) of the match in the source string. */
+/** Index just past the last matched character. */
 @extern(fn: "nv_match_end")          pub fn matchEnd(m: str) → int
-
 /**
- * Return capture group by index (0 = whole match, 1 = first group, …).
- * Returns nil if the index is out of range or the group did not participate.
+ * Capture group by number; 0 is the whole match.
+ *
+ * nil: there is no such group, or it did not take part in the match.
  */
 @extern(fn: "nv_match_group_idx")    pub fn matchGroup(m: str, idx: int) → str?
-
 /**
- * Return a named capture group (?P<name>...) by name.
- * Returns nil if the name is not found or the group did not participate.
+ * Capture group by name.
+ *
+ * nil: there is no group of that name, or it did not take part in the match.
  */
 @extern(fn: "nv_match_group_name")   pub fn matchGroupNamed(m: str, name: str) → str?
+
+// The same bindings under private names: inside a class, a bare name means the method.
+@extern(fn: "nv_regex_compile") fn _compile(pattern: str) → Result<str>
+@extern(fn: "nv_regex_matches") fn _matches(regex: str, s: str) → bool
+@extern(fn: "nv_regex_contains") fn _contains(regex: str, s: str) → bool
+@extern(fn: "nv_regex_find") fn _find(regex: str, s: str) → str?
+@extern(fn: "nv_regex_find_all") fn _findAll(regex: str, s: str) → [str]
+@extern(fn: "nv_regex_replace") fn _replace(regex: str, s: str, repl: str) → str
+@extern(fn: "nv_regex_replace_all") fn _replaceAll(regex: str, s: str, repl: str) → str
+@extern(fn: "nv_regex_split") fn _split(regex: str, s: str) → [str]
+
+// ── Regex and Match ───────────────────────────────────────────────────────────
+
+/** One match of a pattern in a string. */
+pub class Match(handle: str)
+    /** The matched text. */
+    pub fn value() → str
+        → matchValue(handle)
+
+    /** Index of the first matched character. */
+    pub fn start() → int
+        → matchStart(handle)
+
+    /** Index just past the last matched character. */
+    pub fn end() → int
+        → matchEnd(handle)
+
+    /**
+     * Capture group by number; 0 is the whole match.
+     *
+     * nil: there is no such group, or it did not take part in the match.
+     */
+    pub fn group(idx: int) → str?
+        → matchGroup(handle, idx)
+
+    /**
+     * Capture group by name, as in `(?P<name>…)`.
+     *
+     * nil: there is no group of that name, or it did not take part in the match.
+     */
+    pub fn groupNamed(name: str) → str?
+        → matchGroupNamed(handle, name)
+
+    /** The matched text. */
+    pub fn toString() → str
+        → matchValue(handle)
+
+/** A compiled pattern. */
+pub class Regex(handle: str)
+    /**
+     * Compile a pattern. Write it as a raw string, `r"\d{3}"`, so that `{` and `\` reach the matcher.
+     *
+     * Err: the pattern is not valid; the message gives the reason.
+     */
+    pub static fn compile(pattern: str) → Result<Regex>
+        match _compile(pattern)
+            Ok(h): → Ok(Regex(h))
+            Err(e): → Err(e)
+
+    /**
+     * True if the pattern matches the whole of s.
+     *
+     * see: contains
+     */
+    pub fn matches(s: str) → bool
+        → _matches(handle, s)
+
+    /** True if the pattern matches somewhere in s. */
+    pub fn contains(s: str) → bool
+        → _contains(handle, s)
+
+    /**
+     * The first match.
+     *
+     * nil: the pattern matches nowhere in s.
+     */
+    pub fn find(s: str) → Match?
+        if let h = _find(handle, s)
+            → Match(h)
+        → nil
+
+    /**
+     * Every non-overlapping match, left to right.
+     *
+     * aka: findall, matchAll, scan
+     */
+    pub fn findAll(s: str) → [Match]
+        → _findAll(handle, s).map(h → Match(h))
+
+    /** Replace the first match. `$1`, `${2}` and `${name}` in repl refer to groups. */
+    pub fn replace(s: str, repl: str) → str
+        → _replace(handle, s, repl)
+
+    /**
+     * Replace every match. `$1`, `${2}` and `${name}` in repl refer to groups.
+     *
+     * aka: sub, gsub, replace all
+     */
+    pub fn replaceAll(s: str, repl: str) → str
+        → _replaceAll(handle, s, repl)
+
+    /** The pieces of s between matches. */
+    pub fn split(s: str) → [str]
+        → _split(handle, s)

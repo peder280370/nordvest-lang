@@ -1,8 +1,20 @@
+/**
+ * Files opened and read or written piece by piece.
+ *
+ * `print`, `println`, `write`, `eprintln`, `readLine` and `readAll` are built in
+ * and need no import.
+ *
+ *     read a whole file     readText(path)                 → str?
+ *     write a whole file    writeText(path, text)          → bool
+ *     read line by line     File.open(path) → File?, then f.readLine() or f.lines()
+ *     write piece by piece  File.create(path) or File.append(path), then f.write(s)
+ *     when done             f.close()
+ */
 module std.io
 
-// ── Error type ────────────────────────────────────────────────────────────────
+// print, println, write, eprintln, readLine and readAll are built in.
 
-/** I/O error categories. */
+/** Why a file operation failed. */
 sealed class IOError
     NotFound(path: str)
     PermissionDenied(path: str)
@@ -11,67 +23,139 @@ sealed class IOError
     BrokenPipe(msg: str)
     Other(msg: str)
 
-// ── Console I/O (backed by inline runtime) ────────────────────────────────────
+// ── The C surface ─────────────────────────────────────────────────────────────
+// A handle is an opaque value; use File instead of passing it around.
 
-/** Print to stdout without newline. */
-pub fn print(value: str)
-
-/** Print to stdout with newline. */
-pub fn println(value: str)
-
-/** Print to stderr with newline. */
-pub fn eprintln(value: str)
-
-/** Read a line from stdin. Returns nil on EOF. */
-pub fn readLine() → str?
-
-/** Read all of stdin as a string. */
-pub fn readAll() → str
-
-// ── File type ─────────────────────────────────────────────────────────────────
-// File wraps a libc FILE* as an opaque handle (i8* in LLVM IR).
-
-/** Open a file at path for reading. Returns nil on failure. */
+/**
+ * Open a file for reading.
+ *
+ * nil: the file does not exist or cannot be opened for reading.
+ * see: File.open
+ */
 @extern(fn: "nv_file_open_read")   pub fn fileOpenRead(path: str) → str?
-
-/** Open a file at path for writing (creates or truncates). Returns nil on failure. */
+/**
+ * Create or truncate a file for writing.
+ *
+ * nil: the file cannot be created or opened for writing.
+ * see: File.create
+ */
 @extern(fn: "nv_file_open_write")  pub fn fileOpenWrite(path: str) → str?
-
-/** Open a file at path for appending. Returns nil on failure. */
+/**
+ * Open a file for appending, creating it if needed.
+ *
+ * nil: the file cannot be opened or created.
+ * see: File.append
+ */
 @extern(fn: "nv_file_open_append") pub fn fileOpenAppend(path: str) → str?
-
-/** Close a file handle opened with fileOpen*. */
+/** Close a handle. Closing twice is harmless. */
 @extern(fn: "nv_file_close")       pub fn fileClose(file: str)
-
-/** Write a string to an open file. */
+/** Write a string to a handle. */
 @extern(fn: "nv_file_write")       pub fn fileWrite(file: str, s: str)
-
-/** Write a string followed by a newline to an open file. */
+/** Write a string and a newline to a handle. */
 @extern(fn: "nv_file_writeln")     pub fn fileWriteln(file: str, s: str)
-
-/** Read one line from an open file. Returns nil on EOF. */
+/**
+ * Read one line without its line ending.
+ *
+ * nil: nothing is left to read, or the handle is closed.
+ */
 @extern(fn: "nv_file_read_line")   pub fn fileReadLine(file: str) → str?
-
-/** Read the entire contents of an open file. */
+/** Read everything that is left. */
 @extern(fn: "nv_file_read_all")    pub fn fileReadAll(file: str) → str
-
-/** Return true if the path exists and is accessible. */
+/** True if the path exists. */
 @extern(fn: "nv_file_exists")      pub fn fileExists(path: str) → bool
 
-/** Convenience: read the entire contents of a file at path. */
-pub fn readText(path: str) → str?
-    let f = fileOpenRead(path)
-    if let handle = f
-        let content = fileReadAll(handle)
+// ── File ──────────────────────────────────────────────────────────────────────
+
+/** An open file. Get one from File.open, File.create or File.append, and close it when done. */
+pub class File(handle: str, pub path: str)
+    /**
+     * Open an existing file for reading.
+     *
+     * nil: the file does not exist or cannot be opened for reading.
+     */
+    pub static fn open(path: str) → File?
+        if let h = fileOpenRead(path)
+            → File(h, path)
+        → nil
+
+    /**
+     * Create a file, or empty an existing one, for writing.
+     *
+     * nil: the file cannot be created or opened for writing.
+     */
+    pub static fn create(path: str) → File?
+        if let h = fileOpenWrite(path)
+            → File(h, path)
+        → nil
+
+    /**
+     * Open a file for writing at its end, creating it if needed.
+     *
+     * nil: the file cannot be opened or created.
+     */
+    pub static fn append(path: str) → File?
+        if let h = fileOpenAppend(path)
+            → File(h, path)
+        → nil
+
+    /**
+     * The next line without its line ending.
+     *
+     * nil: nothing is left to read, or the file is closed.
+     */
+    pub fn readLine() → str?
+        → fileReadLine(handle)
+
+    /** Everything from the current position to the end. */
+    pub fn readAll() → str
+        → fileReadAll(handle)
+
+    /**
+     * The remaining lines, without their line endings.
+     *
+     * aka: readLines, readlines
+     */
+    pub fn lines() → [str]
+        var out: [str] = []
+        while true
+            if let line = fileReadLine(handle)
+                out.push(line)
+            else
+                break
+        → out
+
+    /** Write a string. Nothing is reported if the file is closed or the write fails. */
+    pub fn write(s: str)
+        fileWrite(handle, s)
+
+    /** Write a string and a newline. */
+    pub fn writeln(s: str)
+        fileWriteln(handle, s)
+
+    /** Close the file. Closing twice is harmless. */
+    pub fn close()
         fileClose(handle)
+
+// ── Whole files ───────────────────────────────────────────────────────────────
+
+/**
+ * The contents of a file.
+ *
+ * nil: the file does not exist or cannot be opened for reading.
+ * aka: read, slurp, readFile, read_to_string
+ * see: writeText, File.open
+ */
+pub fn readText(path: str) → str?
+    if let f = File.open(path)
+        let content = f.readAll()
+        f.close()
         → content
     → nil
 
-/** Convenience: write text to a file at path, creating or overwriting it. */
+/** Replace the contents of a file. False if it cannot be written. */
 pub fn writeText(path: str, content: str) → bool
-    let f = fileOpenWrite(path)
-    if let handle = f
-        fileWrite(handle, content)
-        fileClose(handle)
+    if let f = File.create(path)
+        f.write(content)
+        f.close()
         → true
     → false

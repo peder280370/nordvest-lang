@@ -1,0 +1,38 @@
+// Spectral norm: the largest singular value of an infinite matrix, by the power method.
+// The rows of each product are computed on all cores.
+import std.math
+
+let N = 4000
+
+fn a(i: int, j: int) → float
+    → 1.0 / ((i + j) * (i + j + 1) ÷ 2 + i + 1).toFloat()
+
+fn times(u: [float], out: [float])
+    for i in [0, N[ par
+        var sum = 0.0
+        for j in [0, N[
+            sum += a(i, j) * u[j]
+        out[i] = sum
+
+fn timesTransposed(u: [float], out: [float])
+    for i in [0, N[ par
+        var sum = 0.0
+        for j in [0, N[
+            sum += a(j, i) * u[j]
+        out[i] = sum
+
+fn main()
+    let u = [1.0 for i in [0, N[]
+    let v = [0.0 for i in [0, N[]
+    let t = [0.0 for i in [0, N[]
+    for round in [0, 10[
+        times(u, t)
+        timesTransposed(t, v)
+        times(v, t)
+        timesTransposed(t, u)
+    var uv = 0.0
+    var vv = 0.0
+    for i in [0, N[
+        uv += u[i] * v[i]
+        vv += v[i] * v[i]
+    println("{sqrt(uv / vv):.9}")

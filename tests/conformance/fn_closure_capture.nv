@@ -1,0 +1,4 @@
+fn main()
+    let k = 5
+    let addk = x → x + k
+    print("{addk(10)}")

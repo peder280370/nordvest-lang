@@ -1,0 +1,5 @@
+fn pair() → (int, int)
+    → (3, 4)
+fn main()
+    let (a, b) = pair()
+    print("{a} {b}")

@@ -1,0 +1,40 @@
+// A class over a map. toArray() shows insertion order, so the model is the list of the keys in the
+// order they were added, and not a mathematical set. The body is the one in stdlib/std/collections.nv.
+
+pub class Set<T>
+    var members: [T: bool] = [:]
+
+    model → [T]
+        → members.keys()
+
+    pub pure fn add(item: T) → bool
+        ensures result == (item ∉ old(model))
+        ensures model == (if item ∈ old(model) then old(model) else old(model) + [item])
+        if members.has(item)
+            → false
+        members[item] = true
+        → true
+
+    pub pure fn remove(item: T)
+        ensures model == old(model).filter(x → x ≠ item)
+        members.remove(item)
+
+    pub pure fn contains(item: T) → bool
+        ensures result == (item ∈ model)
+        → members.has(item)
+
+    pub pure fn size() → int
+        ensures result == len(model)
+        → len(members)
+
+    pub pure fn toArray() → [T]
+        ensures result == model
+        → members.keys()
+
+// Adding a value twice leaves one.
+pure fn addedTwice(x: int) → int
+    ensures result == 1
+    let s = Set<int>()
+    s.add(x)
+    s.add(x)
+    → s.size()

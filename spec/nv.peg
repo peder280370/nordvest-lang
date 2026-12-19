@@ -75,13 +75,43 @@ AnnotatedDecl <- <Annotation>+ <_>
 VisibilityMod <- 'pub' <_> '(' <_> 'pkg' <_> ')' <_>
                / 'pub' <_>
 
-FunctionDecl  <- <VisibilityMod>? 'fn' <_> <Ident>
+# `pure`, `static` and `override` are words only here, before `fn`; the last
+# two in a class body only. A `pure fn` has no effect outside what it is given.
+FunctionDecl  <- <VisibilityMod>? (('pure' / 'static' / 'override') <_>)* 'fn' <_> <Ident>
                  (<TypeParams>)?
                  '(' <_> <ParamList>? <_> ')'
                  (<_> <ReturnTypeAnnot>)?
                  (<_> <ThrowsClause>)?
                  <_> <Newline>
+                 <INDENT> <Contract>* <Stmt>+ <DEDENT>
+
+# `requires`, `ensures` and `example` are words only here, at the top of a
+# function body and followed by a condition. In an `ensures` condition `result`
+# is the value returned and `old(e)` the value `e` had on entry. An `example`
+# may be a block: statements, and a last line that is the condition.
+# A declaration without a body (`@extern`, an interface method) takes the
+# clauses alone: <FunctionSignature> <INDENT> <Contract>+ <DEDENT>.
+Contract      <- ('requires' / 'ensures' / 'example') <_> <Expr> <_> <Newline>
+               / 'example' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
+
+# At the top of a loop body. `decreases` belongs to `while` only.
+LoopClause    <- ('invariant' / 'decreases') <_> <Expr> <_> <Newline>
+
+# In the body of a class, struct or record.
+ClassInvariant <- 'invariant' <_> <Expr> <_> <Newline>
+
+# In the body of a class: what an object is, for its contracts. `model` is a
+# word only at the start of such a line. Only clauses other than `requires`
+# may read it.
+ModelDecl     <- 'model' <_> ('→' / '->') <_> <Type> <_> <Newline>
                  <INDENT> <Stmt>+ <DEDENT>
+
+# A statement. `assert(p)` and `assert(p, "why")` with nothing after the `)`
+# are calls.
+AssertStmt    <- 'assert' <_> <Expr> <_> <Newline>
+
+# At the top level of a file: a claim that `nv test` runs.
+Law           <- <ForallExpr> <_> <Newline>
 
 # Computed property: parameterless fn — distinguishes property from method
 # fn name → Type (no parens) is a computed property
@@ -93,12 +123,11 @@ ComputedProperty <- <VisibilityMod>? 'fn' <_> <Ident>
 GetBlock <- 'get' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
 SetBlock <- 'set' <_> '(' <_> <Ident> <_> ')' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
 
-SubscriptDecl <- <VisibilityMod>? 'fn' <_> '[' <_> <ParamList> <_> ']'
+SubscriptDecl <- <VisibilityMod>? 'fn' <_> '[' ']' <_> '(' <_> <ParamList> <_> ')'
                  (<_> <ReturnTypeAnnot>)?
                  <_> <Newline>
                  <INDENT> <Stmt>+ <DEDENT>
-              /  <VisibilityMod>? 'fn' <_> '[' <_> <ParamList> <_> ']' <_> '=' <_>
-                 '(' <_> <Ident> <_> ':' <_> <Type> <_> ')'
+              /  <VisibilityMod>? 'fn' <_> '[' ']' '=' <_> '(' <_> <ParamList> <_> ')'   # the last parameter is the value
                  <_> <Newline>
                  <INDENT> <Stmt>+ <DEDENT>
 
@@ -286,7 +315,10 @@ LambdaParams  <- <LambdaParam> (<_> ',' <_> <LambdaParam>)*
 LambdaParam   <- <Ident> (<_> ':' <_> <Type>)?           # type annotation optional
 
 # Pipeline operator |>  — left-associative
-PipelineExpr  <- <OrExpr> (<_> '|>' <_> <OrExpr>)*
+PipelineExpr  <- <ImpliesExpr> (<_> '|>' <_> <ImpliesExpr>)*
+
+# Implication: right-associative, false only when the left holds and the right does not
+ImpliesExpr   <- <OrExpr> (<_> ('⇒' / '==>') <_> <ImpliesExpr>)?
 
 # Logical or  ∨ / ||  — left-associative
 OrExpr        <- <AndExpr> (<_> ('∨' / '||') <_> <AndExpr>)*
@@ -299,7 +331,7 @@ NotExpr       <- ('¬' / '!') <_> <NotExpr>
                / <CompareExpr>
 
 # Comparison operators  — non-associative (a < b < c is a syntax error)
-CompareExpr   <- <BitOrExpr> (<_> ('==' / '≠' / '!=' / '<' / '>' / '≤' / '<=' / '≥' / '>=') <_> <BitOrExpr>)?
+CompareExpr   <- <BitOrExpr> (<_> ('==' / '≠' / '!=' / '<' / '>' / '≤' / '<=' / '≥' / '>=' / '∈' / 'in' / '∉' / '!in') <_> <BitOrExpr>)?
 
 # Bitwise or  |  — left-associative
 # NOTE: the pipeline token |> uses maximal munch in the lexer; | is bitwise-OR
@@ -323,7 +355,7 @@ AddExpr       <- <MulExpr> (<_> ('+' / '-') <_> <MulExpr>)*
 
 # Multiplication / division / modulo  — left-associative
 # NOTE: // is ALWAYS a line comment. ÷ (U+00F7) is the only integer-division operator.
-MulExpr       <- <PowerExpr> (<_> ('*' / '/' / '÷' / '%') <_> <PowerExpr>)*
+MulExpr       <- <PowerExpr> (<_> ('*' / '/' / '÷' / 'div' / '%') <_> <PowerExpr>)*   # `div` is a word only here
 
 # Exponentiation  ^  — RIGHT-associative (a^b^c = a^(b^c))
 # NOTE: ^ is exponentiation, NOT bitwise XOR. XOR is ⊕ or keyword xor.
@@ -400,6 +432,7 @@ RangeExpr     <- '[' <_> <Expr> <_> ',' <_> <Expr> <_> ']'   # closed  [a, b]
 # Also accepts ∈ in place of 'in'
 ListComprehension <- '[' <_> <Expr>
                      (<_> 'for' <_> <Binding> (<_> ('in' / '∈') <_>) <Expr>)+
+                     (<_> 'par')?                 # evaluate elements in parallel
                      (<_> 'if' <_> <Expr>)?
                      <_> ']'
 
@@ -408,13 +441,16 @@ Binding       <- '(' <_> <Ident> (<_> ',' <_> <Ident>)+ <_> ')'   # tuple destru
 
 # Quantifier expressions:  ∀ x ∈ coll: pred   or   ∑ x ∈ coll: expr
 # Also block form:          ∀ x ∈ coll → block  (imperative)
-QuantifierExpr <- <QuantOp> <_> <Binding> <_> ('∈' / 'in') <_> <Expr>
+# 'par' after the collection evaluates the body across threads.
+# The inline ∀ form as a statement is a claim: it panics when it is false.
+QuantifierExpr <- <QuantOp> <_> <Binding> <_> ('∈' / 'in') <_> <Expr> (<_> 'par')?
                   <_> ':' <_> <Expr>                                    # inline form
-               /  <QuantifierOp> <_> <Binding> <_> ('∈' / 'in') <_> <Expr>
+               /  <QuantifierOp> <_> <Binding> <_> ('∈' / 'in') <_> <Expr> (<_> 'par')?
                   <_> ('→' / '->') <_> <Newline> <INDENT> <Stmt>+ <DEDENT>  # block form
                /  ('∑' / '∏') <_> <Expr>                               # sum/product of iterable
 
 QuantOp       <- '∀' / '∃' / '∑' / '∏'
+               / 'forall' / 'exists' / 'sum' / 'product'   # words only here, before a binding and `in`
 
 # Match expression (exhaustive; used as both expression and statement)
 MatchExpr     <- 'match' <_> <Expr> <_> <Newline>
@@ -481,12 +517,13 @@ Stmt          <- <LetStmt>
                / <DeferStmt>
                / <TryCatchStmt>
                / <ThrowStmt>
-               / <GoStmt>
                / <SpawnStmt>
+               / <ParallelStmt>
                / <SelectStmt>
                / <BreakStmt>
                / <ContinueStmt>
                / <UnsafeBlock>
+               / <AsmStmt>
                / <YieldStmt>
                / <AssignStmt>
                / <ExprStmt>
@@ -524,6 +561,7 @@ GuardLetBinding <- 'guard' <_> 'let' <_> <Ident> (<_> ':' <_> <Type>)? <_> '=' <
 
 # For loop with optional label
 ForStmt       <- ('@' <Ident> <_>)? 'for' <_> <ForBinding> <_> ('in' / '∈') <_> <Expr>
+                 (<_> 'par')?                     # parallel loop
                  <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
 
 ForBinding    <- '(' <_> <Ident> (<_> ',' <_> <Ident>)+ <_> ')'   # tuple destructuring
@@ -539,32 +577,28 @@ MatchStmt     <- <MatchExpr>
 # defer: run statement LIFO on scope exit regardless of return path
 DeferStmt     <- 'defer' <_> (<Stmt> / <Newline> <INDENT> <Stmt>+ <DEDENT>)
 
-# try/catch/finally
-TryCatchStmt  <- 'try' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
-                 (<CatchClause>)*
-                 (<FinallyClause>)?
-
-CatchClause   <- 'catch' <_> <Ident> <_> ':' <_> <Type> <_> <Newline>
-                 <INDENT> <Stmt>+ <DEDENT>
-               / 'catch' <_> <Ident> <_> <Newline>    # catch any error
-                 <INDENT> <Stmt>+ <DEDENT>
-
-FinallyClause <- 'finally' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
+# There is no try/catch/finally: the three words are reserved and are an error (no-try-catch).
 
 ThrowStmt     <- 'throw' <_> <Expr> <_> <Newline>
 
-# go: fire-and-forget goroutine; discards the Future
-# go [copy? x, copy? y] { ... }   or   go callExpr
-GoStmt        <- 'go' <_> ('[' <_> <CaptureList> <_> ']' <_>)?
-                 ( '{' <_> <Newline> <INDENT> <Stmt>+ <DEDENT> <_> '}'
-                 / <ExprStmt>
-                 )
+# spawn: run a call or block on another thread; the value is a Task<T>.
+#   spawn callExpr
+#   spawn [copy? x, copy? y]      followed by an indented block
+# As a statement the task is discarded (fire-and-forget).
+SpawnStmt     <- <SpawnExpr> <_> <Newline>
+               / 'spawn' <_> ('[' <_> <CaptureList> <_> ']' <_>)?
+                 <Newline> <INDENT> <Stmt>+ <DEDENT>
+
+SpawnExpr     <- 'spawn' <_> <Expr>
+               / 'spawn' <_> ('[' <_> <CaptureList> <_> ']' <_>)?
+                 <Newline> <INDENT> <Stmt>+ <DEDENT>      # block form: its value is the task's result
 
 CaptureList   <- <CaptureItem> (<_> ',' <_> <CaptureItem>)*
 CaptureItem   <- ('copy' <_>)? <Ident>
 
-# spawn: goroutine that returns Future<T>
-SpawnStmt     <- 'spawn' <_> <Expr> <_> <Newline>
+# parallel: scope that waits for every task spawned inside it.
+# Bindings declared in the block stay in scope after it.
+ParallelStmt  <- 'parallel' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
 
 # select: multiplex over channels and timeouts
 SelectStmt    <- 'select' <_> <Newline> <INDENT> <SelectArm>+ <DEDENT>
@@ -586,17 +620,25 @@ ContinueStmt  <- 'continue' (<_> '@' <Ident>)? <_> <Newline>
 # yield: only valid inside a Sequence<T>-returning function (generator)
 YieldStmt     <- 'yield' <_> <Expr> <_> <Newline>
 
-# unsafe block: required for ptr<T> operations
-UnsafeBlock   <- 'unsafe' <_> '{' <_> <Newline> <INDENT> <Stmt>+ <DEDENT> <_> '}'
+# unsafe block: required for ptr<T> operations. Braces around the block are optional.
+UnsafeBlock   <- 'unsafe' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
+               / 'unsafe' <_> '{' <_> <Newline> <INDENT> <Stmt>+ <DEDENT> <_> '}'
+
+# @asm[arch, feature...]: each instruction is a string literal. {name} is an operand
+# (a local variable, or `ret` for the result); {name:m} adds a register modifier.
+AsmStmt       <- '@' 'asm' '[' <_> <Ident> (<_> ',' <_> <Ident>)* <_> ']' <_> <Newline>
+                 <INDENT> (<StringLit> <_> <Newline>)+ <AsmClobbers>? <DEDENT>
+AsmClobbers   <- 'clobbers' <_> ':' <_> '[' <_> (<StringLit> (<_> ',' <_> <StringLit>)*)? <_> ']' <_> <Newline>
 
 # Assignment: lvalue = expr  or  lvalue op= expr
 AssignStmt    <- <LValue> <_> <AssignOp> <_> <Expr> <_> <Newline>
+               /  '_' <_> '=' <_> <Expr> <_> <Newline>                   # evaluate and discard: how a Result is dropped on purpose
 
 LValue        <- <PostfixExpr>    # only valid lvalue positions enforced by semantic analysis
 
 AssignOp      <- '='
-               / '+=' / '-=' / '*=' / '/=' / '÷=' / '%='
-               / '&=' / '|=' / '⊕=' / '<<=' / '>>='
+               / '+=' / '-=' / '*=' / '/=' / '÷=' / 'div=' / '%='
+               / '&=' / '|=' / '⊕=' / 'xor=' / '<<=' / '>>='
 
 # Expression statement (standalone expression; result discarded unless it is a return)
 ExprStmt      <- <Expr> <_> <Newline>
@@ -681,8 +723,8 @@ Keyword <- 'module' / 'import' / 'pub' / 'fn' / 'let' / 'var' / 'return'
          / 'enum' / 'extend' / 'type' / 'init' / 'self' / 'super'
          / 'true' / 'false' / 'nil' / 'in' / 'is' / 'as'
          / 'throws' / 'throw' / 'try' / 'catch' / 'finally'
-         / 'defer' / 'go' / 'spawn' / 'select' / 'from' / 'after' / 'default'
-         / 'async' / 'await' / 'yield'
+         / 'defer' / 'spawn' / 'parallel' / 'par' / 'select' / 'from' / 'after' / 'default'
+         / 'yield'
          / 'weak' / 'unowned' / 'unsafe'
          / 'where' / 'get' / 'set'
          / 'xor'       # keyword alias for ⊕ (bitwise XOR)

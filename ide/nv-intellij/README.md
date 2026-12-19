@@ -1,8 +1,8 @@
 # Nordvest IntelliJ Plugin
 
-IntelliJ IDEA support for the [Nordvest](../../README.md) programming language — syntax highlighting, LSP-backed diagnostics and completion, run configurations, and first-class mathematical symbol input.
+IntelliJ IDEA support for the [Nordvest](../../README.md) programming language — syntax highlighting, LSP-backed diagnostics and completion, structure view and symbol navigation, run configurations, and mathematical symbol input.
 
-> **Status:** Phase 6.2 — Tier 1 (LSP4IJ).  Local development target; marketplace distribution planned after stabilisation.
+> **Status:** Tier 1 (LSP4IJ) and the first Tier 2 pieces (PSI for top-level declarations) are done. The plugin is built and run locally; it is not published on the Marketplace.
 
 ---
 
@@ -89,7 +89,7 @@ Press **Alt+Backslash** (or search "Insert Math Symbol" in Find Action) to open 
 | `\sqrt` | √ | Square root |
 | `\empty` | ∅ | Empty set |
 | `\subset` | ⊂ | Subset |
-| … | … | *60+ symbols total; browse with Alt+\* |
+| … | … | *74 symbols in total; browse with Alt+\* |
 
 ---
 
@@ -104,10 +104,31 @@ The plugin launches the `nv lsp` language server as a child process and connects
 | **Hover** | Mouse-over any identifier — shows inferred type |
 | **Go to definition** | Ctrl+B / Cmd+B |
 | **Find usages** | Alt+F7 |
-| **Rename** | Shift+F6 |
-| **Format file** | Ctrl+Alt+L / Cmd+Alt+L (delegates to `nv fmt`) |
+| **Format file** | Ctrl+Alt+L / Cmd+Alt+L (same formatter as `nv fmt`) |
+
+Rename is not available yet: `nv lsp` does not implement it. The server analyses one file at a time, so definition and usages are limited to the current file.
 
 The LSP server path and arguments are configured under **Preferences › Tools › Nordvest**.
+
+---
+
+### Structure and navigation
+
+These work without the language server, from the plugin's own parser and index:
+
+| Feature | How to trigger |
+|---|---|
+| **Structure View** | Cmd+7 / Alt+7 — top-level functions and `class`, `struct`, `record`, `interface`, `sealed`, `enum` declarations |
+| **Go to Symbol** | Cmd+Alt+O / Ctrl+Alt+Shift+N — across the project |
+| **Go to Class** | Cmd+O / Ctrl+N — across the project |
+
+Only top-level declarations are indexed; members are not.
+
+---
+
+### Inspection: ASCII operators
+
+`>=`, `<=`, `!=` and `->` are flagged as weak warnings with a quick-fix that replaces them with `≥`, `≤`, `≠` and `→`. Both spellings compile; the inspection can be turned off under **Preferences › Editor › Inspections › Nordvest**.
 
 ---
 
@@ -122,10 +143,11 @@ A ▶ gutter icon appears next to `fn main(` and `@test fn` declarations.  Click
 
 ---
 
-### Bracket matching and commenting
+### Editing
 
 - `()`, `[]`, `{}`, and `[[]]` pairs are matched and highlighted
 - **Ctrl+/** (macOS: **Cmd+/**) toggles `//` line comments on the selected lines
+- **Enter** keeps the current indentation and indents one level after a line that opens a block
 
 ---
 
@@ -137,8 +159,8 @@ A ▶ gutter icon appears next to `fn main(` and `@test fn` declarations.  Click
 |---|---|
 | IntelliJ IDEA | 2025.2 or later (Community or Ultimate) |
 | JDK | 21 |
-| Gradle | 8.12 (via wrapper) |
-| `nv` toolchain | On PATH (build from project root: `./gradlew :tools:fatJar`) |
+| Gradle | 9.4.1 (via this directory's wrapper) |
+| `nv` toolchain | On `PATH`, or set its path in the plugin settings. Build it from the repository root with `./gradlew :tools:fatJar`; the `nv` script there runs the JAR. |
 
 ### Build and run
 
@@ -148,10 +170,9 @@ cd ide/nv-intellij
 ./gradlew runIde
 ```
 
-> `gradlew`, `gradlew.bat`, and `gradle/wrapper/gradle-wrapper.jar` are symlinks
-> to the project-root Gradle wrapper — no extra setup needed.
+> This is a standalone Gradle build with its own wrapper. It is not a subproject of the root build, and the two use different Gradle versions, so always run `./gradlew` from this directory. The first run downloads IntelliJ IDEA Community 2025.2 and LSP4IJ.
 
-A new IntelliJ window opens with the plugin active.  Open any `.nv` file to see highlighting.  Open a project that has `nv` on PATH to see LSP diagnostics.
+A new IntelliJ window opens with the plugin active.  Open any `.nv` file to see highlighting.  With `nv` on `PATH` (or configured in settings), LSP diagnostics appear as well.
 
 ### Build a distributable ZIP
 
@@ -168,6 +189,8 @@ Install manually: **Preferences › Plugins › ⚙ › Install Plugin from Disk
 ./gradlew test
 ```
 
+The tests are plain unit tests of the lexer, the math symbol table, the Enter-handler helpers and the symbol index. They do not start an IDE.
+
 ---
 
 ## Configuration
@@ -178,7 +201,7 @@ Install manually: **Preferences › Plugins › ⚙ › Install Plugin from Disk
 |---|---|---|
 | nv binary path | *(auto from PATH)* | Full path to the `nv` binary |
 | LSP arguments | `lsp` | Arguments passed after the binary |
-| Format on save | Off | Invoke `nv fmt` automatically on save |
+| Format on save | Off | Stored, but not acted on yet; use Reformat Code |
 
 ---
 
@@ -190,15 +213,20 @@ ide/nv-intellij/
 ├── settings.gradle.kts
 ├── src/main/
 │   ├── kotlin/nv/intellij/
-│   │   ├── lang/               Language, FileType, PSI file, parser definition
+│   │   ├── lang/               Language, FileType, PSI file, parser definition, PSI parser
 │   │   ├── lexer/              Token types, lexer, highlighter, colour settings
-│   │   ├── editor/             Math symbol input, bracket matcher, commenter
+│   │   ├── psi/                Element types and named PSI elements (functions, class-likes)
+│   │   ├── structure/          Structure View
+│   │   ├── index/              File-based symbol index, Go to Symbol / Class
+│   │   ├── inspections/        ASCII → Unicode operator inspection
+│   │   ├── editor/             Math symbol input, Enter handler, bracket matcher, commenter
 │   │   ├── lsp/                LSP4IJ server definition
 │   │   ├── run/                Run configurations, gutter icons
-│   │   └── settings/           Persistent settings
+│   │   └── settings/           Persistent settings and settings page
 │   └── resources/
 │       ├── META-INF/plugin.xml
 │       └── icons/nordvest.svg
+└── src/test/kotlin/nv/intellij/  Unit tests
 ```
 
 ---
@@ -207,14 +235,25 @@ ide/nv-intellij/
 
 ### Tier 1 vs Tier 2
 
-This is a **Tier 1** plugin — semantic intelligence is entirely delegated to `nv lsp` via the LSP4IJ bridge.  The plugin itself provides:
+**Tier 1** is everything delegated to `nv lsp` through the LSP4IJ bridge: diagnostics, completion, hover, definition, usages and formatting. Type information comes only from the server.
 
-- A hand-written `NordvestLexer` (extends `LexerBase`) for keystroke-level syntax highlighting
-- A stub `ParserDefinition` that produces a single root PSI node (no semantic structure)
-- Three complementary math symbol input mechanisms
-- Run configurations that invoke the `nv` CLI
+**Tier 2** is what the plugin understands by itself. So far that is a shallow PSI:
 
-A future **Tier 2** plugin will replace the stub parser with a full recursive-descent PSI parser, enabling richer inspections, quick-fixes, and a native debugger integration — without depending on the LSP server for core features.
+- `NordvestPsiParser` recognises top-level declarations by their column-0 position, so it needs no INDENT/DEDENT tokens. It produces `NordvestFunctionDef` and `NordvestClassLikeDef` nodes and leaves bodies unparsed.
+- `NordvestSymbolIndex` (a `FileBasedIndex`) maps declaration names to kinds and backs Go to Symbol and Go to Class.
+- The Structure View and the ASCII-operator inspection are built on the same PSI and lexer.
+
+A full PSI parser for bodies, inspections such as "missing match case" and "redundant nullable", and a debugger integration are future work.
+
+### Debugging
+
+The plugin has no debugger of its own. A program built with `nv build -g` carries DWARF for lines, variables and types, so any lldb front end can debug it, and `lldb-dap` (shipped with LLVM and with Xcode's command line tools: `xcrun -f lldb-dap`) speaks the Debug Adapter Protocol. A DAP client in the IDE, such as the one in the LSP4IJ plugin, can therefore set breakpoints in `.nv` files. Give it:
+
+- the adapter command: the path of `lldb-dap`;
+- `*.nv` as a file type in which breakpoints may be set;
+- a launch configuration with `"program"` set to the binary built with `-g`, and `"initCommands": ["command script import \"<path>\""]`, where `<path>` is what `nv debug --script` prints. That script makes values appear as Nordvest writes them.
+
+What has been checked is the protocol: a test client driving `lldb-dap` this way stops at a breakpoint in a `.nv` file and receives the variables, with array elements as children. The setup inside the IDE has not been tried yet. Expect the variables view to show an address before each reference value, watches to take C syntax, and one breakpoint per line.
 
 ### Why the lexer is standalone
 
@@ -237,8 +276,13 @@ A future **Tier 2** plugin will replace the stub parser with a full recursive-de
 | Bracket matching, commenter | Done |
 | Settings page | Done |
 | `./gradlew runIde` workflow | Done |
-| Inlay hints (type annotations) | Pending nv-lsp work |
-| Semantic token highlighting | Pending nv-lsp work |
-| Tier 2 PSI parser | Future |
-| Debugger (DWARF + XDebugger) | Future |
+| Indentation-aware Enter | Done |
+| PSI for top-level declarations, Structure View | Done |
+| Symbol index, Go to Symbol / Class | Done |
+| ASCII → Unicode operator inspection | Done |
+| Rename | Pending `nv lsp` work |
+| Inlay hints (type annotations) | Pending `nv lsp` work |
+| Semantic token highlighting | Pending `nv lsp` work |
+| Full PSI parser, "missing match case" and "redundant nullable" inspections | Future |
+| Debugger | Through `lldb-dap` and a DAP client (see Debugging); an XDebugger integration is future |
 | Marketplace publication | Future |

@@ -1,0 +1,24 @@
+// `todo()` stands for code that is not written yet. It has whatever type its place needs,
+// so the program around it is checked, and it panics if it is reached.
+// `nv check` lists each one with the type it must have.
+
+record Point(x: float, y: float)
+
+fn distance(a: Point, b: Point) → float
+    ensures result ≥ 0.0
+    todo()
+
+fn label(p: Point) → str
+    let d: float = todo("which origin?")
+    → "at {d}"
+
+fn describe(p: Point, verbose: bool) → str
+    if verbose
+        → label(p)
+    → "a point"
+
+fn main()
+    let p = Point(3.0, 4.0)
+    print(describe(p, false))
+    print(panicMessage(() → describe(p, true)))
+    print(panicMessage(() → "{distance(p, p)}"))

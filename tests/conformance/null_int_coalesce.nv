@@ -1,0 +1,8 @@
+fn find(id: int) → int?
+    if id == 1
+        → 5
+    → nil
+fn main()
+    let a = find(1) ?? 0
+    let b = find(2) ?? 0
+    print("{a} {b}")

@@ -1,70 +1,133 @@
+/**
+ * Ranges as arrays, and the combinators arrays do not have as methods.
+ *
+ * `map`, `filter`, `reduce`, `any`, `all`, `find`, `zip` and `enumerate` are
+ * methods of every array and need no import.
+ *
+ *     the ints from a to b    range(a, b) (b left out), rangeStep(a, b, step)
+ *     n copies                repeat(value, n)
+ *     split in two            partition(xs, pred) → (yes, no)
+ *     leading run             takeWhile(xs, pred), dropWhile(xs, pred)
+ *     pieces of a size        chunks(xs, size)
+ */
 module std.iter
 
-// ── Range generators (backed by runtime) ─────────────────────────────────────
+// Arrays have methods for map, filter, reduce, any, all, find, zip and
+// enumerate. This module adds ranges and the remaining combinators.
 
-/** Create a range sequence [start, end) inclusive of start, exclusive of end. */
+/** The integers start up to, not including, end. */
 @extern(fn: "nv_iter_range")      pub fn range(start: int, end: int) → [int]
-
-/** Create a range sequence with a step. */
+/** From start towards end in steps; the step may be negative. */
 @extern(fn: "nv_iter_range_step") pub fn rangeStep(start: int, end: int, step: int) → [int]
-
-// ── Simple generators ─────────────────────────────────────────────────────────
-
-/** Repeat value n times, returning an [int] list. */
+/** n copies of an int. Use `repeat`. */
 @extern(fn: "nv_iter_repeat_int") pub fn repeatInt(value: int, n: int) → [int]
-
-/** Repeat value n times, returning a [str] list. */
+/** n copies of a string. Use `repeat`. */
 @extern(fn: "nv_iter_repeat_str") pub fn repeatStr(value: str, n: int) → [str]
+/** One array after the other. Use `chain`. */
+@extern(fn: "nv_iter_chain_int")  pub fn chainInt(a: [int], b: [int]) → [int]
+/** One array after the other. Use `chain`. */
+@extern(fn: "nv_iter_chain_str")  pub fn chainStr(a: [str], b: [str]) → [str]
 
-/** Collect a sequence into a list (identity for arrays). */
+/** n copies of a value. */
+pub fn repeat<T>(value: T, n: int) → [T]
+    var out: [T] = []
+    var i = 0
+    while i < n
+        out.push(value)
+        i = i + 1
+    → out
+
+/** One array after the other. */
+pub fn chain<T>(a: [T], b: [T]) → [T]
+    var out = a.copy()
+    for x in b
+        out.push(x)
+    → out
+
+/** A copy of the array. */
 pub fn collect<T>(seq: [T]) → [T]
-    → seq
+    → seq.copy()
 
-// ── Typed operations (no function-pointer support required) ──────────────────
-
-/** Return the number of elements in the sequence. */
+/** Number of elements. */
 pub fn count<T>(seq: [T]) → int
     → len(seq)
 
-/** Concatenate two [int] sequences. */
-@extern(fn: "nv_iter_chain_int") pub fn chainInt(a: [int], b: [int]) → [int]
+/** The leading elements for which pred holds. */
+pub fn takeWhile<T>(seq: [T], pred: (T) → bool) → [T]
+    var out: [T] = []
+    for x in seq
+        if !pred(x)
+            break
+        out.push(x)
+    → out
 
-/** Concatenate two [str] sequences. */
-@extern(fn: "nv_iter_chain_str") pub fn chainStr(a: [str], b: [str]) → [str]
+/** What is left after the leading elements for which pred holds. */
+pub fn dropWhile<T>(seq: [T], pred: (T) → bool) → [T]
+    var out: [T] = []
+    var dropping = true
+    for x in seq
+        if dropping && pred(x)
+            continue
+        dropping = false
+        out.push(x)
+    → out
 
-// ── Higher-order operations — require Phase 2 function-pointer support ────────
-// These compile but always return trivial/identity results until Phase 2
-// adds proper closure calling conventions.
-
-/** Take elements while a predicate holds. (Phase 2: pred is not called) */
-pub fn takeWhile<T>(seq: [T], pred: fn(T) → bool) → [T]
-    → seq
-
-/** Drop elements while a predicate holds. (Phase 2: pred is not called) */
-pub fn dropWhile<T>(seq: [T], pred: fn(T) → bool) → [T]
-    → seq
-
-/** Find the first element matching a predicate. (Phase 2: pred is not called) */
-pub fn find<T>(seq: [T], pred: fn(T) → bool) → T?
+/**
+ * The first element for which pred holds.
+ *
+ * nil: pred holds for no element.
+ */
+pub fn find<T>(seq: [T], pred: (T) → bool) → T?
+    for x in seq
+        if pred(x)
+            → x
     → nil
 
-/** Check if any element satisfies a predicate. (Phase 2: pred is not called) */
-pub fn any<T>(seq: [T], pred: fn(T) → bool) → bool
+/** True if pred holds for some element; false for an empty array. */
+pub fn any<T>(seq: [T], pred: (T) → bool) → bool
+    for x in seq
+        if pred(x)
+            → true
     → false
 
-/** Check if all elements satisfy a predicate. (Phase 2: pred is not called) */
-pub fn all<T>(seq: [T], pred: fn(T) → bool) → bool
+/** True if pred holds for every element; true for an empty array. */
+pub fn all<T>(seq: [T], pred: (T) → bool) → bool
+    for x in seq
+        if !pred(x)
+            → false
     → true
 
-/** Fold a sequence to a single value. (Phase 2: f is not called) */
-pub fn fold<T, U>(seq: [T], init: U, f: fn(U, T) → U) → U
-    → init
+/** Combine the elements from the left: f(…f(f(initial, x0), x1)…, xn). */
+pub fn fold<T, U>(seq: [T], initial: U, f: (U, T) → U) → U
+    var acc = initial
+    for x in seq
+        acc = f(acc, x)
+    → acc
 
-/** Partition into (matching, non-matching). (Phase 2: pred is not called) */
-pub fn partitionInt(seq: [int], pred: fn(int) → bool) → ([int], [int])
-    → (seq, [])
+/** The elements for which pred holds, and the rest. */
+pub fn partition<T>(seq: [T], pred: (T) → bool) → ([T], [T])
+    var yes: [T] = []
+    var no: [T] = []
+    for x in seq
+        if pred(x)
+            yes.push(x)
+        else
+            no.push(x)
+    → (yes, no)
 
-// ── Zip / Enumerate — Phase 2 (tuple arrays not yet codegen-supported) ────────
-// zip<T, U>(a: [T], b: [U]) → [(T, U)]
-// enumerate<T>(seq: [T]) → [(int, T)]
-// flatten<T>(seqs: [[T]]) → [T]
+/** The ints for which pred holds, and the rest. Use `partition`. */
+pub fn partitionInt(seq: [int], pred: (int) → bool) → ([int], [int])
+    → partition(seq, pred)
+
+/** Consecutive pieces of at most size elements. */
+pub fn chunks<T>(seq: [T], size: int) → [[T]]
+    var out: [[T]] = []
+    var cur: [T] = []
+    for x in seq
+        cur.push(x)
+        if len(cur) == size
+            out.push(cur)
+            cur = []
+    if len(cur) > 0
+        out.push(cur)
+    → out

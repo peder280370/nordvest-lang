@@ -1,0 +1,29 @@
+// Binary trees: builds and walks many complete binary trees. Measures allocation.
+let MIN_DEPTH = 4
+let MAX_DEPTH = 16
+
+class Node(left: Node?, right: Node?)
+
+fn make(depth: int) → Node
+    if depth == 0
+        → Node(nil, nil)
+    → Node(make(depth - 1), make(depth - 1))
+
+fn size(node: Node) → int
+    if let l = node.left
+        if let r = node.right
+            → 1 + size(l) + size(r)
+    → 1
+
+fn main()
+    println("stretch tree of depth {MAX_DEPTH + 1}: {size(make(MAX_DEPTH + 1))} nodes")
+    let longLived = make(MAX_DEPTH)
+    var depth = MIN_DEPTH
+    while depth <= MAX_DEPTH
+        let trees = 1 << (MAX_DEPTH - depth + MIN_DEPTH)
+        var nodes = 0
+        for i in [0, trees[
+            nodes += size(make(depth))
+        println("{trees} trees of depth {depth}: {nodes} nodes")
+        depth += 2
+    println("long lived tree of depth {MAX_DEPTH}: {size(longLived)} nodes")

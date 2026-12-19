@@ -1,0 +1,9 @@
+// A for loop over an array. `seen` names the elements already visited: see README, open questions.
+
+pure fn total(xs: [int]) → int
+    ensures result == ∑ x ∈ xs: x
+    var s = 0
+    for x in xs
+        invariant s == ∑ y ∈ seen: y
+        s = s + x
+    → s

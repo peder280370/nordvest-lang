@@ -3,8 +3,6 @@ package nv.tests
 import nv.compiler.Compiler
 import nv.compiler.lexer.Lexer
 import nv.compiler.parser.*
-import nv.compiler.resolve.*
-import nv.compiler.typecheck.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
@@ -23,24 +21,7 @@ class GpuTest {
         }
     }
 
-    private fun typeErrors(src: String): List<TypeCheckError> {
-        val tokens = Lexer(src).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> return emptyList()
-        }
-        val module = when (val r = Resolver("<test>").resolve(file)) {
-            is ResolveResult.Success   -> r.module
-            is ResolveResult.Recovered -> r.module
-            is ResolveResult.Failure   -> return emptyList()
-        }
-        return when (val r = TypeChecker(module).check()) {
-            is TypeCheckResult.Success   -> emptyList()
-            is TypeCheckResult.Recovered -> r.module.errors
-            is TypeCheckResult.Failure   -> r.errors
-        }
-    }
+    private fun typeErrors(src: String): List<nv.compiler.CompileError> = checkErrors(src)
 
     private fun noErrors(src: String) {
         val errs = typeErrors(src)
@@ -110,21 +91,9 @@ class GpuTest {
             """.trimIndent())
         }
 
-        @Test fun `GpuBuffer type resolves correctly`() {
-            noErrors("""
-                fn process(buf: GpuBuffer<float>) → float
-                    → 0.0
-            """.trimIndent())
-        }
-
-        @Test fun `GpuBuffer element type inferred in for-loop`() {
-            noErrors("""
-                fn sum_gpu(buf: GpuBuffer<float>) → float
-                    var total = 0.0
-                    for x in buf
-                        total = total + x
-                    → total
-            """.trimIndent())
+        @Test fun `GpuBuffer is not a type yet`() {
+            val errs = typeErrors("fn process(buf: GpuBuffer<float>) → float\n    → 0.0\n")
+            assertTrue(errs.any { "GpuBuffer" in it.message }, errs.map { it.message }.toString())
         }
     }
 
@@ -132,13 +101,16 @@ class GpuTest {
 
     @Nested inner class CodegenTests {
 
-        @Test fun `@gpu function emits gpu kernel comment`() {
+        @Test fun `@gpu function compiles as an ordinary function until there is a GPU back end`() {
             val ir = compileIr("""
                 @gpu
                 fn matmul(a: float, b: float) → float
                     → a * b
+
+                fn main()
+                    println(matmul(3.0, 4.0))
             """.trimIndent())
-            assertTrue(ir.contains("; @gpu kernel: matmul"), "Expected '; @gpu kernel: matmul' in IR:\n$ir")
+            assertEquals("12.0", NvCompilerTestBase().runProgramOrSkip(ir))
         }
 
         @Test fun `@gpu function still defines function body`() {
@@ -158,12 +130,13 @@ class GpuTest {
             assertFalse(ir.contains("; @gpu kernel"), "Did not expect gpu kernel comment:\n$ir")
         }
 
-        @Test fun `GpuBuffer parameter compiles without error`() {
-            val ir = compileIr("""
+        @Test fun `GpuBuffer is a compile error until there is a GPU back end`() {
+            val result = Compiler.compile("""
                 fn process(buf: GpuBuffer<float>) → float
                     → 0.0
-            """.trimIndent())
-            assertTrue(ir.contains("define"), "Expected successful compilation:\n$ir")
+            """.trimIndent(), "<test>")
+            val errors = (result as? nv.compiler.CompileResult.Failure)?.errors?.map { it.message } ?: emptyList()
+            assertTrue(errors.any { it.contains("GpuBuffer") }, "expected an error naming GpuBuffer, got: $errors")
         }
     }
 }

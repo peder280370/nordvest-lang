@@ -1,0 +1,3 @@
+unproved  Queue.enqueue
+unproved  Queue.dequeue
+⊢ some x = self.model.head?

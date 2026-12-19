@@ -1,0 +1,619 @@
+# Nordvest in brief
+
+A short reference to the language as this compiler runs it. Every program
+below is compiled and run when the compiler is tested, and the output shown is
+what it printed.
+
+## Finding things out
+
+Ask the compiler before guessing. Each of these answers in well under a second.
+
+| Command | Gives |
+|---|---|
+| `nv check <path> [--json]` | The errors of a file or directory, without building. With `--json`, each has a code, a span, the types expected and found, and fixes as text edits |
+| `nv explain <code>` | What the code in `error[no-ternary]` means, with a wrong program and the right one |
+| `nv api` | The library's modules. `nv api fs` lists a module, `nv api Path.readText` gives one declaration with its doc comment and contracts, `nv api --search upper` looks through all of them |
+| `nv example` | Small programs that are known to run, by feature: `nv example loop invariant`, or `nv example contract_old` by name. Each comes with what it prints |
+| `nv outline <path> [--json]` | The declarations of a file or directory without their bodies: signatures, contracts, and the first sentence of each doc comment. `--pub` leaves out what is private |
+| `nv test [path]` | Runs `@test` functions, `example` clauses and laws |
+| `nv prove file.nv` | Proves the contracts of `pure` functions, or prints the goal that is left |
+| `nv fmt file.nv` | Rewrites a file in the standard form, ASCII spellings into symbols |
+
+## Different from the languages you know
+
+Read this part first. Each line is a habit that gives an error here, or worse,
+a different result.
+
+| Elsewhere | Here |
+|---|---|
+| `a // b` integer division | `a ÷ b`. `//` always starts a comment |
+| `a ^ b` exclusive or | `^` is exponentiation: `2 ^ 10` is 1024. Exclusive or is `a ⊕ b` or `a xor b` |
+| `a ** b` | `a ^ b` |
+| `c ? a : b` | `if c then a else b` |
+| `0..n`, `0..<n`, `range(n)` | `[0, n[` leaves n out, `[0, n]` includes it |
+| `and`, `or`, `not` | `&&`, `\|\|`, `!` or `∧`, `∨`, `¬` |
+| `null`, `None` | `nil` |
+| `{ … }` around a block, `:` after `if x` | The indented lines under the line are the block |
+| `return x` | `→ x` or `-> x` (`return x` also works) |
+| `def f(x)`, `function f(x)` | `fn f(x: int) → int` |
+| `let mut x`, `const x` | `var x` changes, `let x` does not |
+| `async`, `await` | Nothing: a call returns when it is done. `spawn f()` runs one alongside |
+| `"{}"` or `"a{2}"` as text | `{` in a string starts an interpolation. Write `\{`, or a raw string `r"…"` |
+| `x++` | `x += 1` |
+| `elif` | `else if` |
+| `this` | `self`, and inside a class a bare field or method name is enough |
+| `try` / `catch` / `finally` | There is none. A function returns `Result<T>` (or is declared `throws E`); `match` handles both outcomes, `?` passes an error up, `defer` runs on the way out |
+| Calling a function and ignoring its error | A `Result` that is dropped is a compile error. `_ = f()` discards one on purpose |
+| `raise NotImplementedError`, `unimplemented!()`, `TODO()` | `todo()`: any type, panics if reached, listed by `nv check` |
+
+Every symbol has an ASCII spelling, and `nv fmt` turns it into the symbol:
+
+| Symbol | ASCII | Symbol | ASCII |
+|---|---|---|---|
+| `→` | `->` | `∀ x ∈ xs: p` | `forall x in xs: p` |
+| `≥` `≤` `≠` | `>=` `<=` `!=` | `∃ x ∈ xs: p` | `exists x in xs: p` |
+| `∧` `∨` `¬` | `&&` `\|\|` `!` | `∑ x ∈ xs: e` | `sum x in xs: e` |
+| `∈` `∉` | `in` `!in` | `∏ x ∈ xs: e` | `product x in xs: e` |
+| `⇒` | `==>` | `÷` `÷=` | `div` `div=` |
+| `⊕` `⊕=` | `xor` `xor=` | `π` `∞` | `math.pi` `math.inf` |
+
+`forall`, `exists`, `sum`, `product` and `div` are words only in those places;
+anywhere else they are ordinary names. `nv fmt --ascii` writes a file the
+other way.
+
+## Values, variables, functions
+
+```nv
+fn square(x: float) → float
+    → x * x
+
+fn greet(name: str, greeting: str = "Hello") → str
+    → "{greeting}, {name}!"
+
+fn main()
+    let n = 42                  // a value: cannot be assigned again
+    var total = 0.0             // a variable
+    total += square(1.5)
+    let label: str = "n"        // a type can be written; it is inferred otherwise
+    print("{label} = {n}, total = {total}")
+    print(greet("Ada"))
+    print(greet("Ada", greeting: "Hi"))
+    print(7 ÷ 2)                // integer division
+    print(7 / 2.0)
+    print(2 ^ 10)
+    let half = x → x / 2.0      // a lambda
+    print(half(5.0))
+    print("{3.14159:.2f}")      // a format after the colon
+```
+
+```output
+n = 42, total = 2.25
+Hello, Ada!
+Hi, Ada!
+3
+3.5
+1024
+2.5
+3.14
+```
+
+The types are `int`, `float`, `bool`, `str`, `char`; `[T]` is an array,
+`[K: V]` a map, `T?` a value that may be `nil`, `(A, B)` a tuple,
+`(A) → R` a function. Nothing converts by itself: write `n.toFloat()`,
+`x.toInt()`, and `"{n}"` for text. A `float` always prints with a decimal
+point.
+
+## Control flow
+
+```nv
+fn classify(n: int) → str
+    if n < 0
+        → "negative"
+    else if n == 0
+        → "zero"
+    → "positive"
+
+fn main()
+    print(classify(-3))
+    let size = if 12 > 10 then "big" else "small"
+    print(size)
+
+    for i in [0, 3[             // 0, 1, 2
+        print(i)
+    for i in [1, 3]             // 1, 2, 3
+        print(i)
+    let names = ["a", "b"]
+    for name in names           // a literal here would be read as a range
+        print(name)
+
+    var k = 3
+    while k > 0
+        k -= 1
+    print(k)
+
+    match 7
+        0:      print("zero")
+        [1, 9]: print("small")   // a range of values
+        _:      print("other")
+```
+
+```output
+negative
+big
+0
+1
+2
+1
+2
+3
+a
+b
+0
+small
+```
+
+`[a, b]` is a range only where something is iterated or matched: after `for`,
+`∈`, in a comprehension, in a match arm. Anywhere else it is an array of two
+elements.
+So `for s in ["a", "b"]` visits the two strings (a literal whose elements are
+written as strings, floats, tuples or arrays cannot be a range), but
+`for s in [first, second]` asks for the interval between two ints. To visit two
+named values, name the array first: `let pair = [first, second]`.
+
+## Arrays, maps, strings
+
+```nv
+fn main()
+    var xs = [3, 1, 2]
+    xs.push(5)
+    print(xs.length)
+    print(xs[0])
+    print(xs.sorted())
+    print(xs.map(x → x * 2).filter(x → x > 2))
+    print(xs.contains(5))
+    print([x * x for x in xs])
+    print(xs[1, 2])             // a slice, both ends included
+
+    var ages: [str: int] = ["Ada": 36]
+    ages["Bo"] = 41
+    print(ages["Ada"] ?? 0)     // a lookup may be nil
+    print(ages.contains("Cy"))
+    for (name, age) in ages
+        print("{name} is {age}")
+    let empty: [str: int] = [:]
+    print(empty.length)
+
+    let s = "  Hello, World  "
+    print(s.trim().upper())
+    print(s.trim().split(", "))
+    print(s.contains("World"))
+    print("abc".length)
+    print(r"no {interpolation} here")
+```
+
+```output
+4
+3
+[1, 2, 3, 5]
+[6, 4, 10]
+true
+[9, 1, 4, 25]
+[1, 2]
+36
+false
+Ada is 36
+Bo is 41
+0
+HELLO, WORLD
+["Hello", "World"]
+true
+3
+no {interpolation} here
+```
+
+## Mathematical notation
+
+```nv
+fn main()
+    let v = [1.0, 2.0, 3.0]
+    print(∑ x ∈ v: x^2)
+    print(∏ x ∈ v: x)
+    print(∀ x ∈ v: x > 0.0)
+    print(∃ x ∈ v: x > 5.0)
+    print(∑ i in [1, 100]: i)          // `in` may stand for ∈
+    let squares = [x^2 for x in v]
+    print(squares)
+```
+
+```output
+14.0
+6.0
+true
+false
+5050
+[1.0, 4.0, 9.0]
+```
+
+On a line of its own, `∀ x ∈ xs: p` is a claim: the program panics with the
+first `x` for which `p` is false.
+
+## nil
+
+```nv
+fn find(id: int) → str?
+    if id == 1
+        → "Ada"
+    → nil
+
+fn main()
+    print(find(2) ?? "nobody")        // a default
+    print(find(1)?.length ?? 0)       // nil if there is no value
+    if let name = find(1)             // the value, when there is one
+        print(name.upper())
+    let n: int? = nil
+    print(n == nil)
+```
+
+```output
+nobody
+3
+ADA
+true
+```
+
+A `T?` cannot be used as a `T`: the compiler requires `??`, `?.`, `if let`,
+`guard let` or a `match` with a `nil:` arm first. `x!` unwraps and panics on
+nil.
+
+## Errors are values
+
+```nv
+fn parse(s: str) → Result<int>
+    if s == "one"
+        → Ok(1)
+    → Err("not a number: {s}")
+
+fn double(s: str) → Result<int>
+    let n = parse(s)?                 // on Err, return it to the caller
+    → Ok(n * 2)
+
+fn main()
+    match double("one")
+        Ok(v):  print("ok {v}")
+        Err(m): print("failed: {m}")
+    match double("two")
+        Ok(v):  print("ok {v}")
+        Err(m): print("failed: {m}")
+    print(double("one").isOk())
+```
+
+```output
+ok 2
+failed: not a number: two
+true
+```
+
+A `Result` has to be used: a call that gives one may not stand as a statement,
+because a failure would go unseen. Pass it on with `?`, take it apart with
+`match`, keep it in a variable, or write `_ = parse(s)` to say that the
+outcome does not matter.
+
+## Code that is not written yet
+
+`todo()` stands where code is still to come. It has whatever type its place
+needs, so the signatures and contracts around it are checked before any of it
+exists; it panics if the program reaches it. `nv check` lists each one with
+the type it must have.
+
+```nv
+record Point(x: float, y: float)
+
+fn distance(a: Point, b: Point) → float
+    ensures result ≥ 0.0
+    todo()
+
+fn describe(p: Point, far: bool) → str
+    if far
+        → "far: {distance(p, Point(0.0, 0.0))}"
+    → "near"
+
+fn main()
+    print(describe(Point(3.0, 4.0), false))
+```
+
+```output
+near
+```
+
+    $ nv check shapes.nv
+    shapes.nv:5:5: note[hole]: not implemented in 'distance': this must be a `float`
+    nv check: 1 file, no errors, 1 hole (`todo()`)
+
+## Types
+
+```nv
+struct Vec2(x: float, y: float)       // a value: copied on assignment
+
+record Point(x: int, y: int)          // immutable, compared by content
+
+class Counter(start: int)             // a reference
+    var count: int = start            // a field: its type is written
+
+    fn add(n: int)
+        count += n                    // a bare name is the field
+
+    fn doubled → int                  // no parentheses: a computed property
+        → count * 2
+
+sealed class Shape
+    Circle(r: float)
+    Rect(w: float, h: float)
+
+fn area(s: Shape) → float
+    match s                           // must cover every variant
+        Circle(r):  → 3.0 * r * r
+        Rect(w, h): → w * h
+
+enum Light
+    Red, Green
+
+interface Named
+    fn name() → str
+
+class Dog(n: str) : Named
+    fn name() → str
+        → n
+
+fn main()
+    var a = Vec2(1.0, 2.0)
+    var b = a
+    b.x = 9.0
+    print("{a.x} {b.x}")
+    print(Point(1, 2) == Point(1, 2))
+    let c = Counter(1)
+    c.add(4)
+    print(c.doubled)
+    print(area(Circle(1.0)) + area(Rect(2.0, 3.0)))
+    let l = Light.Green
+    print(l == Light.Red)
+    let d: Named = Dog("Rex")
+    print(d.name())
+    let s: Shape = Circle(2.0)
+    if s is Circle
+        print(s.r)                    // s is a Circle here
+```
+
+```output
+1.0 9.0
+true
+10
+9.0
+false
+Rex
+2.0
+```
+
+The parameters after the type's name are its constructor. A method that
+replaces one of a superclass needs `override fn`. `pub` exports a declaration
+from its file; without it the declaration is private to the file.
+
+## Contracts and tests
+
+```nv
+fn isqrt(n: int) → int
+    requires n ≥ 0
+    ensures result^2 ≤ n ∧ n < (result + 1)^2
+    example isqrt(17) == 4
+    var r = 0
+    while (r + 1)^2 ≤ n
+        invariant r^2 ≤ n
+        decreases n - r^2
+        r += 1
+    → r
+
+class Account(var balance: int)
+    invariant balance ≥ 0
+
+    pub fn withdraw(amount: int)
+        requires amount > 0
+        ensures balance == old(balance) - amount
+        balance -= amount
+
+fn total(xs: [int]) → int
+    var s = 0
+    for x in xs
+        invariant s == ∑ y ∈ seen: y
+        s += x
+    assert len(xs) > 0 ⇒ xs[0] ∈ xs
+    → s
+
+∀ n ∈ arbitrary<int>(): n < 0 ∨ isqrt(n)^2 ≤ n
+
+@test
+fn isqrt_of_squares()
+    ∀ k ∈ [0, 20]: isqrt(k^2) == k
+
+fn main()
+    print(isqrt(17))
+    print(total([3, 4, 5]))
+    let a = Account(10)
+    a.withdraw(4)
+    print(a.balance)
+    print(panicMessage(() → a.withdraw(7)) ?? "no panic")
+```
+
+```output
+4
+12
+6
+Account.withdraw invariant balance ≥ 0 (line 13)
+```
+
+What a program states about itself, and when each is checked:
+
+| Written | Where | Holds |
+|---|---|---|
+| `requires p` | top of a function body | on entry |
+| `ensures p` | top of a function body | on every return; `result` is the value, `old(e)` what `e` was on entry |
+| `example f(2) == 4` | top of a function body | when `nv test` runs it; a block form ends in the condition |
+| `invariant p` | top of a `while` or `for` body | each time round; in a `for`, `seen` and `rest` are the elements visited and still to come |
+| `decreases e` | top of a `while` body | `e` is an int, never negative in the body, smaller each time |
+| `invariant p` | a class, struct or record body | after construction and after every `pub` method |
+| `assert p` | a statement | there |
+| `∀ x ∈ xs: p` | a statement, or the top level of a file (a law) | there; a law when `nv test` runs it |
+
+All of them are checked while the program runs, name the clause when they
+fail, and are left out by `nv build --release`. The words are ordinary names
+everywhere else. A declaration without a body (`@extern`, an interface method)
+takes its clauses in an indented block under it, and a class that implements
+the method takes the contract over.
+
+`x ∈ xs` and `x ∉ xs` are conditions: `xs` is an array, a map (its keys), a
+string, anything with `contains`, or an interval such as `[1, 5]` or `[0, n[`
+for a number or a char. `p ⇒ q` (ASCII `==>`) is "if p then q"; it binds
+looser than `∨`.
+
+`nv test file.nv` runs the `@test` functions, the examples and the laws;
+`arbitrary<T>()` gives generated values, and a failing claim is reported with
+the smallest counterexample found.
+
+### Pure functions, models and proofs
+
+```nv
+pure fn clamp(x: int, lo: int, hi: int) → int
+    requires lo ≤ hi
+    ensures lo ≤ result ∧ result ≤ hi
+    if x < lo
+        → lo
+    if x > hi
+        → hi
+    → x
+
+class Tally
+    var counts: [int] = []
+
+    model → int
+        → ∑ c ∈ counts: c
+
+    pub pure fn add(n: int)
+        ensures model == old(model) + n
+        counts.push(n)
+
+    pub pure fn total() → int
+        ensures model == old(model)
+        ensures result == model
+        var s = 0
+        for c in counts
+            invariant s == ∑ k ∈ seen: k
+            s += c
+        → s
+
+pure fn both(a: int, b: int) → int
+    ensures result == a + b
+    let t = Tally()
+    t.add(a)
+    t.add(b)
+    → t.total()
+
+fn main()
+    print(clamp(12, 0, 10))
+    print(both(3, 4))
+    let big = 9223372036854775807
+    print(big.checkedAdd(1) ?? -1, big.wrappingAdd(1) < 0)
+```
+
+```output
+10
+7
+-1 true
+```
+
+`pure fn` has no effect outside what it is given: no input or output, no
+global that can change, no tasks, and calls only to pure functions. It may
+change what it created or was passed, `self` included. A lambda is pure when
+its body is; a function written with `fn` only when it says so.
+
+`model → T` in a class says what an object is, for its contracts: a `Tally`
+is a number, whatever it keeps in its fields. Only clauses read it
+(`ensures`, `invariant`, `assert`, `example`, laws; not `requires`), so it
+costs a program nothing. A method says what it does with two equations,
+`ensures model == …` and `ensures result == …`.
+
+Which clauses run: all of them in your own files, and only the `requires`
+of the library and of installed packages. `--contracts all` runs everything
+(for testing a library), `--contracts none` nothing, on `run`, `build` and
+`test`.
+
+`nv prove file.nv` writes the pure functions as Lean 4 and has Lean prove
+their contracts (Lean comes from `elan`). Above, `clamp` and `both` are
+proved for every input, `both` from the contract of `Tally` and not from its
+body. The pure methods of `Tally` are proved from their bodies: what `add`
+does to `counts` is what its contract says of the model, and the loop in
+`total` needs its `invariant` for that (`seen` is what the loop has
+visited). A class `invariant` over the fields is assumed on entry to a `pub`
+method and has to hold again when it returns. A proof says: if the function
+returns, and no `int` overflowed, the contract holds. `while` loops need
+`decreases`. What Lean cannot finish is printed with the goal that is left,
+and a line `hint f => tactics` (`hint Tally.add => …` for a method) in
+`file.hints.lean` can finish it.
+
+`int` is 64 bits and `+ - *` wrap. `a.wrappingAdd(b)` says so on purpose,
+`a.checkedAdd(b)` gives `int?` (also `Sub`, `Mul`), and `--checked` makes
+the plain operators panic on overflow.
+
+## Running things at the same time
+
+```nv
+fn work(n: int) → int
+    → n * n
+
+fn producer(ch: Channel<int>)
+    for i in [1, 3]
+        ch.send(i)
+    ch.close()
+
+fn main()
+    let t = spawn work(7)             // a Task<int>
+    print(t.wait())
+    print(∑ x ∈ [1, 2, 3] par: work(x))    // the terms in parallel
+
+    let ch = Channel<int>(capacity: 4)
+    spawn producer(ch)
+    for v in ch                       // until the channel is closed
+        print(v)
+```
+
+```output
+49
+14
+1
+2
+3
+```
+
+## Releasing resources
+
+Memory is collected; nothing runs when an object is reclaimed. A resource is
+released with `defer`, which runs when the enclosing function returns.
+
+```nv
+fn main()
+    defer print("closed")
+    print("working")
+```
+
+```output
+working
+closed
+```
+
+## When something goes wrong
+
+A compile error names what was found and, for a habit from another language,
+what to write instead. A panic prints the calls in progress, innermost first:
+
+    panic: index 7 out of bounds for length 3
+      at pick (main.nv:3)
+      at main (main.nv:9)
+
+`nv build --release` leaves the call record and the contracts out.

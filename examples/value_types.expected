@@ -1,0 +1,31 @@
+v1 = Vec2(3.0, 4.0)
+v2 = Vec2(1.0, 2.0)
+v1.lengthSq() = 25.0
+v1.dot(v2)    = 11.0
+v1.scale(2)   = Vec2(6.0, 8.0)
+v1 + v2       = Vec2(4.0, 6.0)
+v1 - v2       = Vec2(2.0, 2.0)
+v1 == v1      = true
+v1 == v2      = false
+
+rect        = Rect(0.0,0.0 10.0x5.0)
+area        = 50.0
+perimeter   = 30.0
+contains(5,2)  = true
+contains(11,2) = false
+
+red   = Color(255,0,0)
+black = Color(0,0,0)
+red.luminance()    = 54.213
+red.isDark()       = true
+black.isDark()     = true
+white.isDark()     = false
+
+box1 = Box(Toolbox, cap=200)
+box2 = Box(Pencil case, cap=50)
+box1.isLarge() = true
+box2.isLarge() = false
+Alice (age 30)
+Bob (age 25)
+
+Value types demo complete.

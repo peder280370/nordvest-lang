@@ -1,0 +1,6 @@
+@derive(All)
+struct P(x: int, y: int)
+fn main()
+    let p1 = P(1, 2)
+    let p2 = p1.copy(y: 9)
+    print("{p2.y}")

@@ -1,0 +1,54 @@
+// Bytecode interpreter: a register machine with eleven instructions runs a program
+// that adds up the lengths of the Collatz sequences of 1 to LIMIT.
+// An instruction is four integers: operation, a, b, c.
+let LIMIT = 300000
+
+fn run(code: [int]) → int
+    let r = [0 for i in [0, 8[]
+    var pc = 0
+    while true
+        let at = pc * 4
+        let a = code[at + 1]
+        let b = code[at + 2]
+        let c = code[at + 3]
+        pc += 1
+        match code[at]
+            0: r[a] = b                     // load a constant
+            1: r[a] = r[b]                  // move
+            2: r[a] = r[b] + r[c]
+            3: r[a] = r[b] * r[c]
+            4: r[a] = r[b] ÷ r[c]
+            5: r[a] = r[b] % r[c]
+            6:                              // jump when equal
+                if r[a] == r[b]
+                    pc = c
+            7:                              // jump when less
+                if r[a] < r[b]
+                    pc = c
+            8: pc = a                       // jump
+            _: → r[2]                       // halt
+    → 0
+
+fn main()
+    let code = [
+        0, 0, 1, 0,         //  0  n = 1
+        0, 1, LIMIT, 0,     //  1  limit
+        0, 2, 0, 0,         //  2  total = 0
+        0, 4, 1, 0,         //  3  one
+        0, 5, 2, 0,         //  4  two
+        0, 6, 3, 0,         //  5  three
+        1, 3, 0, 0,         //  6  x = n
+        6, 3, 4, 16,        //  7  while x != 1
+        5, 7, 3, 5,         //  8      t = x % 2
+        6, 7, 4, 12,        //  9      if t == 1 goto 12
+        4, 3, 3, 5,         // 10      x = x ÷ 2
+        8, 14, 0, 0,        // 11      goto 14
+        3, 3, 3, 6,         // 12      x = x * 3
+        2, 3, 3, 4,         // 13      x = x + 1
+        2, 2, 2, 4,         // 14      total = total + 1
+        8, 7, 0, 0,         // 15
+        2, 0, 0, 4,         // 16  n = n + 1
+        7, 0, 1, 6,         // 17  if n < limit goto 6
+        9, 0, 0, 0,         // 18  halt
+    ]
+    println(run(code))

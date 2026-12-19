@@ -1,0 +1,12 @@
+name:   Alice
+age:    30
+active: true
+tags count: 3
+first tag: rust
+last tag:  llvm
+null?  true
+null?  false
+"hello world"
+42
+true
+null

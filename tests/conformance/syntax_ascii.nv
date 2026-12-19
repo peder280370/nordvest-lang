@@ -1,0 +1,30 @@
+// Every symbol has a spelling in ASCII: what `nv fmt --ascii` writes is read back.
+
+forall x in [1, 5]: x * 2 > x
+
+fn main()
+    let xs = [3, 1, 2]
+    print(sum x in xs: x ^ 2)
+    print(product x in xs: x)
+    print(forall x in xs: x > 0)
+    print(exists x in xs: x > 2)
+    let pairs = [(1, 2), (3, 4)]
+    print(sum (a, b) in pairs: a * b)
+    print(4 !in xs)
+    print(2 in xs)
+    print(7 div 2)
+    print(6 xor 3)
+    var n = 17
+    n div= 2
+    n xor= 1
+    print(n)
+    print(1 <= 2 && 2 >= 1 || !(1 != 1))
+    print(false ==> true)
+    print(math.pi > 3.0)
+    print(-math.inf < 0.0)
+    // The words stay ordinary names.
+    let sum = 10
+    let div = 2
+    let exists = true
+    print(sum + div)
+    print(exists)

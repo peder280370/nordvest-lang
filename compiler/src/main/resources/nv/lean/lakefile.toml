@@ -1,0 +1,10 @@
+name = "nordvest-prove"
+defaultTargets = ["Nordvest"]
+
+# The contract syntax and `vcgen` are marked experimental in Lean 4.37.
+[leanOptions]
+experimental.intrinsic = true
+experimental.vcgen = true
+
+[[lean_lib]]
+name = "Nordvest"

@@ -1,0 +1,8 @@
+fn producer(ch: Channel<int>)
+    ch.send(7)
+    ch.close()
+fn main()
+    let ch = Channel<int>(capacity: 5)
+    spawn producer(ch)
+    for v in ch
+        print("{v}")

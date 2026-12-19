@@ -1,0 +1,11 @@
+// Population count: adds up the set bits of COUNT pseudo-random 64-bit integers.
+// countOnes is the processor's own instruction where there is one.
+let COUNT = 500000000
+
+fn main()
+    var x = 1
+    var total = 0
+    for i in [0, COUNT[
+        x = x * 6364136223846793005 + 1442695040888963407
+        total += x.countOnes()
+    println(total)

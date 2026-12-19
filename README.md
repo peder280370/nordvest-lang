@@ -2,8 +2,8 @@
 
 A statically typed, compiled language with clean indentation-based syntax, first-class mathematical notation, and a unified toolchain.
 
-> **Status:** Phases 0–5 complete — bootstrap compiler (Kotlin) produces working native binaries via LLVM IR, with LSP server, formatter, package manager, and a real standard library. 807 tests passing. **Phase 6 in progress** — IntelliJ plugin (Tier 1, LSP4IJ).
-> See [`IMPL.txt`](IMPL.txt) for current progress and [`PLAN.txt`](PLAN.txt) for the full roadmap.
+> **Status:** an exploration in progress. The compiler runs the core language, generics, closures, a class-based standard library, threads and channels, a garbage collector, and the low-level features (`@asm`, SIMD, raw pointers, inline C): all 105 feature programs in [`tests/conformance/`](tests/conformance/) pass on macOS arm64 and on Linux arm64 and x86_64. On [19 benchmarks](performance-tests/) it runs at about the speed of C. Nothing has been linked or run on Windows.
+> [`IMPL.txt`](IMPL.txt) lists what runs, feature by feature. [`PLAN.txt`](PLAN.txt) has the goals and roadmap.
 
 ---
 
@@ -110,7 +110,25 @@ fn fibonacci() → Sequence<int>
 let first10 = fibonacci().take(10).toList()
 ```
 
-More examples in [`EXAMPLE.txt`](EXAMPLE.txt) and [`examples/`](examples/).
+These snippets show the language as designed, and several do not run yet; [`EXAMPLE.txt`](EXAMPLE.txt) has the full tour. The programs in [`examples/`](examples/) compile and run with the current compiler by staying inside what works.
+
+---
+
+## What works today
+
+The compiler turns a program and the files it imports into one native binary, linked with a small C runtime.
+
+**Runs correctly** (each with a program in [`tests/conformance/`](tests/conformance/)): arithmetic, strings with interpolation and format specifiers, control flow with labels and `defer`, functions with named and default arguments, tuples, lambdas and closures, classes with inheritance, `static fn`, delegation, structs with copy semantics, records, interfaces, enums, extension methods, exhaustive `match`, null safety (`??`, `?.`, `if let`, `guard let`), `Result` with `?`, `match` and `throws` (there is no `try`/`catch`), arrays, slices, comprehensions, maps, quantifiers, contracts (`requires`, `ensures`), claims and property tests (`∀ xs ∈ arbitrary<[int]>(): …`), generic functions and classes, `@derive`, `@newtype`, `yield`, imports across files.
+
+**Concurrency:** `spawn` and `Task<T>`, `parallel` scopes, `par` on loops, comprehensions and quantifiers, channels, `select`, `Mutex` and `WaitGroup`.
+
+**Below the language:** `@extern` into C, `@c` and `@cpp` blocks of inline C, `@include` of a C header, `@asm` with named operands and results, `unsafe` with `ptr<T>`, SIMD vector types, and debug information for lines, variables and types with `nv build -g`; `nv debug` opens the program in lldb.
+
+**Library:** `File`, `Path`, `Duration`, `Instant`, `Regex`, `Match`, `Json`, `Logger`, `Env`, `Stack`, `Queue`, `Set`, and the modules string, math, collections, iter, fmt, io, fs, process, time, rand, hash, json, regex, log, test and concurrent. The other files in [`stdlib/std/`](stdlib/std/) are declarations without an implementation, and importing one is a compile error.
+
+**Tools:** `nv fmt` keeps comments; `nv lsp` gives diagnostics, hover, go-to-definition, references and completion from the same front end the compiler uses.
+
+**Not there yet:** bindings generated from C headers, GPU kernels, linking and running on Windows.
 
 ---
 
@@ -119,15 +137,33 @@ More examples in [`EXAMPLE.txt`](EXAMPLE.txt) and [`examples/`](examples/).
 ```
 nv run   <file.nv>                              compile and run
 nv build <file.nv> [-o <output>] [--release]    compile to native binary
+         [-g]                                   include debug information
          [--emit-llvm]                          emit .ll file instead of binary
+         [--contracts own|all|none]             which requires/ensures/invariant clauses run
+         [--checked]                            int overflow panics instead of wrapping
+nv debug <file.nv> [args]                       build with -g and open in lldb, showing
+                                                values as the language writes them
+nv debug --script                               print the path of the lldb script
+nv check <path>… [--json]                       report errors without building
+nv prove <file.nv> [--emit] [--assumptions]     prove the contracts of the pure functions with
+                                                Lean 4 (needs elan); --emit prints the Lean
+nv explain [code]                               describe an error code, or list them
+nv guide                                        a short reference to the language as it runs
+nv outline <path>… [--pub] [--json]             declarations without bodies: signatures, contracts,
+                                                the first sentence of each doc comment
+nv api [module | symbol] [--search word]        the library: a module's declarations, or one in full
+nv example [program | words]                    a small program that is known to run, for a feature
 nv fmt   <file.nv> [--check] [--stdout]         format source (canonical style)
          [--ascii]                              use ASCII-only output
-nv test  [path]                                 run tests, emit TAP output
+nv test  [path]                                 run @test functions and compile-check
+                                                other .nv files; TAP output
 nv doc   [path] [--html]                        generate documentation
+nv doc --check <path>… | --std [module…]        what the doc comments of public declarations lack
 nv pkg   init | new <name> | add <pkg[@ver]>    package management
          install | list
 nv lsp                                          start LSP server (stdio)
 nv clean                                        remove .nv-cache/
+nv version | help
 ```
 
 ---
@@ -135,21 +171,22 @@ nv clean                                        remove .nv-cache/
 ## Repository layout
 
 ```
-compiler/       Kotlin bootstrap compiler (Gradle subproject)
+compiler/       The compiler, in Kotlin, and the C runtime it ships (Gradle subproject)
 tools/          nv CLI entry point        (Gradle subproject)
-tests/          Test suite — golden files + parse tests
-stdlib/         Nordvest standard library source (.nv)
-spec/           Formal PEG grammar (nv.peg) and language spec
-docs/           Reference documentation source
-examples/       Curated example programs
-ide/nv-intellij IntelliJ IDEA plugin (Phase 6)
+tests/          JUnit tests, conformance programs, golden-output and parse golden files
+stdlib/         Standard library in Nordvest (.nv), over the C runtime
+spec/           PEG grammar (nv.peg), language spec, decision records
+docs/           Reference documentation (empty for now)
+examples/       Example programs, from hello.nv to small applications
+performance-tests/  Nineteen problems in Nordvest, C and Java, timed by run.py
+ide/nv-intellij IntelliJ IDEA plugin (separate Gradle build)
 ```
 
 ---
 
 ## How the compiler works
 
-The bootstrap compiler is written entirely in **Kotlin** and compiled to a fat JAR via Gradle. The `nv` shell script invokes that JAR. No LLVM bindings or native code are needed at compile time — the compiler emits LLVM IR as plain text, then hands off to **Clang** (which must be on `PATH`) to produce the final native binary.
+The compiler is written in **Kotlin** and built into a fat JAR by Gradle. The `nv` shell script runs that JAR. It needs no LLVM bindings: the compiler emits LLVM IR as text and hands it to **Clang**, which must be on `PATH`.
 
 ### Compilation pipeline
 
@@ -157,95 +194,79 @@ The bootstrap compiler is written entirely in **Kotlin** and compiled to a fat J
 Source (.nv)
     │
     ▼
-┌─────────┐   Unicode-aware lexer handles INDENT/DEDENT tokens,
-│  Lexer  │   mathematical symbols (∀ ∃ ∑ …), raw strings, and
-└────┬────┘   all operators. Produces a flat token stream.
-     │
+┌─────────┐   Unicode-aware. Synthesises INDENT/DEDENT, tells the
+│  Lexer  │   closing `[` of an interval `[a, b[` from an index.
+└────┬────┘
      ▼
-┌────────┐    Recursive-descent PEG-style parser. Produces a
-│ Parser │    typed AST (sealed Kotlin classes in Ast.kt).
-└────┬───┘    Returns ParseResult.Success / Recovered / Failure.
-     │
+┌────────┐    Hand-written recursive descent, producing the syntax
+│ Parser │    tree in Ast.kt.
+└────┬───┘
      ▼
-┌──────────┐  Walks the AST and builds a symbol table.
-│ Resolver │  Resolves names to their declaration sites,
-└────┬─────┘  catches use-before-declare and undefined names.
-     │
-     ▼
-┌─────────────┐  Hindley-Milner-style bidirectional type checker.
-│ TypeChecker │  Infers types for let/var bindings, validates
-└──────┬──────┘  calls, checks null safety, Result<T> propagation,
-       │         and match exhaustiveness. Annotates every AST node.
-       │
+┌────────────┐  Resolves names, infers and checks types, checks match
+│ Elaborator │  exhaustiveness and null safety, and desugars. Loads
+└─────┬──────┘  imported files and library modules as they are needed.
+      │         Output: NIR, a small typed tree.
+      ▼
+┌─────────────┐  A mechanical translation of NIR to textual LLVM IR
+│ LlvmEmitter │  (opaque pointers; LLVM 15 or newer).
+└──────┬──────┘
        ▼
-┌────────────────┐  Walks the type-annotated AST and emits textual
-│ LlvmIrEmitter  │  LLVM IR (.ll). Uses alloca/load/store for all
-└───────┬────────┘  locals. Runtime helpers (RC, strings, I/O, …)
-        │           are emitted as inline IR functions in the same
-        │           module, so the output only depends on libc.
-        │
-        ▼
-   LLVM IR (.ll)
-        │
-        ▼  clang -o <bin> out.ll  (or  clang -O2  in --release mode)
-        │
-        ▼
-  Native binary
+  LLVM IR (.ll) ──┐
+                  ├──▶ clang ──▶ native binary
+  C runtime ──────┘
 ```
 
-### LLVM IR and Clang
+### Runtime
 
-The `LlvmIrEmitter` produces typed-pointer IR compatible with **LLVM/Clang 12+**.  Pointer types are written as `i8*` rather than the newer opaque `ptr` form for broad compatibility across macOS (Apple Clang) and Linux toolchains.
+The runtime is C11, in `compiler/src/main/resources/nv/runtime/`, and travels inside the JAR. The first build with a given compiler compiles it into a per-user cache directory; after that each program is linked against the cached objects. Everything specific to an operating system is behind one header, `nv_platform.h`, with a POSIX and a Win32 implementation.
 
-Clang is used as the assembler/linker driver rather than `llc`+`ld` because it handles platform-specific startup code, C runtime linking, and architecture-specific flags automatically. When `nv run` is invoked, the IR is written to a temporary directory, Clang compiles it to a binary, the binary runs, and the temporary files are cleaned up.
+The standard library is Nordvest source in `stdlib/std/`, also inside the JAR. A module is loaded on `import std.x`, or when a program first uses one of its names.
 
-`nv build --emit-llvm` writes the `.ll` file to disk so you can inspect it, feed it to `opt`, or cross-compile it yourself. Use `-o <output>` to control the output binary name; without it the name is derived from the source file. `--release` passes `-O2` to Clang.
+### Caching
 
-### Runtime support
-
-There is no separate runtime library to install. All runtime helpers — reference-counted heap allocation (`nv_rc_retain` / `nv_rc_release`), string operations, I/O, collections, hashing, formatting, and more — are emitted as `define` blocks in the same `.ll` module as the user program. The only external dependency is **libc** (always available).
-
-This design means every compiled Nordvest binary is self-contained apart from the C standard library.
-
-### Incremental compilation and caching
-
-`nv build` caches the compiled IR in a `.nv-cache/` directory keyed by a SHA-256 hash of the source file. A file is only re-compiled when its content changes. `nv clean` removes the cache.
+`nv run` and `nv build` cache the generated IR in `.nv-cache/` in the current directory. The key covers the source text and the compiler build, so a rebuilt compiler does not reuse old IR. Programs that import other files are not cached.
 
 ### Key source files
 
 | File | Role |
 |---|---|
-| `compiler/…/Lexer.kt` | Tokenises source; synthesises INDENT/DEDENT |
-| `compiler/…/Parser.kt` | Builds the typed AST |
-| `compiler/…/Resolver.kt` | Name resolution and scope analysis |
-| `compiler/…/TypeChecker.kt` | Bidirectional type inference and checking |
-| `compiler/…/LlvmIrEmitter.kt` | AST → LLVM IR text |
-| `compiler/…/codegen/runtime/` | IR-level runtime helpers (one file per stdlib module) |
-| `tools/…/Main.kt` | `nv` CLI — run, build, fmt, test, doc, pkg, lsp |
+| `compiler/…/lexer/Lexer.kt` | Tokenises source; synthesises INDENT/DEDENT |
+| `compiler/…/parser/Parser.kt` | Builds the syntax tree |
+| `compiler/…/nir/Elaborator.kt`, `Elab*.kt` | Names, types, desugaring; produces NIR |
+| `compiler/…/nir/Tree.kt`, `Types.kt` | NIR and its types |
+| `compiler/…/backend/LlvmEmitter.kt` | NIR → LLVM IR text |
+| `compiler/…/backend/Toolchain.kt` | Builds the runtime once, runs Clang |
+| `compiler/src/main/resources/nv/runtime/` | The C runtime |
+| `compiler/…/format/Formatter.kt` | Canonical formatter |
+| `compiler/…/Compiler.kt` | Pipeline entry point: source text in, LLVM IR or errors out |
+| `tools/…/Main.kt` | `nv` CLI — run, build, fmt, test, doc, pkg, clean |
+| `tools/…/LspServer.kt` | Language server, on `Compiler.analyze` |
 
 ---
 
 ## Building from source
 
-**Prerequisites:** Java 21+, Git.  Everything else is fetched by the Gradle wrapper.
+**Prerequisites:** JDK 21, Clang, Git. The Gradle wrapper fetches everything else.
 
 ```bash
-# Clone
-git clone https://github.com/your-org/nordvest-lang.git
+git clone https://github.com/peder280370/nordvest-lang.git
 cd nordvest-lang
 
-# Build all subprojects and run tests
+# Build all subprojects and run the tests
 ./gradlew build
 
-# Build the nv fat JAR
+# Build the nv fat JAR (tools/build/libs/nv.jar)
 ./gradlew :tools:fatJar
 
-# Run the CLI (prints usage)
-./nv help
+# Try it
+./nv run examples/hello.nv
 ```
 
-> The project uses Gradle 8.12 with the Kotlin DSL.  Java 21 is configured in
-> [`gradle.properties`](gradle.properties) — override with `JAVA_HOME` if needed.
+> The build uses Gradle 8.12 and a Java 21 toolchain. Gradle 8.12 does not start on JDK 24 or newer, so if your default `java` is newer, point `JAVA_HOME` at a JDK 21 when running `./gradlew`. The `nv` script works with any Java 21+.
+>
+> Tests that link and run binaries are skipped when Clang is missing. The golden-output tests in `tests/golden/` are skipped until `nv.jar` exists, so run `./gradlew build` once more after building the JAR to include them.
+>
+> CI runs the build on Ubuntu and macOS (arm64).
 
 ---
 
@@ -254,10 +275,11 @@ cd nordvest-lang
 | Document | Contents |
 |---|---|
 | [`EXAMPLE.txt`](EXAMPLE.txt) | Annotated examples covering all language features |
-| [`PLAN.txt`](PLAN.txt) | Phased implementation roadmap and formal grammar outline |
+| [`PLAN.txt`](PLAN.txt) | Goals, architecture, portability rules, roadmap, open design decisions |
 | [`spec/language.md`](spec/language.md) | Prose language specification |
 | [`spec/nv.peg`](spec/nv.peg) | PEG grammar |
-| [`IMPL.txt`](IMPL.txt) | Implementation progress tracker (authoritative status) |
+| [`spec/decisions/`](spec/decisions/) | Decision records: memory management, Unicode policy, backend |
+| [`IMPL.txt`](IMPL.txt) | What runs today, feature by feature, measured by `tests/conformance/` |
 
 ---
 
@@ -269,9 +291,11 @@ The IntelliJ plugin lives in [`ide/nv-intellij/`](ide/nv-intellij/) and covers:
 
 - **Syntax highlighting** — keywords, annotations, built-in types, Unicode math operators, strings, numbers, comments
 - **Mathematical symbol input** — type `\forall`+Space → `∀` in-place; **Ctrl+Space** for a completion popup; **Alt+\** for a searchable symbol picker with 60+ glyphs
-- **LSP integration** via `nv lsp` — diagnostics, completion, hover, go-to-definition, find usages, formatting, rename
+- **LSP integration** via `nv lsp` — diagnostics, completion, hover, go-to-definition, find usages, formatting
 - **Run/test configurations** — `nv run` and `nv test` with ▶ gutter icons
-- **Bracket matching** and `//` commenter
+- **Structure View**, **Go to Symbol** and **Go to Class** for top-level functions and types
+- **Inspection** with quick-fix: ASCII operator → Unicode (`>=` → `≥`, `->` → `→`, …)
+- **Bracket matching**, `//` commenter, indentation-aware Enter
 
 ```bash
 # Launch a sandboxed IntelliJ with the plugin loaded:
@@ -280,23 +304,28 @@ cd ide/nv-intellij && ./gradlew runIde
 
 See [`ide/nv-intellij/README.md`](ide/nv-intellij/README.md) for full setup and usage instructions.
 
-> VS Code support is planned (Phase 6.1) after the IntelliJ plugin is stable.
+> A VS Code extension is planned for later (milestone M9).
 
 ---
 
-## Implementation roadmap
+## Roadmap
 
-| Phase | Goal | Status |
+From [`PLAN.txt`](PLAN.txt). M1 to M7 are implemented; the right-hand column is what each left open.
+
+| Milestone | Goal | Still open |
 |---|---|---|
-| **0 — Foundation** | Repo structure, Gradle, grammar skeleton, test harness | Done |
-| **1 — Bootstrap core** | Lexer, parser, type checker, LLVM IR codegen, `nv run/build` | Done |
-| **2 — Systems & concurrency** | async/await, channels, C/C++ interop, GPU, stdlib v1 | Done |
-| **3 — Polish & ecosystem** | LSP, formatter, package registry, error messages | Done |
-| **4 — Language completion** | stdlib bodies, codegen hardening, flagship examples, fuzz testing | Done |
-| **5 — Stdlib & production hardening** | Real stdlib implementations, RC, string/collections/I/O/hash/fmt/iter/log; `@newtype`, `@derive`, `@builder`, `@lazy`, `by`, `@config`/`@env` | Done |
-| **6 — IDE plugins** | IntelliJ plugin (Tier 1, LSP4IJ) — **active**; VS Code deferred | In progress |
+| **M1 — Honest baseline** | Conformance suite in CI; the compiler rejects what it cannot compile | Expected output for the examples |
+| **M2 — Core correctness** | A typed intermediate representation; the core language runs correctly | |
+| **M3 — Runtime in C** | Portable C runtime behind one platform header; a garbage collector | A Windows build |
+| **M4 — Functions and generics** | Lambdas, closures, generics, iterators, collections | Monomorphisation |
+| **M5 — Modules and library** | Imports across files; the library as Nordvest classes | Separate compilation; the parked modules |
+| **M6 — Below the language** | `@asm` with operands, SIMD types, `unsafe`, inline C, debug info | Bindings generated from C headers |
+| **M7 — Concurrency** | `par`, `spawn`, `parallel` scopes and channels, on platform threads | A thread pool |
+| **M8 — GPU** | Array kernels compiled to SPIR-V | Not started |
+| **M9 — Tooling** | Language server on the new front end, LSP rename and hints, fuller IntelliJ plugin, VS Code | Not started |
+| **M10 — Proofs** | `nv prove`: contracts of pure functions proved by Lean 4; library classes through their models, and a class body against its model | Models on interfaces; aliasing; "never panics" |
 
-The bootstrap compiler is written in **Kotlin** and targets **LLVM IR**. It is the permanent reference implementation — the language does not self-host.
+The compiler is written in **Kotlin** and targets **LLVM IR**. It is the permanent implementation; self-hosting is not a goal. The design aims to stay portable across macOS, Linux and Windows on x86_64 and arm64.
 
 ---
 

@@ -1,41 +1,54 @@
+/**
+ * Formatting numbers and padding text.
+ *
+ * Inside a string, `"{x:.2f}"` and `"{n:>8}"` format a value in place and need
+ * no import.
+ *
+ *     pad to a width      padLeft(s, 8, " "), padRight(s, 8, " "), center(s, 8, " ")
+ *     digits in groups    thousands(1234567, ",")
+ *     for people          fileSize(bytes), duration(ms)
+ *     shorten             truncate(s, 20, "…")
+ */
 module std.fmt
 
-/** Format a value using positional {} placeholders in template with args. */
-pub fn format(template: str, args: [str]) → str
-    → template
+// Interpolation covers most formatting: "{x:.2f}", "{n:>8}", "{n:08}".
+// These functions cover what a format spec cannot.
 
-/** Format an integer with optional width padding and radix (2/8/10/16). */
+/** An integer in a radix from 2 to 36, padded on the left to width. */
 @extern(fn: "nv_fmt_int")       pub fn formatInt(n: int, width: int, padChar: str, radix: int) → str
-
-/** Format a float with optional decimal precision; notation "e" → scientific, "f" → fixed. */
+/** A float with a precision; notation is "f", "e" or "g". */
 @extern(fn: "nv_fmt_float")     pub fn formatFloat(x: float, precision: int, notation: str) → str
-
-/** Pad a string to the left with a character to reach the given width. */
-pub fn padLeft(s: str, width: int, padChar: str) → str
-    var result = s
-    var i = len(s)
-    while i < width
-        result = padChar + result
-        i = i + 1
-    → result
-
-/** Pad a string to the right with a character to reach the given width. */
-pub fn padRight(s: str, width: int, padChar: str) → str
-    var result = s
-    var i = len(s)
-    while i < width
-        result = result + padChar
-        i = i + 1
-    → result
-
-/** Truncate a string to width; if longer, keep s[0..width-len(suffix)] and append suffix. */
+/** s cut to width characters, ending in suffix if it was cut. */
 @extern(fn: "nv_fmt_truncate")  pub fn truncate(s: str, width: int, suffix: str) → str
-
-/** Format a byte count as a human-readable size string (e.g. "1.5 MB"). */
+/** "512 B", "2.0 KB", "3.4 MB". */
 @extern(fn: "nv_fmt_file_size") pub fn fileSize(bytes: int) → str
-
-/** Format a millisecond count as a human-readable duration (e.g. "1m 5s"). */
+/** "500ms", "2s", "2m 5s", "1h 3m". */
 @extern(fn: "nv_fmt_duration")  pub fn duration(ms: int) → str
-
-/** Format an integer with thousands separators (e.g. thousands(1234567, ",") → "1,234,567"). */
+/** Digits grouped in threes: thousands(1234567, ",") is "1,234,567". */
 @extern(fn: "nv_fmt_thousands") pub fn thousands(n: int, sep: str) → str
+
+/** s padded on the left to width characters. */
+pub fn padLeft(s: str, width: int, padChar: str) → str
+    var out = s
+    var i = len(s)
+    while i < width
+        out = padChar + out
+        i = i + 1
+    → out
+
+/** s padded on the right to width characters. */
+pub fn padRight(s: str, width: int, padChar: str) → str
+    var out = s
+    var i = len(s)
+    while i < width
+        out = out + padChar
+        i = i + 1
+    → out
+
+/** s centred in width characters. */
+pub fn center(s: str, width: int, padChar: str) → str
+    let total = width - len(s)
+    if total <= 0
+        → s
+    let left = total ÷ 2
+    → padRight(padLeft(s, len(s) + left, padChar), width, padChar)

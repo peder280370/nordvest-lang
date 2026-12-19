@@ -1,19 +1,46 @@
+/**
+ * Random numbers. Not for secrets.
+ *
+ * The generator is xoshiro256**, seeded from the operating system on first use.
+ *
+ *     a number        int(lo, hi) (hi left out), float() in [0, 1[, bool()
+ *     from an array   choice(items), shuffled(items)
+ *     repeatable      seed(42) first
+ */
 module std.rand
 
-/** Seed the global random number generator. */
+// A xoshiro256** generator, seeded from the operating system on first use.
+// Not for secrets.
+
+/** Start a repeatable sequence. */
 @extern(fn: "nv_rand_seed")  pub fn seed(s: int)
-
-/** Initialize the random number generator with a random seed. */
-@extern(fn: "nv_rand_init")  pub fn init()
-
-/** Generate a random float in [0, 1). */
+/** Reseed from the operating system. */
+@extern(fn: "nv_rand_init")  pub fn randomize()
+/** A float in [0, 1[. */
 @extern(fn: "nv_rand_float") pub fn float() → float
-
-/** Generate a random integer in [lo, hi). */
+/** An int in [lo, hi[. */
 @extern(fn: "nv_rand_int")   pub fn int(lo: int, hi: int) → int
-
-/** Generate a random boolean. */
+/** True or false, each half the time. */
 @extern(fn: "nv_rand_bool")  pub fn bool() → bool
-
-/** Generate the next raw random integer. */
+/** A non-negative int. */
 @extern(fn: "nv_rand_next")  pub fn next() → int
+
+/**
+ * A random element.
+ *
+ * panics: the array is empty.
+ */
+pub fn choice<T>(items: [T]) → T
+    → items[int(0, len(items))]
+
+/** The items in random order. */
+pub fn shuffled<T>(items: [T]) → [T]
+    var out = items.copy()
+    var i = len(out) - 1
+    while i > 0
+        let j = int(0, i + 1)
+        let t = out[i]
+        out[i] = out[j]
+        out[j] = t
+        i = i - 1
+    → out

@@ -1,0 +1,10 @@
+4
+isqrt requires n ≥ 0 (line 5)
+3
+250
+brokenAbs ensures result ≥ 0 (line 14): result = -3
+6
+Account.withdraw requires amount ≤ balance (line 22)
+Ok(4)
+Err("negative")
+half ensures result * 2 == n (line 28): result = 3

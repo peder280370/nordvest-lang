@@ -1,0 +1,35 @@
+// std.io and std.fs as classes.
+
+import std.io
+import std.fs
+
+fn main()
+    let dir = Path.of("nv_conformance_tmp")
+    if dir.exists()
+        dir.delete()
+    dir.mkdir()
+    let p = dir.join("notes.txt")
+    println(p.name())
+    println(p.ext())
+    println(p.parent().name())
+
+    if let f = File.create(p.value)
+        f.writeln("first")
+        f.writeln("second")
+        f.close()
+    else
+        println("create failed")
+
+    if let f = File.open(p.value)
+        for line in f.lines()
+            println(line)
+        f.close()
+
+    println(p.size())
+    println(p.exists())
+    p.delete()
+    println(p.exists())
+    dir.delete()
+
+    let missing = File.open("no/such/file")
+    println(missing == nil)

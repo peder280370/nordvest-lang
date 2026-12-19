@@ -1,0 +1,19 @@
+// Dot product: the sum of a[i] * b[i] over two arrays of floats, many times over.
+// The values are whole numbers, so every sum is exact whatever order it is taken in.
+let N = 100000
+let PASSES = 3000
+
+fn main()
+    let a = [(i % 17).toFloat() for i in [0, N[]
+    let b = [(i % 13).toFloat() for i in [0, N[]
+    var total = 0.0
+    var last = 0.0
+    for pass in [0, PASSES[
+        a[pass] += 1.0
+        var sum = 0.0
+        for i in [0, N[
+            sum += a[i] * b[i]
+        total += sum
+        last = sum
+    println("{total:.1}")
+    println("{last:.1}")

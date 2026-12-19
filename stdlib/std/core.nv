@@ -1,0 +1,11 @@
+/**
+ * What every program has without an import.
+ */
+module std.core
+
+// The core of the language lives in the compiler and the C runtime: print,
+// println, write, eprintln, panic, assert, len, str, int, float, min, max, abs,
+// range, exit, sleep, readLine, readAll, Ok, Err, Some, Channel, and the methods
+// of str, arrays, maps, int, float, char, Result, Sequence, Channel and Task.
+// This module is loaded into every program and is the place for core
+// declarations written in Nordvest.

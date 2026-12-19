@@ -1,0 +1,139 @@
+package nv.tests
+
+import nv.compiler.format.Formatter
+import nv.compiler.lexer.Lexer
+import nv.compiler.parser.ParseResult
+import nv.compiler.parser.Parser
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+
+/**
+ * `pure fn`: what it may do is in `tests/conformance/pure_functions.nv`; here is what it may not,
+ * and the edges.
+ */
+class PureFunctionTest : NvCompilerTestBase() {
+
+    private fun run(src: String): String = runProgramOrSkip(compileOk(src))
+
+    private fun rejects(fragment: String, src: String) {
+        val errors = compileErrors(src)
+        assertTrue(errors.any { it.contains(fragment) }, "expected an error containing '$fragment', got: $errors")
+    }
+
+    @Test fun `pure stays an ordinary name`() {
+        assertEquals("3", run("fn main()\n    let pure = 3\n    print(pure)\n"))
+    }
+
+    @Test fun `printing is an effect`() = rejects("'f' is declared pure, but it prints", """
+pure fn f(x: int) → int
+    print(x)
+    → x
+fn main()
+    print(f(1))
+""")
+
+    @Test fun `calling a function that is not declared pure`() = rejects("calls 'helper', which is not declared pure (its body has no effects, so it can be)", """
+fn helper(x: int) → int
+    → x + 1
+pure fn f(x: int) → int
+    → helper(x)
+fn main()
+    print(f(1))
+""")
+
+    @Test fun `an effect reached through a lambda`() = rejects("calls 'noisy', which is not declared pure", """
+fn noisy(x: int) → int
+    print(x)
+    → x
+pure fn f(xs: [int]) → [int]
+    → xs.map(y → noisy(y))
+fn main()
+    print(f([1]))
+""")
+
+    @Test fun `reading a global that changes`() = rejects("reads the global 'counter', which can change", """
+var counter = 0
+pure fn f() → int
+    → counter
+fn main()
+    counter = 2
+    print(f())
+""")
+
+    @Test fun `assigning a global`() = rejects("assigns the global 'counter'", """
+var counter = 0
+pure fn f()
+    counter = 5
+fn main()
+    f()
+""")
+
+    @Test fun `starting a task`() = rejects("uses tasks or channels", """
+pure fn one() → int
+    → 1
+pure fn f() → int
+    let t = spawn one()
+    → t.wait()
+fn main()
+    print(f())
+""")
+
+    @Test fun `an implementation of a pure method must be pure`() = rejects("'Sq.area' replaces the pure method 'Shape.area', so it must be declared pure", """
+interface Shape
+    pure fn area() → float
+class Sq(side: float) : Shape
+    fn area() → float
+        → side * side
+fn main()
+    print(Sq(1.0).area())
+""")
+
+    @Test fun `an extern function is pure when it says so`() {
+        assertEquals("3", run("""
+@extern(fn: "nv_str_len") pure fn length(s: str) → int
+pure fn f(s: str) → int
+    → length(s)
+fn main()
+    print(f("abc"))
+"""))
+        rejects("calls 'length', an @extern function that is not declared pure", """
+@extern(fn: "nv_str_len") fn length(s: str) → int
+pure fn f(s: str) → int
+    → length(s)
+fn main()
+    print(f("abc"))
+""")
+    }
+
+    @Test fun `a constructor and a method that changes self are allowed`() {
+        assertEquals("7", run("""
+class Acc(var n: int)
+    pure fn add(k: int)
+        n = n + k
+pure fn f() → int
+    let a = Acc(3)
+    a.add(4)
+    → a.n
+fn main()
+    print(f())
+"""))
+    }
+
+    @Test fun `recursion is allowed`() {
+        assertEquals("120", run("""
+pure fn fact(n: int) → int
+    → if n ≤ 1 then 1 else n * fact(n - 1)
+fn main()
+    print(fact(5))
+"""))
+    }
+
+    @Test fun `the formatter keeps the word`() {
+        val src = "pure fn f(x: int) → int\n    → x\n\nclass C(var n: int)\n    pure fn get() → int\n        → n\n"
+        val lexer = Lexer(src)
+        val file = (Parser(lexer.tokenize(), "<test>").parse() as ParseResult.Success).file
+        val out = Formatter().format(file, lexer.comments)
+        assertTrue(out.contains("pure fn f(x: int)"), out)
+        assertTrue(out.contains("    pure fn get()"), out)
+    }
+}

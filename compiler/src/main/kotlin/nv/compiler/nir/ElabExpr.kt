@@ -1,0 +1,854 @@
+package nv.compiler.nir
+
+import nv.compiler.lexer.SourceSpan
+import nv.compiler.parser.*
+
+internal fun parseIntLit(text: String, span: SourceSpan?): Long {
+    val t = text.replace("_", "")
+    return try {
+        when {
+            t.startsWith("0x") || t.startsWith("0X") -> java.lang.Long.parseUnsignedLong(t.substring(2), 16)
+            t.startsWith("0b") || t.startsWith("0B") -> java.lang.Long.parseUnsignedLong(t.substring(2), 2)
+            t.startsWith("0o") || t.startsWith("0O") -> java.lang.Long.parseUnsignedLong(t.substring(2), 8)
+            else -> t.toLong()
+        }
+    } catch (e: NumberFormatException) { throw ElabError("integer literal '$text' is out of range", span) }
+}
+
+internal fun unescape(s: String): String {
+    if ('\\' !in s) return s
+    val sb = StringBuilder(); var i = 0
+    while (i < s.length) {
+        val c = s[i]
+        if (c != '\\' || i + 1 >= s.length) { sb.append(c); i++; continue }
+        when (val n = s[i + 1]) {
+            'n' -> sb.append('\n'); 't' -> sb.append('\t'); 'r' -> sb.append('\r'); '0' -> sb.append('\u0000')
+            '\\' -> sb.append('\\'); '"' -> sb.append('"'); '\'' -> sb.append('\''); '{' -> sb.append('{'); '}' -> sb.append('}')
+            'u' -> {
+                val close = s.indexOf('}', i)
+                if (i + 2 < s.length && s[i + 2] == '{' && close > 0) { sb.appendCodePoint(s.substring(i + 3, close).toInt(16)); i = close + 1; continue }
+                sb.append("\\u")
+            }
+            else -> { sb.append('\\'); sb.append(n) }
+        }
+        i += 2
+    }
+    return sb.toString()
+}
+
+internal fun Elaborator.readVar(v: Var): X {
+    val nt = narrowedType(v) ?: return XLocal(v)
+    return if (v.ty.head() is TNullable) unbox(XLocal(v), nt) else retype(XLocal(v), nt)
+}
+
+internal fun Elaborator.expr(e: Expr, expected: Ty?): X {
+    val x = exprCore(e, expected)
+    analysis?.let {
+        if (e.span.start.line > 0) {
+            if (currentFile == mainFile) it.types += e.span to x.ty
+            else if (it.everyFile) it.otherTypes[currentFile to e.span] = x.ty
+        }
+    }
+    return x
+}
+
+private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
+    is IntLitExpr -> { val v = parseIntLit(e.text, e.span); if (expected?.head() == TFloat) XFloat(v.toDouble()) else XInt(v) }
+    is FloatLitExpr -> XFloat(e.text.replace("_", "").toDouble())
+    is BoolLitExpr -> XBool(e.value)
+    is NilExpr -> XNull(expected?.takeIf { it.head() is TNullable } ?: TNullable(meta()))
+    is CharLitExpr -> {
+        val t = unescape(e.text.removeSurrounding("'"))
+        if (t.codePointCount(0, t.length) != 1) err("a char literal holds exactly one character", e.span)
+        XInt(t.codePointAt(0).toLong(), TChar)
+    }
+    is RawStringExpr -> XStr(e.text.removePrefix("r").let { t -> if (t.startsWith("\"\"\"")) t.removeSurrounding("\"\"\"") else t.removeSurrounding("\"") })
+    is ConstPiExpr -> XFloat(Math.PI)
+    is ConstInfExpr -> XFloat(Double.POSITIVE_INFINITY)
+    // A local, parameter or pattern binding named `e` shadows Euler's number.
+    is ConstEExpr -> if (lookupVar("e") != null) ident(IdentExpr(e.span, "e"), expected) else XFloat(Math.E)
+    is InterpolatedStringExpr -> interpolate(e)
+    is IdentExpr -> ident(e, expected)
+    is WildcardExpr -> err("'_' is only meaningful in a pattern or on the right of |>", e.span)
+    is ParenExpr -> expr(e.inner, expected)
+    is LambdaExpr -> lambda(e, expected)
+    is BinaryExpr -> binaryExpr(e, expected)
+    is UnaryExpr -> unary(e, expected)
+    is MemberAccessExpr -> memberAccess(e, expected)
+    is SafeNavExpr -> safeNav(e.receiver, e.span) { obj -> member(obj, e.member, e.span) }
+    is CallExpr -> call(e, expected)
+    is IndexExpr -> index(e)
+    is ResultPropagateExpr -> propagate(expr(e.operand, null), e.span)
+    is ForceUnwrapExpr -> forceUnwrap(expr(e.operand, null), e.span)
+    is TypeTestExpr -> typeTest(expr(e.operand, null), resolveType(e.type, allTypeParams()), e.span)
+    is SafeCastExpr -> {
+        val x = expr(e.operand, null); val ty = resolveType(e.type, allTypeParams())
+        val (let, t) = temp(x, "cast")
+        XBlock(listOf(let), XIf(typeTest(t, ty, e.span), retype(box(castTo(t, ty, e.span, checked = false)), TNullable(ty)), XNull(TNullable(ty)), TNullable(ty)))
+    }
+    is ForceCastExpr -> castTo(expr(e.operand, null), resolveType(e.type, allTypeParams()), e.span, checked = true)
+    is InlineIfExpr -> inlineIf(e, expected)
+    is ArrayLiteralExpr -> arrayLiteral(e, expected)
+    is MapLiteralExpr -> mapLiteral(e.entries, expected, e.span)
+    is EmptyMapExpr -> mapLiteral(emptyList(), expected, e.span)
+    is TupleLiteralExpr -> tupleLiteral(e, expected)
+    is RangeExpr -> {
+        val a = bound(e.start, e); val b = bound(e.end, e)
+        val from = if (e.kind == RangeKind.OPEN || e.kind == RangeKind.HALF_OPEN_LEFT) XBin(BinaryOp.PLUS, a, XInt(1), TInt, null) else a
+        val to = if (e.kind == RangeKind.CLOSED || e.kind == RangeKind.HALF_OPEN_LEFT) XBin(BinaryOp.PLUS, b, XInt(1), TInt, null) else b
+        rt("nv_range", TArray(TInt), from, to)
+    }
+    is ListComprehensionExpr -> comprehension(e, expected)
+    is QuantifierExpr -> quantifier(e, expected)
+    is MatchExpr -> matchExpr(e, expected, false)
+    is SpawnExpr -> spawn(e)
+    is ParExpr -> err("par belongs after the collection of a for loop, comprehension or quantifier", e.span)
+    is BuilderCallExpr -> {
+        val ci = classes[e.typeName] ?: err("unknown type '${e.typeName}'" + didYouMean(e.typeName, types = true), e.span)
+        construct(ci, e.assignments.map { CallArg(it.first, it.second, it.second.span) }, expected, e.span, emptyList())
+    }
+}
+
+private fun Elaborator.interpolate(e: InterpolatedStringExpr): X {
+    var acc: X? = null
+    fun add(x: X) { acc = acc?.let { XBin(BinaryOp.PLUS, it, x, TStr, null) } ?: x }
+    for (p in e.parts) when (p) {
+        is StringTextPart -> if (p.text.isNotEmpty()) add(XStr(unescape(p.text)))
+        is StringInterpolationPart -> {
+            val x = expr(p.expr, null)
+            val spec = p.formatSpec
+            if (spec.isNullOrEmpty()) add(toStr(x))
+            else add(whenKnown(x.ty, TStr) { env -> rt("nv_format", TStr, word(x), descOf(x.ty, env), XStr(spec)) })
+        }
+    }
+    return acc ?: XStr("")
+}
+
+// ── names ─────────────────────────────────────────────────────────────────
+
+internal fun Elaborator.selfVar(): Var? = if (cur.selfClass != null || lookupVar("self") != null) lookupVar("self") else null
+
+internal fun Elaborator.fnRef(f: FnInfo, span: SourceSpan?): X {
+    if (f.typeParams.isNotEmpty()) err("the generic function '${f.name}' cannot be used as a value; wrap it in a lambda", span)
+    if (unresolved(f.ret) && !f.elaborated) force(f)
+    need(f)
+    return XFnRef(f, TFn(f.params.map { it.ty }, f.ret))
+}
+
+private fun Elaborator.ident(e: IdentExpr, expected: Ty?): X {
+    val name = e.name
+    lookupVar(name)?.let { recordUse(e.span, name, it); return readVar(it) }
+    val sc = cur.selfClass
+    if (sc != null && (sc.fieldIndex(name) >= 0 || sc.findProperty(name) != null)) {
+        val self = lookupVar("self")
+        if (self != null) return member(XLocal(self), name, e.span)
+    }
+    (expected?.head() as? TEnum)?.let { en -> val i = en.info.cases.indexOf(name); if (i >= 0) return XInt(i.toLong(), en) }
+    globals[name]?.let { return XGlobal(it) }
+    fns[name]?.let { recordUse(e.span, name, it); return fnRef(it, e.span) }
+    enumCases[name]?.let { list ->
+        if (list.size > 1) err("'$name' is a case of ${list.joinToString(" and ") { it.name }}; write the enum name in front", e.span)
+        return XInt(list[0].cases.indexOf(name).toLong(), TEnum(list[0]))
+    }
+    classes[name]?.let { ci ->
+        if (ci.kind == ClassKind.VARIANT && ci.ctorParamCount == 0) return construct(ci, emptyList(), expected, e.span, emptyList())
+        if (ctors[ci]?.params?.isEmpty() == true && ci.kind == ClassKind.VARIANT) return construct(ci, emptyList(), expected, e.span, emptyList())
+        err("'$name' is a type, not a value", e.span)
+    }
+    if (name == "None" && expected?.head() is TNullable) return XNull(expected)
+    if (autoload(name)) return ident(e, expected)
+    if (name in poisoned) err(FOLLOWS_FROM_AN_ERROR, e.span)
+    undefined("name", name, e.span)
+}
+
+/** "undefined name 'x'", with what the name is called here or the nearest name in scope, and the edit that puts it there. */
+internal fun Elaborator.undefined(what: String, name: String, span: SourceSpan?): Nothing {
+    val known = elsewhereName(name)
+    val near = didYouMean(name)
+    val replacement = known ?: Regex("'(.+)'").find(near)?.groupValues?.get(1)
+    val fix = if (replacement != null && span != null && span.start.line > 0 && span.end.offset - span.start.offset == name.length)
+        nv.compiler.Suggestion("write `$replacement`", span, replacement) else null
+    throw ElabError("undefined $what '$name'" + (elsewhere(name) ?: near), span, fix = fix)
+}
+
+private fun elsewhereName(name: String): String? = when (name) {
+    "null", "None", "undefined", "nullptr", "NULL" -> "nil"
+    "True" -> "true"
+    "False" -> "false"
+    "this" -> "self"
+    else -> null
+}
+
+/** What a name from another language is called here. */
+internal fun elsewhere(name: String): String? = when (name) {
+    "null", "None", "undefined", "nullptr", "NULL" -> "; the absent value is `nil`"
+    "True", "False" -> "; the booleans are `true` and `false`"
+    "this" -> "; the object a method is called on is `self`"
+    "println", "printf", "puts", "echo", "console" -> "; printing is `print(x)`, and `print(\"x = {x}\")` formats"
+    else -> null
+}
+
+/** Load the library module that defines the function or type [name], if there is one that is not loaded yet. */
+internal fun Elaborator.autoload(name: String): Boolean {
+    val mod = Elaborator.LIBRARY_NAMES[name] ?: Elaborator.LIBRARY_TYPES[name] ?: return false
+    if (mod in loadedModules) return false
+    val saved = currentFile
+    try { return loadLibrary(mod) } finally { currentFile = saved }
+}
+
+// ── lambdas ───────────────────────────────────────────────────────────────
+
+internal fun Elaborator.withCopies(list: List<CaptureItem>, build: () -> X): X {
+    if (list.isEmpty()) return build()
+    return scoped {
+        val lets = list.map { c ->
+            val v = lookupVar(c.name) ?: err("undefined name '${c.name}' in capture list", c.span)
+            val x = readVar(v)
+            SLet(declare(c.name, x.ty, true), copyIfStruct(x))
+        }
+        XBlock(lets, build())
+    }
+}
+
+private fun Elaborator.lambda(e: LambdaExpr, expected: Ty?): X {
+    val exp = expected?.head() as? TFn
+    val tps = allTypeParams()
+    if (exp != null && exp.params.size != e.params.size && !(e.params.isEmpty() && exp.params.size == 1))
+        err("this lambda takes ${e.params.size} parameter(s), but ${exp.params.size} are expected", e.span)
+    val implicitIt = exp != null && e.params.isEmpty() && exp.params.size == 1
+    val params = if (implicitIt) listOf("it" to exp!!.params[0])
+    else e.params.mapIndexed { i, p -> p.name to (p.type?.let { resolveType(it, tps) } ?: exp?.params?.getOrNull(i) ?: meta()) }
+    val ret: Ty = exp?.ret ?: meta()
+    return withCopies(e.captureList) {
+        makeClosure(params, ret) {
+            when (val b = e.body) {
+                is ExprLambdaBody -> {
+                    val x = expr(b.expr, if (unresolved(ret) || ret.head() == TUnit) null else ret)
+                    when {
+                        ret.head() == TUnit -> listOf(SExpr(x), SReturn(null))
+                        x.ty.head() == TUnit -> { if (!unify(ret, TUnit)) mismatch(ret, TUnit, b.span); listOf(SExpr(x), SReturn(null)) }
+                        x.ty.head() == TNever -> listOf(SExpr(x))
+                        else -> listOf(SReturn(copyIfStruct(coerce(x, ret, b.span))))
+                    }
+                }
+                is BlockLambdaBody -> fnBody(b.stmts, b.span)
+            }
+        }
+    }
+}
+
+private fun Elaborator.spawn(e: SpawnExpr): X {
+    val body = e.expr
+    val ret = meta()
+    val build = {
+        makeClosure(emptyList(), ret, { it.isTask = true }) {
+            if (body is LambdaExpr && body.params.isEmpty()) when (val b = body.body) {
+                is BlockLambdaBody -> fnBody(b.stmts, b.span)
+                is ExprLambdaBody -> spawnValue(expr(b.expr, null), ret)
+            } else spawnValue(expr(body, null), ret)
+        }
+    }
+    // `spawn f(x)` passes the values its arguments have now: every `var` it mentions is snapshotted.
+    // A block has to say so itself, with `spawn [copy x]`.
+    val copies = if (body is LambdaExpr) body.captureList
+        else namesIn(body).filter { n -> lookupVar(n)?.let { it in userVars } == true }.map { CaptureItem(true, it, e.span) }
+    val closure = withCopies(copies, build)
+    return rt("nv_spawn", TTask(ret), closure, descOf(ret))
+}
+
+/** Every identifier mentioned anywhere inside [node]. */
+private fun namesIn(node: Any?, out: MutableSet<String> = LinkedHashSet()): Set<String> {
+    when (node) {
+        is IdentExpr -> out += node.name
+        is Node -> for (f in node.javaClass.declaredFields) {
+            if (java.lang.reflect.Modifier.isStatic(f.modifiers)) continue
+            f.isAccessible = true
+            namesIn(f.get(node), out)
+        }
+        is Collection<*> -> node.forEach { namesIn(it, out) }
+        is Pair<*, *> -> { namesIn(node.first, out); namesIn(node.second, out) }
+        is CallArg -> namesIn(node.expr, out)
+        is IndexArg -> namesIn(node.expr, out)
+    }
+    return out
+}
+
+private fun Elaborator.spawnValue(x: X, ret: Ty): List<S> =
+    if (x.ty.head() == TUnit) { unify(ret, TUnit); listOf(SExpr(x), SReturn(null)) } else listOf(SReturn(coerce(x, ret, null)))
+
+// ── operators ─────────────────────────────────────────────────────────────
+
+internal fun opSymbol(op: BinaryOp): String = when (op) {
+    BinaryOp.PLUS -> "+"; BinaryOp.MINUS -> "-"; BinaryOp.STAR -> "*"; BinaryOp.SLASH -> "/"; BinaryOp.INT_DIV -> "÷"
+    BinaryOp.MOD -> "%"; BinaryOp.POWER -> "^"; BinaryOp.BIT_AND -> "&"; BinaryOp.BIT_OR -> "|"; BinaryOp.BIT_XOR -> "⊕"
+    BinaryOp.LSHIFT -> "<<"; BinaryOp.RSHIFT -> ">>"; BinaryOp.AND -> "and"; BinaryOp.OR -> "or"
+    BinaryOp.EQ -> "=="; BinaryOp.NEQ -> "!="; BinaryOp.LT -> "<"; BinaryOp.GT -> ">"; BinaryOp.LEQ -> "<="; BinaryOp.GEQ -> ">="
+    BinaryOp.PIPELINE -> "|>"; BinaryOp.NULL_COALESCE -> "??"
+    BinaryOp.IMPLIES -> "⇒"; BinaryOp.ELEM_OF -> "∈"; BinaryOp.NOT_ELEM_OF -> "∉"
+}
+
+private fun hasWildcard(e: Expr): Boolean = when (e) {
+    is WildcardExpr -> true
+    is CallExpr -> e.args.any { hasWildcard(it.expr) } || hasWildcard(e.callee)
+    is MemberAccessExpr -> hasWildcard(e.receiver)
+    is BinaryExpr -> hasWildcard(e.left) || hasWildcard(e.right)
+    is UnaryExpr -> hasWildcard(e.operand)
+    is ParenExpr -> hasWildcard(e.inner)
+    is IndexExpr -> hasWildcard(e.receiver) || e.indices.any { it.expr?.let(::hasWildcard) ?: false }
+    is ArrayLiteralExpr -> e.elements.any(::hasWildcard)
+    is InterpolatedStringExpr -> e.parts.any { it is StringInterpolationPart && hasWildcard(it.expr) }
+    else -> false
+}
+
+private fun fillWildcard(e: Expr, with: Expr): Expr = when (e) {
+    is WildcardExpr -> with
+    is CallExpr -> e.copy(callee = fillWildcard(e.callee, with), args = e.args.map { it.copy(expr = fillWildcard(it.expr, with)) })
+    is MemberAccessExpr -> e.copy(receiver = fillWildcard(e.receiver, with))
+    is BinaryExpr -> e.copy(left = fillWildcard(e.left, with), right = fillWildcard(e.right, with))
+    is UnaryExpr -> e.copy(operand = fillWildcard(e.operand, with))
+    is ParenExpr -> e.copy(inner = fillWildcard(e.inner, with))
+    is IndexExpr -> e.copy(receiver = fillWildcard(e.receiver, with), indices = e.indices.map { it.copy(expr = it.expr?.let { x -> fillWildcard(x, with) }) })
+    is ArrayLiteralExpr -> e.copy(elements = e.elements.map { fillWildcard(it, with) })
+    is InterpolatedStringExpr -> e.copy(parts = e.parts.map { if (it is StringInterpolationPart) it.copy(expr = fillWildcard(it.expr, with)) else it })
+    else -> e
+}
+
+private fun Elaborator.binaryExpr(e: BinaryExpr, expected: Ty?): X {
+    when (e.op) {
+        BinaryOp.PIPELINE -> {
+            val l = expr(e.left, null)
+            return scoped {
+                val name = fresh("\$pipe")
+                val v = declare(name, l.ty, false)
+                val hole = IdentExpr(e.left.span, name)
+                val rhs = if (hasWildcard(e.right)) fillWildcard(e.right, hole)
+                else if (e.right is CallExpr) (e.right as CallExpr).let { c -> c.copy(args = listOf(CallArg(null, hole, hole.span)) + c.args) }
+                else CallExpr(e.span, e.right, listOf(CallArg(null, hole, hole.span)), null)
+                XBlock(listOf(SLet(v, l)), expr(rhs, expected))
+            }
+        }
+        BinaryOp.NULL_COALESCE -> return coalesce(e, expected)
+        BinaryOp.AND -> {
+            val l = cond(e.left)
+            val r = scoped { condFacts(e.left).first.forEach { (v, t) -> cur.narrowed.last()[v] = t }; cond(e.right) }
+            return XIf(l, r, XBool(false), TBool)
+        }
+        BinaryOp.OR -> {
+            val l = cond(e.left)
+            val r = scoped { condFacts(e.left).second.forEach { (v, t) -> cur.narrowed.last()[v] = t }; cond(e.right) }
+            return XIf(l, XBool(true), r, TBool)
+        }
+        BinaryOp.IMPLIES -> {
+            val l = cond(e.left)
+            val r = scoped { condFacts(e.left).first.forEach { (v, t) -> cur.narrowed.last()[v] = t }; cond(e.right) }
+            return XIf(l, r, XBool(true), TBool)
+        }
+        BinaryOp.ELEM_OF -> return membership(e.left, e.right, e.span)
+        BinaryOp.NOT_ELEM_OF -> return XNot(membership(e.left, e.right, e.span))
+        BinaryOp.EQ, BinaryOp.NEQ, BinaryOp.LT, BinaryOp.GT, BinaryOp.LEQ, BinaryOp.GEQ -> {
+            if (e.left is NilExpr) { val r = expr(e.right, null); return binary(e.op, XNull(r.ty), r, e.span) }
+            val l = expr(e.left, null)
+            val hint = l.ty.head().let { if (it is TMeta) null else if (it is TNullable && e.right !is NilExpr) it.inner else it }
+            val r = expr(e.right, hint)
+            return binary(e.op, l, r, e.span)
+        }
+        else -> {
+            val hint = expected?.head()?.takeIf { it == TFloat }
+            val l = expr(e.left, hint)
+            val lh = l.ty.head()
+            val r = expr(e.right, if (lh == TFloat || lh == TInt && hint == TFloat) TFloat else if (lh is TEnum) lh else null)
+            return binary(e.op, l, r, e.span)
+        }
+    }
+}
+
+internal fun Elaborator.binary(op: BinaryOp, l: X, r: X, span: SourceSpan?): X = when (op) {
+    BinaryOp.EQ -> equality(l, r, span)
+    // A class that defines `!=` itself is asked directly; otherwise a != b is the negation of a == b.
+    BinaryOp.NEQ -> (l.ty.head() as? TClass)?.takeIf { r !is XNull && it.info.findMethods("!=").isNotEmpty() }
+        ?.let { callMethodX(l, "!=", listOf(r), span) } ?: XNot(equality(l, r, span))
+    BinaryOp.LT, BinaryOp.GT, BinaryOp.LEQ, BinaryOp.GEQ -> comparison(op, l, r, span)
+    BinaryOp.AND -> XIf(coerce(l, TBool, span), coerce(r, TBool, span), XBool(false), TBool)
+    BinaryOp.OR -> XIf(coerce(l, TBool, span), XBool(true), coerce(r, TBool, span), TBool)
+    else -> arith(op, l, r, span)
+}
+
+private fun Elaborator.settle(l: X, r: X): Boolean {
+    val a = l.ty.head(); val b = r.ty.head()
+    if (a is TMeta && b !is TMeta) unify(a, b)
+    else if (b is TMeta && a !is TMeta) unify(b, a)
+    else if (a is TMeta && b is TMeta) { unify(a, b); return false }
+    return true
+}
+
+private fun Elaborator.arith(op: BinaryOp, l: X, r: X, span: SourceSpan?): X {
+    if (!settle(l, r)) return XLazy(l.ty) { if (unresolved(l.ty)) unify(l.ty, TInt); arith(op, l, r, span) }
+    val a = l.ty.head(); val b = r.ty.head()
+    fun bad(): Nothing = err("operator '${opSymbol(op)}' is not defined for ${l.ty.zonk().show()} and ${r.ty.zonk().show()}", span)
+    if (a is TVec || b is TVec) return vecArith(op, l, r, span) ?: bad()
+    if (a is TPtr) return ptrArith(op, l, r, span) ?: bad()
+    if (a is TClass) {
+        val sym = opSymbol(op)
+        val alt = when (op) { BinaryOp.BIT_XOR -> "xor"; BinaryOp.INT_DIV -> "div"; else -> sym }
+        val name = listOf(sym, alt).firstOrNull { a.info.findMethods(it).isNotEmpty() } ?: bad()
+        return callMethodX(l, name, listOf(r), span)
+    }
+    if (a == TStr || b == TStr) return when {
+        op == BinaryOp.PLUS -> XBin(op, toStr(l), toStr(r), TStr, span)
+        op == BinaryOp.STAR && a == TStr && b == TInt -> rt("nv_str_repeat", TStr, l, r)
+        else -> bad()
+    }
+    if (a is TArray && op == BinaryOp.PLUS) return rt("nv_array_concat", l.ty, l, coerce(r, l.ty, span))
+    if (a == TBool && b == TBool && op in setOf(BinaryOp.BIT_AND, BinaryOp.BIT_OR, BinaryOp.BIT_XOR)) return XBin(op, l, r, TBool, span)
+    fun num(t: Ty) = t == TInt || t == TFloat || t == TChar
+    if (!num(a) || !num(b)) bad()
+    val bitwise = op in setOf(BinaryOp.BIT_AND, BinaryOp.BIT_OR, BinaryOp.BIT_XOR, BinaryOp.LSHIFT, BinaryOp.RSHIFT)
+    if (a == TFloat || b == TFloat || op == BinaryOp.SLASH) {
+        if (bitwise) bad()
+        return XBin(op, coerce(asInt(l), TFloat, span), coerce(asInt(r), TFloat, span), TFloat, span)
+    }
+    return XBin(op, asInt(l), asInt(r), TInt, span)
+}
+
+private fun Elaborator.asInt(x: X): X = if (x.ty.head() == TChar) retype(x, TInt) else x
+
+/** Bring both operands to one type for a comparison. */
+private fun Elaborator.balance(l: X, r: X, span: SourceSpan?): Pair<X, X> {
+    val a = l.ty.head(); val b = r.ty.head()
+    if (a is TMeta || b is TMeta) { settle(l, r); return l to r }
+    if (a == TFloat && b == TInt) return l to coerce(r, TFloat, span)
+    if (a == TInt && b == TFloat) return coerce(l, TFloat, span) to r
+    if (a is TNullable && b !is TNullable) return l to coerce(r, l.ty, span)
+    if (b is TNullable && a !is TNullable) return coerce(l, r.ty, span) to r
+    if (a is TClass && b is TClass) {
+        if (a.info.isSubclassOf(b.info)) return coerce(l, r.ty, span) to r
+        if (b.info.isSubclassOf(a.info)) return l to coerce(r, l.ty, span)
+    }
+    return l to coerce(r, l.ty, span)
+}
+
+internal fun Elaborator.equality(l0: X, r0: X, span: SourceSpan?): X {
+    if (l0 is XNull && r0 is XNull) return XBool(true)
+    if (r0 is XNull) { if (l0.ty.head() !is TNullable && l0.ty.head() !is TMeta && l0.ty.repr() != "ptr") err("a value of type ${l0.ty.zonk().show()} is never nil", span); return XIsNull(l0) }
+    if (l0 is XNull) return equality(r0, l0, span)
+    val (l, r) = balance(l0, r0, span)
+    return whenKnown(l.ty, TBool) { env ->
+        when (val t = l.ty.head()) {
+            TInt, TFloat, TBool, TChar, TStr, is TEnum, TWord -> XBin(BinaryOp.EQ, l, r, TBool, span)
+            is TClass -> if (t.info.findMethods("==").isNotEmpty()) callMethodX(l, "==", listOf(r), span)
+                else if (t.info.findMethods("equals").isNotEmpty()) callMethodX(l, "equals", listOf(r), span)
+                else rt("nv_eq", TBool, word(l), word(r), descOf(t, env))
+            else -> rt("nv_eq", TBool, word(l), word(r), descOf(l.ty, env))
+        }
+    }
+}
+
+private fun Elaborator.comparison(op: BinaryOp, l0: X, r0: X, span: SourceSpan?): X {
+    val (l, r) = balance(l0, r0, span)
+    return whenKnown(l.ty, TBool) { env ->
+        when (val t = l.ty.head()) {
+            TInt, TFloat, TChar, TStr, is TEnum, is TMeta -> XBin(op, l, r, TBool, span)
+            else -> {
+                if (t is TClass) {
+                    val sym = opSymbol(op)
+                    if (t.info.findMethods(sym).isNotEmpty()) return@whenKnown callMethodX(l, sym, listOf(r), span)
+                    val flipped = when (op) { BinaryOp.GT -> "<"; BinaryOp.LT -> ">"; BinaryOp.GEQ -> "<="; else -> ">=" }
+                    if (t.info.findMethods(flipped).isNotEmpty()) return@whenKnown callMethodX(r, flipped, listOf(l), span)
+                    val cmpName = listOf("compare", "compareTo").firstOrNull { t.info.findMethods(it).isNotEmpty() }
+                    if (cmpName != null) return@whenKnown XBin(op, coerce(callMethodX(l, cmpName, listOf(r), span), TInt, span), XInt(0), TBool, span)
+                }
+                XBin(op, rt("nv_cmp", TInt, word(l), word(r), descOf(l.ty, env)), XInt(0), TBool, span)
+            }
+        }
+    }
+}
+
+private fun Elaborator.unary(e: UnaryExpr, expected: Ty?): X = when (e.op) {
+    UnaryOp.NEGATE -> {
+        val x = expr(e.operand, expected?.takeIf { it.head() == TFloat })
+        when (val t = x.ty.head()) {
+            TInt -> if (x is XInt) XInt(-x.v) else XNeg(x)
+            TFloat -> if (x is XFloat) XFloat(-x.v) else XNeg(x)
+            is TClass -> callMethodX(x, listOf("unary-", "neg", "negate").firstOrNull { t.info.findMethods(it).isNotEmpty() }
+                ?: err("'${t.info.name}' does not define negation", e.span), emptyList(), e.span)
+            is TMeta -> XNeg(x)
+            else -> err("cannot negate a value of type ${x.ty.zonk().show()}", e.span)
+        }
+    }
+    UnaryOp.NOT -> XNot(cond(e.operand))
+    UnaryOp.BIT_NOT -> XBitNot(coerce(expr(e.operand, TInt), TInt, e.span))
+}
+
+private fun Elaborator.coalesce(e: BinaryExpr, expected: Ty?): X {
+    val l = expr(e.left, expected?.let { if (it.head() is TNullable) it else TNullable(it) })
+    taken(l)?.let { some ->
+        val inner = (l.ty.head() as TNullable).inner
+        val r = expr(e.right, inner)
+        if (r.ty.head() == TNever) return XBlock(some.pre + SIf(XNot(some.present), listOf(SExpr(r)), emptyList()), some.value)
+        if (r.ty.head() !is TNullable && r !is XNull)
+            return XBlock(some.pre, XIf(some.present, some.value, coerce(r, inner, e.right.span), inner))
+    }
+    val (let, t) = temp(l, "opt")
+    return when (val lt = l.ty.head()) {
+        is TNullable -> {
+            val r = expr(e.right, lt.inner)
+            when {
+                r.ty.head() == TNever -> XBlock(listOf(let, SIf(XIsNull(t), listOf(SExpr(r)), emptyList())), unbox(t, lt.inner))
+                r.ty.head() is TNullable || r is XNull -> XBlock(listOf(let), XIf(XIsNull(t), coerce(r, l.ty, e.span), t, l.ty))
+                else -> XBlock(listOf(let), XIf(XIsNull(t), coerce(r, lt.inner, e.right.span), unbox(t, lt.inner), lt.inner))
+            }
+        }
+        is TResult -> {
+            val r = expr(e.right, lt.ok)
+            XBlock(listOf(let), XIf(isErr(t), coerce(r, lt.ok, e.right.span), unword(XLoad(t, 3), lt.ok), lt.ok))
+        }
+        else -> err("the left side of ?? must be nullable, found ${l.ty.zonk().show()}", e.left.span)
+    }
+}
+
+internal fun Elaborator.safeNav(recv: Expr, span: SourceSpan?, access: (X) -> X): X {
+    val r = expr(recv, null)
+    val inner = (r.ty.head() as? TNullable)?.inner ?: return access(r)
+    val (let, t) = temp(r, "opt")
+    val (let2, v) = temp(unbox(t, inner), "some")
+    val res = access(v)
+    return when (res.ty.head()) {
+        TUnit -> XBlock(listOf(let, SIf(XNot(XIsNull(t)), listOf(let2, SExpr(res)), emptyList())), XUnit)
+        is TNullable -> XBlock(listOf(let), XIf(XIsNull(t), XNull(res.ty), XBlock(listOf(let2), res), res.ty))
+        else -> { val ty = TNullable(res.ty); XBlock(listOf(let), XIf(XIsNull(t), XNull(ty), XBlock(listOf(let2), box(res)), ty)) }
+    }
+}
+
+internal fun Elaborator.panicX(msg: X): X = XRt("nv_panic", listOf(msg), TNever, noreturn = true)
+
+private fun Elaborator.forceUnwrap(x: X, span: SourceSpan?): X {
+    val (let, t) = temp(x, "opt")
+    return when (val ty = x.ty.head()) {
+        is TNullable -> XBlock(listOf(let, SIf(XIsNull(t), listOf(SExpr(panicX(XStr("unwrapped a nil value")))), emptyList())), unbox(t, ty.inner))
+        is TResult -> XBlock(listOf(let, SIf(isErr(t), listOf(SExpr(panicX(rt("nv_error_message", TStr, unword(XLoad(t, 3), TAny))))), emptyList())), unword(XLoad(t, 3), ty.ok))
+        is TInt, is TFloat, is TBool, is TStr, is TChar, is TArray, is TMap, is TClass, is TEnum, is TTuple, is TUnit ->
+            err("'!' unwraps a nullable or a Result, but this is '${x.ty.zonk().show()}', which is never nil", span)
+        else -> x
+    }
+}
+
+internal fun Elaborator.propagate(x: X, span: SourceSpan?): X {
+    val (let, t) = temp(x, "res")
+    return when (val ty = x.ty.head()) {
+        is TResult -> {
+            val rt = cur.retTy.head()
+            val fail: List<S> = if (rt is TResult) listOf(SReturn(retype(t, cur.retTy)))
+            else raise(unword(XLoad(t, 3), TAny), span)
+            XBlock(listOf(let, SIf(isErr(t), fail, emptyList())), unword(XLoad(t, 3), ty.ok))
+        }
+        is TNullable -> {
+            val rt = cur.retTy.head()
+            if (rt !is TNullable) err("'?' on a nullable value needs a function that returns a nullable type", span)
+            XBlock(listOf(let, SIf(XIsNull(t), listOf(SReturn(XNull(cur.retTy))), emptyList())), unbox(t, ty.inner))
+        }
+        else -> err("'?' needs a Result or a nullable value, found ${x.ty.zonk().show()}", span)
+    }
+}
+
+private fun Elaborator.typeTest(x: X, ty: Ty, span: SourceSpan?): X {
+    val from = x.ty.head()
+    return when (val t = ty.head()) {
+        is TClass -> when {
+            from is TClass && from.info.isSubclassOf(t.info) -> XBool(true)
+            from is TNullable -> { val (let, tmp) = temp(x, "opt"); XBlock(listOf(let), XIf(XIsNull(tmp), XBool(false), typeTest(unbox(tmp, from.inner), ty, span), TBool)) }
+            from.repr() == "ptr" -> rt("nv_is_a", TBool, x, XTypeInfo(t.info))
+            else -> XBool(false)
+        }
+        TStr -> if (from == TAny) rt("nv_is_a", TBool, x, XSym("nv_type_str")) else XBool(from == TStr)
+        is TNullable -> XBool(true)
+        else -> if (from == TAny) rt("nv_any_is", TBool, x, descOf(t)) else XBool(from == t)
+    }
+}
+
+private fun Elaborator.castTo(x: X, ty: Ty, span: SourceSpan?, checked: Boolean): X {
+    val from = x.ty.head()
+    val t = ty.head()
+    return when {
+        from == t -> x
+        t is TPtr && from is TPtr -> { requireUnsafe("casting a pointer", span); retype(x, ty) }
+        t is TPtr && from == TInt -> { requireUnsafe("making a pointer from an int", span); retype(x, ty) }
+        t == TInt && from is TPtr -> { requireUnsafe("taking an address", span); retype(x, TInt) }
+        t == TFloat && (from == TInt || from == TChar) -> XConv(Conv.INT_TO_FLOAT, x, TFloat)
+        t == TInt && from == TFloat -> XConv(Conv.FLOAT_TO_INT, x, TInt)
+        t == TInt && (from == TChar || from is TEnum) -> retype(x, TInt)
+        t == TInt && from == TBool -> XIf(x, XInt(1), XInt(0), TInt)
+        t == TChar && from == TInt -> retype(x, TChar)
+        t == TStr && from != TAny -> toStr(x)
+        t is TEnum && from == TInt -> retype(x, ty)
+        from is TNullable -> castTo(if (checked) forceUnwrap(x, span) else unbox(x, from.inner), ty, span, checked)
+        t is TClass && from.repr() == "ptr" -> {
+            if (!checked || (from is TClass && from.info.isSubclassOf(t.info))) retype(x, ty)
+            else {
+                val (let, tmp) = temp(x, "cast")
+                val msg = XBin(BinaryOp.PLUS, XStr("cast to ${t.info.name} failed: the value is a "), rt("nv_type_name", TStr, tmp), TStr, null)
+                XBlock(listOf(let, SIf(XNot(rt("nv_is_a", TBool, tmp, XTypeInfo(t.info))), listOf(SExpr(panicX(msg))), emptyList())), retype(tmp, ty))
+            }
+        }
+        from == TAny -> fromAny(x, ty)
+        else -> coerce(x, ty, span)
+    }
+}
+
+private fun Elaborator.inlineIf(e: InlineIfExpr, expected: Ty?): X {
+    val (thenFacts, elseFacts) = condFacts(e.condition)
+    val c = cond(e.condition)
+    val a = scoped { thenFacts.forEach { (v, t) -> cur.narrowed.last()[v] = t }; expr(e.thenExpr, expected) }
+    val b = scoped {
+        elseFacts.forEach { (v, t) -> cur.narrowed.last()[v] = t }
+        if (e.elseIfClauses.isEmpty()) expr(e.elseExpr, expected ?: a.ty.takeIf { !unresolved(it) && a !is XNull })
+        else { val f = e.elseIfClauses.first(); inlineIf(InlineIfExpr(f.span, f.condition, f.thenExpr, e.elseIfClauses.drop(1), e.elseExpr), expected) }
+    }
+    val ty = expected ?: join(a, b, e.span)
+    if (ty.head() == TUnit) return XIf(c, XBlock(listOf(SExpr(a)), XUnit), XBlock(listOf(SExpr(b)), XUnit), TUnit)
+    return XIf(c, coerce(a, ty, e.thenExpr.span), coerce(b, ty, e.elseExpr.span), ty)
+}
+
+// ── collections ───────────────────────────────────────────────────────────
+
+private fun Elaborator.arrayLiteral(e: ArrayLiteralExpr, expected: Ty?): X {
+    val elem: Ty = (expected?.head() as? TArray)?.elem ?: meta()
+    val ty = TArray(elem)
+    val a = Var(fresh("\$arr"), ty, false)
+    val stmts = mutableListOf<S>()
+    val items: List<X>
+    if (unresolved(elem)) {
+        // No element type from context: the elements decide it together, so that variants of one
+        // sealed class, or a value next to a nil, meet at their common type.
+        val raw = e.elements.map { expr(it, null) }
+        var common: X? = null
+        raw.forEachIndexed { i, x ->
+            val c = common
+            common = if (c == null) x else XLocal(Var("\$join", join(c, x, e.elements[i].span), false))
+        }
+        common?.let { if (it !is XNull) unify(elem, it.ty) }
+        items = raw.mapIndexed { i, x -> coerce(x, elem, e.elements[i].span) }
+    } else items = e.elements.map { coerce(expr(it, elem), elem, it.span) }
+    stmts += SLet(a, rt("nv_array_new", ty, XInt(items.size.toLong()), descOf(elem)))
+    for (x in items) stmts += SExpr(rt("nv_array_push", TUnit, XLocal(a), word(copyIfStruct(coerce(x, elem, e.span)))))
+    return XBlock(stmts, XLocal(a))
+}
+
+private fun Elaborator.mapLiteral(entries: List<MapEntry>, expected: Ty?, span: SourceSpan?): X {
+    val exp = expected?.head() as? TMap
+    val k: Ty = exp?.key ?: meta(); val v: Ty = exp?.value ?: meta()
+    val ty = TMap(k, v)
+    val m = Var(fresh("\$map"), ty, false)
+    val stmts = mutableListOf<S>()
+    val pairs = entries.map { en ->
+        val kx = expr(en.key, if (unresolved(k)) null else k).let { if (unresolved(k)) { unify(k, it.ty); it } else coerce(it, k, en.key.span) }
+        val vx = expr(en.value, if (unresolved(v)) null else v).let { if (unresolved(v) && it !is XNull) { unify(v, it.ty); it } else coerce(it, v, en.value.span) }
+        kx to vx
+    }
+    stmts += SLet(m, rt("nv_map_make", ty, descOf(k), descOf(v)))
+    for ((kx, vx) in pairs) stmts += SExpr(rt("nv_map_set", TUnit, XLocal(m), word(kx), word(copyIfStruct(vx))))
+    return XBlock(stmts, XLocal(m))
+}
+
+internal fun Elaborator.tupleOf(items: List<X>, names: List<String?>? = null): X {
+    val ty = TTuple(items.map { it.ty }, names ?: items.map { null })
+    val descs = items.map { descOf(it.ty) }
+    val t = Var(fresh("\$tup"), ty, false)
+    val stmts = mutableListOf<S>()
+    if (descs.all { it is XSym || it is XEnumDesc }) stmts += SLet(t, rt("nv_tuple_new", ty, XInt(items.size.toLong()), XDescArray(descs)))
+    else {
+        val d = Var(fresh("\$descs"), TRaw, false)
+        stmts += SLet(d, rt("nv_alloc", TRaw, XInt(items.size * 8L)))
+        descs.forEachIndexed { i, x -> stmts += SStore(XLocal(d), i, x) }
+        stmts += SLet(t, rt("nv_tuple_new", ty, XInt(items.size.toLong()), XLocal(d)))
+    }
+    items.forEachIndexed { i, x -> stmts += SStore(XLocal(t), 4 + i, copyIfStruct(x)) }
+    return XBlock(stmts, XLocal(t))
+}
+
+private fun Elaborator.tupleLiteral(e: TupleLiteralExpr, expected: Ty?): X {
+    val exp = (expected?.head() as? TTuple)?.takeIf { it.items.size == e.elements.size }
+    if (e.elements.isEmpty()) return XUnit
+    val items = e.elements.mapIndexed { i, el ->
+        val want = exp?.items?.get(i)
+        val x = expr(el, want)
+        if (want != null) coerce(x, want, el.span) else if (x is XNull) err("cannot infer the type of nil in a tuple", el.span) else x
+    }
+    return tupleOf(items, exp?.names)
+}
+
+private fun Elaborator.index(e: IndexExpr): X {
+    val r = expr(e.receiver, null)
+    val idx = e.indices.map { it.expr ?: err("'*' slices are not supported yet", it.span) }
+    fun int(x: Expr) = coerce(expr(x, TInt), TInt, x.span)
+    fun bounds(range: RangeExpr): Pair<X, X> {
+        val a = int(range.start); val b = int(range.end)
+        val from = if (range.kind == RangeKind.OPEN || range.kind == RangeKind.HALF_OPEN_LEFT) XBin(BinaryOp.PLUS, a, XInt(1), TInt, null) else a
+        val to = if (range.kind == RangeKind.CLOSED || range.kind == RangeKind.HALF_OPEN_LEFT) XBin(BinaryOp.PLUS, b, XInt(1), TInt, null) else b
+        return from to to
+    }
+    val only = idx.singleOrNull()
+    return when (val t = r.ty.head()) {
+        is TPtr -> ptrLoad(r, t, int(only ?: err("a pointer takes one index", e.span)), e.span)
+        is TVec -> vecLane(r, t, int(only ?: err("a vector takes one index", e.span)))
+        is TArray -> {
+            if (only is RangeExpr) { val (a, b) = bounds(only); return rt("nv_array_slice", r.ty, r, a, b) }
+            if (idx.size == 2 && t.elem.head() !is TArray && t.elem.head() !is TMeta) {
+                // Two indices on a one-dimensional array: the closed slice a[i, j].
+                return rt("nv_array_slice", r.ty, r, int(idx[0]), XBin(BinaryOp.PLUS, int(idx[1]), XInt(1), TInt, null))
+            }
+            var cur: X = r; var ty: Ty = r.ty
+            for (i in idx) {
+                val at = ty.head() as? TArray ?: err("too many indices for ${r.ty.zonk().show()}", e.span)
+                cur = unword(rt("nv_array_get", TWord, cur, int(i)), at.elem); ty = at.elem
+            }
+            cur
+        }
+        TStr -> {
+            if (only is RangeExpr) { val (a, b) = bounds(only); return rt("nv_str_slice", TStr, r, a, b) }
+            // Two indices are the closed slice s[i, j], as for an array.
+            if (idx.size == 2) return rt("nv_str_slice", TStr, r, int(idx[0]), XBin(BinaryOp.PLUS, int(idx[1]), XInt(1), TInt, null))
+            if (only == null) err("a string takes one index, or two for a slice", e.span)
+            XConv(Conv.RETYPE, rt("nv_str_char_at", TInt, r, int(only)), TChar)
+        }
+        is TMap -> {
+            if (only == null) err("a map takes one key", e.span)
+            rt("nv_map_lookup", TNullable(t.value), r, word(coerce(expr(only, t.key), t.key, only.span)))
+        }
+        is TTuple -> {
+            val i = (only as? IntLitExpr)?.text?.toIntOrNull() ?: err("a tuple index must be an integer literal", e.span)
+            if (i !in t.items.indices) err("tuple index $i is out of range", e.span)
+            unword(XLoad(r, 4 + i), t.items[i])
+        }
+        is TClass -> callMethod(r, "[]", idx.map { CallArg(null, it, it.span) }, null, e.span, null)
+        else -> err("a value of type ${r.ty.zonk().show()} cannot be indexed", e.span)
+    }
+}
+
+/** One value per element, computed on all cores: the array `[body for name ∈ source par]`. */
+private fun Elaborator.parMap(source: ParExpr, binding: Binding, want: Ty?, value: () -> X): X {
+    val (arr, elem) = parSource(source)
+    val ret: Ty = want ?: meta()
+    val f = makeClosure(listOf(parName(binding) to elem), ret) {
+        val x = value()
+        if (unresolved(ret)) unify(ret, x.ty)
+        listOf(SReturn(copyIfStruct(coerce(x, ret, source.span))))
+    }
+    return rt("nv_par_map", TArray(ret), arr, f, descOf(ret))
+}
+
+private fun Elaborator.comprehension(e: ListComprehensionExpr, expected: Ty?): X {
+    e.generators.firstOrNull { it.iterable is ParExpr }?.let { g ->
+        if (e.generators.size > 1 || e.guard != null) err("a par comprehension has one generator and no filter", g.span)
+        return parMap(g.iterable as ParExpr, g.binding, (expected?.head() as? TArray)?.elem) { expr(e.body, null) }
+    }
+    val elem: Ty = (expected?.head() as? TArray)?.elem ?: meta()
+    val ty = TArray(elem)
+    val acc = Var(fresh("\$acc"), ty, false)
+    fun gen(i: Int): List<S> {
+        if (i < e.generators.size) { val g = e.generators[i]; return forLoop(g.binding, g.iterable, null, g.span) { gen(i + 1) } }
+        val x = expr(e.body, if (unresolved(elem)) null else elem)
+        if (unresolved(elem)) unify(elem, x.ty)
+        val push = SExpr(rt("nv_array_push", TUnit, XLocal(acc), word(copyIfStruct(coerce(x, elem, e.body.span)))))
+        return listOf(push)
+    }
+    // The guard is evaluated inside the innermost loop, before the body.
+    fun genGuarded(i: Int): List<S> {
+        if (i < e.generators.size) { val g = e.generators[i]; return forLoop(g.binding, g.iterable, null, g.span) { genGuarded(i + 1) } }
+        val g = e.guard ?: return gen(i)
+        val c = cond(g)
+        return listOf(SIf(c, gen(i), emptyList()))
+    }
+    val loops = genGuarded(0)
+    return XBlock(listOf<S>(SLet(acc, rt("nv_array_new", ty, comprehensionSize(e), descOf(elem)))) + loops, XLocal(acc))
+}
+
+/**
+ * How many elements a comprehension will produce, when that is cheap to say: one generator over
+ * an interval whose bounds are constants, names and arithmetic on them, and no filter. The array
+ * is then allocated once instead of growing. 0 otherwise.
+ */
+private fun Elaborator.comprehensionSize(e: ListComprehensionExpr): X {
+    fun simple(x: Expr): Boolean = when (x) {
+        is IntLitExpr, is IdentExpr -> true
+        is ParenExpr -> simple(x.inner)
+        is BinaryExpr -> x.op in setOf(BinaryOp.PLUS, BinaryOp.MINUS, BinaryOp.STAR) && simple(x.left) && simple(x.right)
+        else -> false
+    }
+    if (e.generators.size != 1 || e.guard != null) return XInt(0)
+    val it = e.generators[0].iterable.let { if (it is ArrayLiteralExpr && it.elements.size == 2) RangeExpr(it.span, RangeKind.CLOSED, it.elements[0], it.elements[1]) else it }
+    if (it !is RangeExpr || !simple(it.start) || !simple(it.end)) return XInt(0)
+    val open = (if (it.kind == RangeKind.OPEN || it.kind == RangeKind.HALF_OPEN_LEFT) 1 else 0) + (if (it.kind == RangeKind.OPEN || it.kind == RangeKind.HALF_OPEN_RIGHT) 1 else 0)
+    val lo = expr(it.start, null); val hi = expr(it.end, null)
+    if (lo.ty.head() != TInt || hi.ty.head() != TInt) return XInt(0)
+    return XBin(BinaryOp.PLUS, XBin(BinaryOp.MINUS, hi, lo, TInt, null), XInt((1 - open).toLong()), TInt, null)
+}
+
+private fun Elaborator.quantifier(e: QuantifierExpr, expected: Ty?): X {
+    val body = e.body
+    if (body is BareIterableBody || e.binding == null || e.iterable == null) {
+        val src = expr((body as? BareIterableBody)?.iterable ?: e.iterable ?: err("this quantifier needs something to range over", e.span), null)
+        val elem = (src.ty.head() as? TArray)?.elem ?: err("${src.ty.zonk().show()} cannot be summed over", e.span)
+        return when (e.op) {
+            QuantifierOp.SUM -> unword(rt("nv_array_sum", TWord, src), elem)
+            QuantifierOp.PRODUCT -> unword(rt("nv_array_product", TWord, src), elem)
+            QuantifierOp.FORALL -> rt("nv_array_all_true", TBool, src)
+            QuantifierOp.EXISTS -> rt("nv_array_any_true", TBool, src)
+        }
+    }
+    fun value(): X = when (body) {
+        is InlineQuantifierBody -> expr(body.expr, null)
+        is BlockQuantifierBody -> {
+            val last = body.stmts.lastOrNull() ?: err("empty quantifier body", body.span)
+            val pre = mutableListOf<S>()
+            body.stmts.dropLast(1).forEach { stmt(it, pre) }
+            val v = when (last) { is ExprStmt -> expr(last.expr, null); is ReturnStmt -> expr(last.value ?: err("the body needs a value", last.span), null); else -> err("the last line of a quantifier body must be an expression", last.span) }
+            XBlock(pre, v)
+        }
+        is BareIterableBody -> err("unreachable", e.span)
+    }
+    (e.iterable as? ParExpr)?.let { par ->
+        // The terms are computed in parallel, then combined in order.
+        val terms = parMap(par, e.binding!!, null) { value() }
+        val elem = (terms.ty.head() as TArray).elem
+        return when (e.op) {
+            QuantifierOp.SUM -> unword(rt("nv_array_sum", TWord, terms), elem)
+            QuantifierOp.PRODUCT -> unword(rt("nv_array_product", TWord, terms), elem)
+            QuantifierOp.FORALL -> { if (!unify(elem, TBool)) mismatch(TBool, elem, e.span); rt("nv_array_all_true", TBool, terms) }
+            QuantifierOp.EXISTS -> { if (!unify(elem, TBool)) mismatch(TBool, elem, e.span); rt("nv_array_any_true", TBool, terms) }
+        }
+    }
+    val label = fresh("\$q")
+    return when (e.op) {
+        QuantifierOp.SUM, QuantifierOp.PRODUCT -> {
+            val ty: Ty = expected?.takeIf { it.head() == TFloat || it.head() == TInt } ?: meta()
+            val acc = Var(fresh("\$acc"), ty, true)
+            val one = e.op == QuantifierOp.PRODUCT
+            val init = XLazy(ty) {
+                when (val h = ty.head()) {
+                    TFloat -> XFloat(if (one) 1.0 else 0.0)
+                    is TClass -> err("∑ over '${h.info.name}' needs an explicit loop: there is no zero value", e.span)
+                    else -> XInt(if (one) 1 else 0, ty)
+                }
+            }
+            val loop = forLoop(e.binding!!, e.iterable!!, label, e.span) {
+                scoped {
+                    val x = value()
+                    if (unresolved(ty)) unify(ty, x.ty)
+                    listOf(SAssign(acc, coerce(binary(if (one) BinaryOp.STAR else BinaryOp.PLUS, XLocal(acc), x, e.span), ty, e.span)))
+                }
+            }
+            XBlock(listOf<S>(SLet(acc, init)) + loop, XLocal(acc))
+        }
+        QuantifierOp.FORALL, QuantifierOp.EXISTS -> {
+            val all = e.op == QuantifierOp.FORALL
+            val acc = Var(fresh("\$acc"), TBool, true)
+            val loop = forLoop(e.binding!!, e.iterable!!, label, e.span) {
+                scoped {
+                    val c = coerce(value(), TBool, e.span)
+                    listOf(SIf(if (all) XNot(c) else c, listOf(SAssign(acc, XBool(!all)), SBreak(label)), emptyList()))
+                }
+            }
+            XBlock(listOf<S>(SLet(acc, XBool(all))) + loop, XLocal(acc))
+        }
+    }
+}

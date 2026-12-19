@@ -1,0 +1,45 @@
+// @c and @cpp blocks: C written in place. A block sees the variables it names.
+// A number or a pointer can be assigned to; a str is a const char *; an [int] or
+// [float] is a view with .ptr and .length over the array's own elements.
+
+fn sumSquares(xs: [int]) → int
+    var total = 0
+    @c
+        for (int64_t i = 0; i < xs.length; i++) {
+            total += xs.ptr[i] * xs.ptr[i];
+        }
+    → total
+
+fn scale(xs: [float], k: float)
+    @c
+        for (int64_t i = 0; i < xs.length; i++)
+            xs.ptr[i] *= k;
+
+fn byteLength(s: str) → int
+    var n = 0
+    @c
+        n = (int64_t)strlen(s);   // bytes, not characters
+    → n
+
+fn flip(b: bool, x: float) → float
+    var on = b
+    var y = x
+    @c
+        on = !on;
+        y = sqrt(y) + (on ? 1.0 : 0.0);
+    println(on)
+    → y
+
+fn sorted(xs: [int]) → [int]
+    @cpp
+        std::sort(xs.ptr, xs.ptr + xs.length);
+    → xs
+
+fn main()
+    println(sumSquares([1, 2, 3, 4]))
+    let fs = [1.5, 2.0]
+    scale(fs, 2.0)
+    println(fs)
+    println(byteLength("hei på deg"))
+    println(flip(false, 16.0))
+    println(sorted([5, 3, 9, 1]))

@@ -1,0 +1,23 @@
+// A function with a contract calls another: the proof uses the callee's contract, not its body.
+
+pure fn max2(a: int, b: int) → int
+    ensures result ≥ a ∧ result ≥ b
+    ensures result == a ∨ result == b
+    if a > b
+        → a
+    → b
+
+pure fn max3(a: int, b: int, c: int) → int
+    ensures result ≥ a ∧ result ≥ b ∧ result ≥ c
+    let m = max2(a, b)
+    → max2(m, c)
+
+pure fn clamp(x: int, lo: int, hi: int) → int
+    requires lo ≤ hi
+    ensures lo ≤ result ∧ result ≤ hi
+    ensures x ∈ [lo, hi] ⇒ result == x
+    if x < lo
+        → lo
+    else if x > hi
+        → hi
+    → x

@@ -11,7 +11,7 @@ sealed class LexerError(
         val char: Char,
         location: SourceLocation,
     ) : LexerError(
-        "Unexpected character '${char.toPrintable()}' (U+${char.code.toString(16).uppercase().padStart(4, '0')}) at ${location.line}:${location.col}",
+        "Unexpected character '${char.toPrintable()}' (U+${char.code.toString(16).uppercase().padStart(4, '0')})",
         location,
     )
 
@@ -24,7 +24,7 @@ sealed class LexerError(
         val expected: List<Int>,
         location: SourceLocation,
     ) : LexerError(
-        "Indentation mismatch at ${location.line}:${location.col}: got $got spaces, " +
+        "Indentation mismatch: got $got spaces, " +
             "which does not match any enclosing level ${expected}",
         location,
     )
@@ -33,7 +33,7 @@ sealed class LexerError(
     class MixedIndentation(
         location: SourceLocation,
     ) : LexerError(
-        "Mixed tabs and spaces in indentation at ${location.line}:${location.col}",
+        "Mixed tabs and spaces in indentation",
         location,
     )
 
@@ -41,7 +41,7 @@ sealed class LexerError(
     class UnterminatedString(
         location: SourceLocation,
     ) : LexerError(
-        "Unterminated string literal starting at ${location.line}:${location.col}",
+        "Unterminated string literal",
         location,
     )
 
@@ -49,7 +49,7 @@ sealed class LexerError(
     class UnterminatedBlockComment(
         location: SourceLocation,
     ) : LexerError(
-        "Unterminated block comment starting at ${location.line}:${location.col}",
+        "Unterminated block comment",
         location,
     )
 
@@ -58,7 +58,7 @@ sealed class LexerError(
         val char: Char,
         location: SourceLocation,
     ) : LexerError(
-        "Invalid escape sequence '\\${char.toPrintable()}' at ${location.line}:${location.col}",
+        "Invalid escape sequence '\\${char.toPrintable()}'",
         location,
     )
 
@@ -66,7 +66,7 @@ sealed class LexerError(
     class InvalidCharLiteral(
         location: SourceLocation,
     ) : LexerError(
-        "Invalid character literal at ${location.line}:${location.col}",
+        "Invalid character literal",
         location,
     )
 }

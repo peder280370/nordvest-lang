@@ -1,0 +1,81 @@
+// The bounds checks of a counted loop are made once in front of it where that
+// is possible. Nothing a program can observe changes: a loop that leaves the
+// array still panics at the same element, with the earlier writes done.
+import std.test
+
+let table = [10, 20, 30, 40, 50]
+
+fn fill(xs: [int], lo: int, hi: int)
+    for i in [lo, hi[
+        xs[i] = i * i
+
+fn main()
+    // inside the array: closed, half-open, offset, compound, backwards offset
+    let xs = [0 for i in [0, 8[]
+    for i in [0, 8[
+        xs[i] = i
+    for i in [0, 7]
+        xs[i] += 1
+    let base = 2
+    for i in [0, 6[
+        xs[base + i] = xs[i + base] * 2
+    for i in [3, 8[
+        xs[i - 3] += xs[i]
+    print(xs)
+
+    // a global array, and two arrays in one loop
+    var total = 0
+    for i in [0, 5[
+        total += table[i]
+    print(total)
+    let ys = [0 for i in [0, 5[]
+    for i in [0, 5[
+        ys[i] = table[4 - i] + table[i]
+    print(ys)
+
+    // a loop that runs off the end stops where it always did
+    let zs = [0 for i in [0, 4[]
+    print(panicMessage(() → fill(zs, 0, 6)) ?? "no panic")
+    print(zs)
+    let ws = [0 for i in [0, 4[]
+    print(panicMessage(() → fill(ws, -2, 2)) ?? "no panic")
+    print(ws)
+
+    // a bound past the end is fine when the loop leaves first
+    var seen = 0
+    for i in [0, 100[
+        if i == 4
+            break
+        seen += zs[i]
+    print(seen)
+
+    // no passes at all, with bounds that would be wrong
+    for i in [9, 3[
+        zs[i] = 1
+    let none: [int] = []
+    for i in [0, 0[
+        total += none[i]
+    print(zs)
+
+    // the array is replaced or grown inside the loop
+    var grow = [1]
+    for i in [0, 4[
+        grow.append(grow[i] * 2)
+    print(grow)
+    var swap = [1, 2, 3]
+    for i in [0, 3[
+        if i == 1
+            swap = [7, 8, 9]
+        total += swap[i]
+    print(total)
+
+    // floats, and a matrix stored by rows
+    let n = 3
+    let m = [(i + 1).toFloat() for i in [0, n * n[]
+    let out = [0.0 for i in [0, n * n[]
+    for i in [0, n[
+        for k in [0, n[
+            let mik = m[i * n + k]
+            for j in [0, n[
+                out[i * n + j] += mik * m[k * n + j]
+    print(out)

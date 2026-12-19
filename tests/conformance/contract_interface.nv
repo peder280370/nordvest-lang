@@ -1,0 +1,53 @@
+// A contract stated on an interface method holds for every class that
+// implements it, and one on a method holds for what overrides it.
+
+interface Stack
+    fn push(x: int)
+        ensures size() == old(size()) + 1
+    fn pop() → int
+        requires size() > 0
+    fn size() → int
+        ensures result ≥ 0
+
+class ArrayStack : Stack
+    var items: [int] = []
+    fn push(x: int)
+        items.push(x)
+    fn pop() → int
+        → items.pop()
+    fn size() → int
+        → len(items)
+
+// Forgets to store what is pushed.
+class LazyStack : Stack
+    var count: int = 0
+    fn push(x: int)
+        count = count + 0
+    fn pop() → int
+        count = count - 1
+        → 0
+    fn size() → int
+        → count
+
+class Shape
+    fn area() → float
+        ensures result ≥ 0.0
+        → 0.0
+
+class Hole : Shape
+    override fn area() → float
+        → -1.0
+
+fn fill(s: Stack)
+    s.push(1)
+    s.push(2)
+
+fn main()
+    let a = ArrayStack()
+    fill(a)
+    print("{a.size()} {a.pop()}")
+    a.pop()
+    print(panicMessage(() → a.pop()) ?? "no panic")
+    print(panicMessage(() → fill(LazyStack())) ?? "no panic")
+    print(Shape().area())
+    print(panicMessage(() → Hole().area()) ?? "no panic")

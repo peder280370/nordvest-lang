@@ -1,0 +1,10 @@
+fn main()
+    var hits = 0
+    @outer while true
+        var j = 0
+        while j < 10
+            hits = hits + 1
+            if hits == 3
+                break @outer
+            j = j + 1
+    print("{hits}")

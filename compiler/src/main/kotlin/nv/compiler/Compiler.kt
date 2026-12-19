@@ -1,99 +1,325 @@
 package nv.compiler
 
-import nv.compiler.codegen.CodegenResult
-import nv.compiler.codegen.LlvmIrEmitter
-import nv.compiler.codegen.detectHostArch
+import nv.compiler.backend.LlvmEmitter
+import nv.compiler.backend.Toolchain
+import nv.compiler.nir.Elaborator
+import nv.compiler.parser.SourceFile
+import nv.compiler.backend.detectHostArch
+import nv.compiler.nir.show
+import nv.compiler.nir.zonk
+import nv.compiler.nir.memberList
 import nv.compiler.lexer.Lexer
 import nv.compiler.lexer.LexerError
+import nv.compiler.lexer.TokenKind
 import nv.compiler.parser.ParseResult
 import nv.compiler.parser.Parser
 import nv.compiler.parser.toCompileError
-import nv.compiler.resolve.Resolver
-import nv.compiler.resolve.ResolveResult
-import nv.compiler.resolve.toCompileError
-import nv.compiler.typecheck.TypeCheckResult
-import nv.compiler.typecheck.TypeChecker
-import nv.compiler.typecheck.toCompileError
 
 /**
- * Entry point for the Nordvest bootstrap compiler.
+ * The compiler pipeline: source text → tokens → AST → NIR (typed, desugared) → LLVM IR.
  *
- * Phase 1 implements:
- *   - Lexer (1.1) ✓
- *   - Parser → AST (1.2) ✓
- *   - Name resolution & scope analysis (1.3) ✓
- *   - Type checker (1.4) ✓
- *   - IR lowering HIR → MIR → LLVM IR (1.5)
- *   - Runtime support library (1.6)
+ * `import a.b` is resolved to the library module of that name (packaged with
+ * the compiler) or to a file next to the importing source: `a/b.nv`, then `b.nv`.
  */
 object Compiler {
-    const val VERSION = "0.0.1-SNAPSHOT"
+    const val VERSION = "0.1.0-SNAPSHOT"
+
+    /** A short reference to the language as this compiler runs it (`nv guide`). Its programs are compiled and run by GuideTest. */
+    val guide: String by lazy { Compiler::class.java.getResourceAsStream("/nv/guide.md")!!.bufferedReader().readText() }
+
+    /** Identifies this build of the compiler and its runtime; part of every cache key. */
+    val fingerprint: String by lazy {
+        val jar = try { java.io.File(Compiler::class.java.protectionDomain.codeSource.location.toURI()) } catch (_: Exception) { null }
+        val stamp = if (jar != null && jar.isFile) "${jar.length()}-${jar.lastModified()}" else "dev"
+        "$VERSION-$stamp-${Toolchain.runtimeFingerprint}"
+    }
+
+    /**
+     * Lex and parse one file. A file with syntax errors still gives a tree when the parser could
+     * recover; the lines it gave up on are then in [damaged], and the errors in [errors].
+     */
+    private fun parseSource(
+        source: String, path: String, errors: MutableList<CompileError>, damaged: MutableMap<String, Set<Int>>? = null,
+        undeclared: MutableSet<String> = HashSet(),
+    ): SourceFile? {
+        val lexer = Lexer(source)
+        val tokens = try { lexer.tokenize() } catch (e: LexerError) {
+            errors += CompileError(e.message ?: "Lexer error", path, e.location.line, e.location.col, code = "lexical"); return null
+        }
+        val slashes = if (path.startsWith("<std>")) emptyList() else divisionWrittenAsComment(tokens, lexer.comments, path)
+        return when (val r = Parser(tokens, path).parse()) {
+            is ParseResult.Success -> {
+                errors += slashes
+                if (slashes.isNotEmpty() && damaged != null) damaged[path] = slashes.map { it.line }.toSet()
+                r.file
+            }
+            is ParseResult.Recovered -> {
+                val own = r.errors.map { it.toCompileError(path) } + slashes
+                errors += own
+                if (damaged == null) null else {
+                    val lines = own.map { it.line }.toSet()
+                    damaged[path] = lines
+                    // What a reported line was declaring is unknown to the elaborator, and not for it to report.
+                    undeclared += tokens.filter { it.kind == TokenKind.IDENT && it.span.start.line in lines }.map { it.text }
+                    r.file
+                }
+            }
+            is ParseResult.Failure -> { errors += r.errors.map { it.toCompileError(path) }; null }
+        }
+    }
+
+    /**
+     * `x = a // 2` and `x = a // b`: a comment that holds nothing but a number or a name used in
+     * the file, one space at most after an operand, on a line whose value goes somewhere. In
+     * Python that is integer division; here the divisor would vanish. A note of the expected
+     * output after a call (`print(x)   // 25`) is left alone.
+     */
+    private fun divisionWrittenAsComment(tokens: List<nv.compiler.lexer.Token>, comments: List<nv.compiler.lexer.Comment>, path: String): List<CompileError> {
+        if (comments.isEmpty()) return emptyList()
+        val operands = setOf(TokenKind.IDENT, TokenKind.INT_LIT, TokenKind.FLOAT_LIT, TokenKind.RPAREN, TokenKind.RBRACKET)
+        val names by lazy { tokens.filter { it.kind == TokenKind.IDENT }.map { it.text }.toSet() }
+        val lastOnLine = HashMap<Int, nv.compiler.lexer.Token>()
+        val layout = setOf(TokenKind.NEWLINE, TokenKind.INDENT, TokenKind.DEDENT, TokenKind.EOF)
+        val used = setOf(TokenKind.ASSIGN, TokenKind.ARROW, TokenKind.RETURN, TokenKind.IF, TokenKind.WHILE, TokenKind.PLUS_ASSIGN, TokenKind.MINUS_ASSIGN, TokenKind.STAR_ASSIGN)
+        val valueUsed = HashSet<Int>()
+        for (t in tokens) if (t.kind !in layout && t.span.start.line > 0) {
+            lastOnLine[t.span.start.line] = t
+            if (t.kind in used) valueUsed += t.span.start.line
+        }
+        val out = mutableListOf<CompileError>()
+        for (c in comments) {
+            if (c.ownLine || !c.text.startsWith("//") || c.text.startsWith("///")) continue
+            val before = lastOnLine[c.line] ?: continue
+            if (before.kind !in operands || before.span.start.col >= c.col || c.line !in valueUsed) continue
+            if (before.span.end.line != c.line || c.col - before.span.end.col > 1) continue
+            val body = c.text.removePrefix("//").trim()
+            val divisor = body.matches(Regex("\\d[\\d_]*(\\.\\d+)?")) || (body.matches(Regex("[\\p{L}_][\\p{L}\\p{N}_]*")) && body in names)
+            if (divisor) out += CompileError("`//` starts a comment, so `// $body` is not part of the expression; integer division is `a ÷ b`. If a comment is meant, put it on a line of its own",
+                path, c.line, c.col, c.line, c.col + 2, "comment-as-division",
+                fixes = listOf(Fix("write `÷`", listOf(TextEdit(path, c.line, c.col, c.line, c.col + 2, "÷")))))
+        }
+        return out
+    }
+
+    private val libraryCache = java.util.concurrent.ConcurrentHashMap<String, SourceFile>()
+
+    private fun libraryModule(name: String, errors: MutableList<CompileError>): SourceFile? {
+        libraryCache[name]?.let { return it }
+        val text = Compiler::class.java.getResourceAsStream("/std/${name.replace('.', '/')}.nv")?.bufferedReader()?.readText() ?: return null
+        val file = parseSource(text, "<std>/$name.nv", errors) ?: return null
+        libraryCache[name] = file
+        return file
+    }
+
+    /** Names defined by library modules, so that programs can use them without an import. */
+    private val libraryIndex: Pair<Map<String, String>, Map<String, String>> by lazy {
+        val fns = HashMap<String, String>(); val types = HashMap<String, String>()
+        val fnRe = Regex("""^(?:@\w+(?:\([^)]*\))?\s+)*(?:pub(?:\(pkg\))?\s+)?(?:pure\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)""")
+        val tyRe = Regex("""^(?:pub(?:\(pkg\))?\s+)?(?:sealed\s+class|class|struct|record|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+        for (m in Elaborator.STD_MODULES) {
+            val text = Compiler::class.java.getResourceAsStream("/std/$m.nv")?.bufferedReader()?.readText() ?: continue
+            for (line in text.lineSequence()) {
+                fnRe.find(line)?.let { fns.putIfAbsent(it.groupValues[1], m) }
+                tyRe.find(line)?.let { types.putIfAbsent(it.groupValues[1], m) }
+            }
+        }
+        fns to types
+    }
+
+    /** The front half of the pipeline: parse, load what is imported, elaborate. */
+    private class Front(val errors: MutableList<CompileError>, val dependencies: List<String>, val elab: Elaborator?, val program: nv.compiler.nir.Program?,
+        val main: SourceFile? = null)
+
+    private fun front(
+        source: String, sourcePath: String, targetArch: String, testMode: Boolean, debugInfo: Boolean, analysis: nv.compiler.nir.Analysis?,
+        release: Boolean = false, contracts: String = "own", checked: Boolean = false,
+    ): Front {
+        val errors = mutableListOf<CompileError>()
+        val dependencies = mutableListOf<String>()
+        val damaged = HashMap<String, Set<Int>>()
+        val undeclared = HashSet<String>()
+        val main = parseSource(source, sourcePath, errors, damaged, undeclared) ?: return Front(errors, dependencies, null, null)
+        val syntaxErrors = errors.size
+        val baseDir = java.io.File(sourcePath).absoluteFile.parentFile
+        Elaborator.LIBRARY_NAMES.putAll(libraryIndex.first)
+        Elaborator.LIBRARY_TYPES.putAll(libraryIndex.second)
+        val elab = Elaborator(listOf(main), testMode, targetArch) { name ->
+            libraryModule(name.removePrefix("std."), errors) ?: run {
+                val rel = name.replace('.', '/')
+                val candidates = listOf(java.io.File(baseDir, "$rel.nv"), java.io.File(baseDir, name.substringAfterLast('.') + ".nv"),
+                    java.io.File(baseDir, "$rel/mod.nv"))
+                candidates.firstOrNull { it.isFile && !sourcePath.startsWith("<") }?.let { f ->
+                    dependencies += f.path
+                    parseSource(f.readText(), f.path, errors)
+                }
+            }
+        }
+        elab.debugInfo = debugInfo
+        elab.release = release
+        elab.contracts = contracts
+        elab.checked = checked
+        elab.analysis = analysis
+        elab.damaged = damaged
+        elab.poisoned += undeclared
+        val program = try { elab.run() } catch (e: nv.compiler.nir.ElabError) {
+            if (syntaxErrors == 0 || !damaged(e.file ?: sourcePath, e.span?.start?.line, damaged))
+                errors += e.toCompileError(sourcePath)
+            null
+        } catch (e: RuntimeException) {
+            // A tree the parser patched together can be one the elaborator was never written for.
+            if (syntaxErrors == 0) throw e
+            if (System.getenv("NV_DEBUG") != null) e.printStackTrace()
+            null
+        }
+        errors += elab.errors
+            .filter { it.message != nv.compiler.nir.FOLLOWS_FROM_AN_ERROR }
+            .filter { syntaxErrors == 0 || !damaged(it.file.ifEmpty { sourcePath }, it.span?.start?.line, damaged) }
+            .map { located(it.message, it.file.ifEmpty { sourcePath }, it.span, it.cause) }
+        return Front(errors, dependencies, elab, program, main)
+    }
+
+    private fun nv.compiler.nir.ElabError.toCompileError(path: String) = located(message ?: "error", path, span, this)
+
+    /** An error of the elaborator with its whole span and what it knows beyond the message. */
+    private fun located(message: String, path: String, span: nv.compiler.lexer.SourceSpan?, cause: nv.compiler.nir.ElabError?): CompileError {
+        val line = span?.start?.line ?: 0; val col = span?.start?.col ?: 0
+        val endLine = span?.end?.line?.takeIf { it > 0 } ?: line
+        return CompileError(message, path, line, col, endLine, span?.end?.col?.takeIf { it > 0 } ?: col,
+            cause?.code ?: "", cause?.expected, cause?.found, listOfNotNull(cause?.fix?.toFix(path)))
+    }
+
+    /** Each error once, the main file's first, and within a file from the top down. */
+    private fun inOrder(errors: List<CompileError>, main: String): List<CompileError> =
+        errors.distinctBy { Triple(it.message, it.line, it.sourcePath) }
+            .map { if (it.code.isEmpty()) it.copy(code = ErrorCodes.of(it.message)) else it }
+            .sortedWith(compareBy<CompileError> { it.sourcePath != main }.thenBy { it.sourcePath }.thenBy { it.line }.thenBy { it.column })
+
+    /** True for a position the parser already reported on, or one with no line at all. */
+    private fun damaged(file: String, line: Int?, damaged: Map<String, Set<Int>>): Boolean =
+        line == null || line <= 0 || damaged[file]?.contains(line) == true
 
     fun compile(
         source: String,
         sourcePath: String,
         targetArch: String = detectHostArch(),
         testMode: Boolean = false,
+        debugInfo: Boolean = false,
+        release: Boolean = false, contracts: String = "own", checked: Boolean = false,
     ): CompileResult {
-        val tokens = try {
-            Lexer(source).tokenize()
-        } catch (e: LexerError) {
-            return CompileResult.Failure(listOf(
-                CompileError(e.message ?: "Lexer error", sourcePath, e.location.line, e.location.col)
-            ))
+        val f = front(source, sourcePath, targetArch, testMode, debugInfo, null, release, contracts, checked)
+        val program = f.program
+        if (f.errors.isNotEmpty() || program == null) return CompileResult.Failure(inOrder(f.errors, sourcePath))
+        return try {
+            CompileResult.IrSuccess(LlvmEmitter(program).emit(), f.dependencies, hasMain = testMode || program.main != null)
+        } catch (e: nv.compiler.nir.ElabError) {
+            CompileResult.Failure(inOrder(listOf(e.toCompileError(e.file?.ifEmpty { null } ?: sourcePath)), sourcePath))
+        } catch (e: IllegalStateException) {
+            CompileResult.Failure(listOf(CompileError(e.message ?: "internal compiler error", sourcePath, 0, 0, code = "internal")))
         }
-        return when (val parseResult = Parser(tokens, sourcePath).parse()) {
-            is ParseResult.Success -> {
-                val resolveResult = Resolver(sourcePath).resolve(parseResult.file)
-                when (resolveResult) {
-                    is ResolveResult.Success, is ResolveResult.Recovered -> {
-                        val module = when (resolveResult) {
-                            is ResolveResult.Success  -> resolveResult.module
-                            is ResolveResult.Recovered -> resolveResult.module
-                            else -> error("unreachable")
-                        }
-                        val tcResult = TypeChecker(module).check()
-                        when (tcResult) {
-                            is TypeCheckResult.Success   -> {
-                                when (val cgResult = LlvmIrEmitter(tcResult.module, targetArch, testMode).emit()) {
-                                    is CodegenResult.Success -> CompileResult.IrSuccess(cgResult.llvmIr)
-                                    is CodegenResult.Failure -> CompileResult.Failure(
-                                        cgResult.errors.map {
-                                            CompileError(it.message, sourcePath, it.span?.start?.line ?: 0, it.span?.start?.col ?: 0)
-                                        }
-                                    )
-                                }
-                            }
-                            is TypeCheckResult.Recovered -> CompileResult.Failure(
-                                tcResult.module.errors.map { it.toCompileError(sourcePath) }
-                            )
-                            is TypeCheckResult.Failure   -> CompileResult.Failure(
-                                tcResult.errors.map { it.toCompileError(sourcePath) }
-                            )
-                        }
-                    }
-                    is ResolveResult.Failure -> CompileResult.Failure(
-                        resolveResult.errors.map { it.toCompileError(sourcePath) }
-                    )
-                }
+    }
+
+    /**
+     * The pure functions of a file as Lean 4, with their contracts as what Lean is to prove
+     * (`nv prove`). [hints] is Lean the user wrote for this file; it goes in front of the definitions.
+     */
+    fun lean(source: String, sourcePath: String, hints: String? = null): LeanResult {
+        val analysis = nv.compiler.nir.Analysis().also { it.everyFile = true }
+        // As for `nv test`, so that examples and laws are elaborated and their types known.
+        val f = front(source, sourcePath, detectHostArch(), testMode = true, debugInfo = false, analysis = analysis)
+        val elab = f.elab; val main = f.main
+        if (f.errors.isNotEmpty() || elab == null || main == null || f.program == null) return LeanResult.Failure(inOrder(f.errors, sourcePath))
+        val emitter = nv.compiler.lean.LeanEmitter(main, analysis, elab, hints)
+        emitter.readSource = { path ->
+            if (path == sourcePath) source
+            else if (path.startsWith("<std>/")) Compiler::class.java.getResourceAsStream("/std/${path.removePrefix("<std>/")}")?.bufferedReader()?.readText()
+            else runCatching { java.io.File(path).readText() }.getOrNull()
+        }
+        return LeanResult.Module(emitter.emit())
+    }
+
+    /** The prelude that emitted Lean imports, and the two files that make a directory a Lean package. */
+    fun leanSupport(): Map<String, String> = listOf("Nordvest.lean", "lakefile.toml", "lean-toolchain").associateWith { name ->
+        Compiler::class.java.getResourceAsStream("/nv/lean/$name")!!.bufferedReader().readText()
+    }
+
+    /**
+     * Checks a file without generating code and reports what an editor needs: its errors, the
+     * type of each expression, where each name is declared, and the members of each type.
+     */
+    fun analyze(source: String, sourcePath: String): FileAnalysis {
+        val analysis = nv.compiler.nir.Analysis()
+        val f = front(source, sourcePath, detectHostArch(), testMode = false, debugInfo = false, analysis = analysis)
+        val lines = source.split('\n')
+        /** Narrows a declaration's span to the name inside it, when the name is on its first line. */
+        fun nameAt(file: String?, span: nv.compiler.lexer.SourceSpan?, name: String): Position? {
+            if (file == null || span == null || span.start.line <= 0) return null
+            var col = span.start.col
+            if (file == sourcePath) {
+                val text = lines.getOrNull(span.start.line - 1) ?: ""
+                val m = Regex("(?<![\\p{L}\\p{N}_])" + Regex.escape(name) + "(?![\\p{L}\\p{N}_])").find(text, (span.start.col - 1).coerceIn(0, text.length))
+                if (m != null) col = m.range.first + 1
             }
-            is ParseResult.Recovered -> CompileResult.Failure(parseResult.errors.map { it.toCompileError(sourcePath) })
-            is ParseResult.Failure   -> CompileResult.Failure(parseResult.errors.map { it.toCompileError(sourcePath) })
+            return Position(file, span.start.line, col)
         }
+        val types = analysis.types.map { (span, ty) -> TypedSpan(span.start.line, span.start.col, span.end.line, span.end.col, span.end.offset - span.start.offset, ty.zonk().show()) }
+        val uses = analysis.uses.map { u -> NameUse(u.span.start.line, u.span.start.col, u.name, nameAt(u.defFile, u.defSpan, u.name)) }
+        val members = f.elab?.memberList() ?: emptyList()
+        val holes = analysis.holes.map { h ->
+            val ty = h.expected?.zonk()?.takeIf { it !is nv.compiler.nir.TMeta }?.show()
+            Hole(sourcePath, h.span.start.line, h.span.start.col, h.span.end.line, h.span.end.col, ty, h.function)
+        }
+        return FileAnalysis(inOrder(f.errors, sourcePath), types, uses, members, holes)
     }
 }
 
+/** A place in a source file; line and column count from 1. */
+data class Position(val file: String, val line: Int, val column: Int)
+/** The expression from (startLine, startColumn) up to but not including (endLine, endColumn) has this type. */
+data class TypedSpan(val startLine: Int, val startColumn: Int, val endLine: Int, val endColumn: Int, val length: Int, val type: String) {
+    fun contains(line: Int, column: Int) =
+        (line > startLine || (line == startLine && column >= startColumn)) && (line < endLine || (line == endLine && column < endColumn))
+}
+/** A name in the analysed file and where the thing it names is declared, if that has a source position. */
+data class NameUse(val line: Int, val column: Int, val name: String, val definition: Position?) {
+    fun contains(l: Int, c: Int) = l == line && c >= column && c < column + name.length
+}
+/** A field, property or method of a type. */
+data class Member(val owner: String, val name: String, val type: String, val isMethod: Boolean)
+data class FileAnalysis(val errors: List<CompileError>, val types: List<TypedSpan>, val uses: List<NameUse>, val members: List<Member>,
+    val holes: List<Hole> = emptyList())
+
+/** A `todo()` in a file: its span, the type its place needs when one is known, and the function it stands in. */
+data class Hole(val file: String, val line: Int, val column: Int, val endLine: Int, val endColumn: Int, val expected: String?, val function: String)
+
+sealed class LeanResult {
+    data class Module(val module: nv.compiler.lean.LeanModule) : LeanResult()
+    data class Failure(val errors: List<CompileError>) : LeanResult()
+}
+
 sealed class CompileResult {
-    /** Phase 1.6+: path to compiled native binary. */
     data class Success(val outputPath: String) : CompileResult()
-    /** Phase 1.5: textual LLVM IR emitted successfully. */
-    data class IrSuccess(val llvmIr: String) : CompileResult()
+    /**
+     * Textual LLVM IR, and the other source files it was built from (library modules excluded).
+     * [hasMain] is false for a file with no `main()`: its IR is complete but cannot be linked into a program.
+     */
+    data class IrSuccess(val llvmIr: String, val dependencies: List<String> = emptyList(), val hasMain: Boolean = true) : CompileResult()
     data class Failure(val errors: List<CompileError>) : CompileResult()
 }
 
+/**
+ * One error. It lies from ([line], [column]) up to but not including ([endLine], [endColumn]);
+ * lines and columns count from 1 and a column is a character. [code] is its name (ErrorCodes).
+ * A type mismatch carries the two types; [fixes] are edits that repair it without judgement.
+ */
 data class CompileError(
     val message: String,
     val sourcePath: String,
     val line: Int,
     val column: Int,
+    val endLine: Int = line,
+    val endColumn: Int = column,
+    val code: String = "",
+    val expected: String? = null,
+    val found: String? = null,
+    val fixes: List<Fix> = emptyList(),
 )

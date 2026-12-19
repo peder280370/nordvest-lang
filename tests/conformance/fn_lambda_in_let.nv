@@ -1,0 +1,3 @@
+fn main()
+    let sq = x → x * x
+    print("{sq(7)}")

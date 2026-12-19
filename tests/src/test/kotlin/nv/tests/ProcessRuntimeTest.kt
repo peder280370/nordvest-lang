@@ -22,18 +22,13 @@ class ProcessRuntimeTest : NvCompilerTestBase() {
         assertTrue(c.contains("nv_process_capture"), "missing nv_process_capture @extern")
     }
 
-    @Test fun `process runtime functions are emitted in IR`() {
+    @Test fun `process runtime functions are defined in the C runtime`() {
         val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
-        assertTrue(ir.contains("define i8* @nv_process_getenv"),  "nv_process_getenv missing")
-        assertTrue(ir.contains("define void @nv_process_setenv"), "nv_process_setenv missing")
-        assertTrue(ir.contains("define void @nv_process_exit"),   "nv_process_exit missing")
-        assertTrue(ir.contains("define i64 @nv_process_pid"),     "nv_process_pid missing")
-        assertTrue(ir.contains("define i8* @nv_process_capture"), "nv_process_capture missing")
-        assertTrue(ir.contains("@getenv"),  "getenv not declared")
-        assertTrue(ir.contains("@setenv"),  "setenv not declared")
-        assertTrue(ir.contains("@getpid"),  "getpid not declared")
-        assertTrue(ir.contains("@popen"),   "popen not declared")
-        assertTrue(ir.contains("@pclose"),  "pclose not declared")
+        assertTrue(runtimeDefines("nv_process_getenv"),  "nv_process_getenv missing")
+        assertTrue(runtimeDefines("nv_process_setenv"), "nv_process_setenv missing")
+        assertTrue(runtimeDefines("nv_process_exit"),   "nv_process_exit missing")
+        assertTrue(runtimeDefines("nv_process_pid"),     "nv_process_pid missing")
+        assertTrue(runtimeDefines("nv_process_capture"), "nv_process_capture missing")
     }
 
     @Test fun `process getenv setenv run correctly`() {

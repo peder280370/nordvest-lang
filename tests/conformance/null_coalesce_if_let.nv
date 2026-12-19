@@ -1,0 +1,10 @@
+fn find(id: int) → str?
+    if id == 1
+        → "abc"
+    → nil
+fn main()
+    let a = find(2) ?? "Guest"
+    var n = 0
+    if let s = find(1)
+        n = s.length
+    print("{a} {n}")

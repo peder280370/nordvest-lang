@@ -1,0 +1,8 @@
+fn f(x: int) → Result<int>
+    if x > 0
+        → Ok(x * 2)
+    → Err("bad")
+fn main()
+    match f(2)
+        Ok(v):  → print("ok:{v}")
+        Err(m): → print("err:{m}")

@@ -1,0 +1,16 @@
+name = "nordvest-proofs"
+defaultTargets = ["Nordvest", "cases"]
+
+# The contract syntax and `vcgen` are marked experimental in Lean 4.37.
+[leanOptions]
+experimental.intrinsic = true
+experimental.vcgen = true
+
+# The prelude is the one the compiler ships.
+[[lean_lib]]
+name = "Nordvest"
+srcDir = "../../compiler/src/main/resources/nv/lean"
+
+[[lean_lib]]
+name = "cases"
+globs = ["cases.+"]

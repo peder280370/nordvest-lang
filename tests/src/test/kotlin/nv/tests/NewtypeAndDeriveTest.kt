@@ -14,137 +14,143 @@ class NewtypeAndDeriveTest : NvCompilerTestBase() {
 
     // ── @newtype IR structure ─────────────────────────────────────────────
 
-    @Test fun `@newtype struct parses with implicit 'value' field`() {
+    @Test fun `@newtype struct has an implicit 'value' field`() {
         val ir = compileOk("""
             module test
             @newtype struct UserId(int)
             fn main()
                 let id = UserId(42)
                 println(id.value)
-        """)
-        assertTrue(ir.contains("%struct.UserId"), "UserId struct type missing")
-        assertTrue(ir.contains("@nv_UserId"), "UserId constructor missing")
+        """.trimIndent())
+        assertEquals("42", runProgramOrSkip(ir))
     }
 
-    @Test fun `@newtype emits toString derived method`() {
+    @Test fun `@newtype prints its value`() {
         val ir = compileOk("""
             module test
             @newtype struct Seconds(float)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i8* @nv_Seconds_toString"), "@newtype toString missing")
-        assertTrue(ir.contains("nv_str_concat"), "str_concat missing from toString")
+                println(Seconds(1.5))
+        """.trimIndent())
+        assertEquals("Seconds(value: 1.5)", runProgramOrSkip(ir))
     }
 
-    @Test fun `@newtype emits op_eq derived method`() {
+    @Test fun `@newtype compares with == and !=`() {
         val ir = compileOk("""
             module test
             @newtype struct UserId(int)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i1 @nv_UserId_op_eq"), "@newtype op_eq missing")
-        assertTrue(ir.contains("define i1 @nv_UserId_op_neq"), "@newtype op_neq missing")
+                println(UserId(42) == UserId(42))
+                println(UserId(42) != UserId(42))
+                println(UserId(42) == UserId(7))
+        """.trimIndent())
+        assertEquals("true\nfalse\nfalse", runProgramOrSkip(ir))
     }
 
-    @Test fun `@newtype emits hash derived method`() {
+    @Test fun `@newtype hashes equal values alike`() {
         val ir = compileOk("""
             module test
             @newtype struct UserId(int)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i64 @nv_UserId_hash"), "@newtype hash missing")
-        assertTrue(ir.contains("nv_hash_combine"), "hash_combine missing from hash")
+                println(UserId(42).hash() == UserId(42).hash())
+                println(UserId(42).hash() == UserId(43).hash())
+        """.trimIndent())
+        assertEquals("true\nfalse", runProgramOrSkip(ir))
     }
 
-    @Test fun `@newtype emits compare derived method`() {
+    @Test fun `@newtype compares its values`() {
         val ir = compileOk("""
             module test
             @newtype struct UserId(int)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i64 @nv_UserId_compare"), "@newtype compare missing")
+                println(UserId(42).compare(UserId(50)))
+                println(UserId(42).compare(UserId(42)))
+        """.trimIndent())
+        assertEquals("-1\n0", runProgramOrSkip(ir))
     }
 
     // ── @derive IR structure ──────────────────────────────────────────────
 
-    @Test fun `@derive(Show) emits toString for struct`() {
+    @Test fun `@derive(Show) prints a struct`() {
         val ir = compileOk("""
             module test
             @derive(Show)
             struct Point(x: float, y: float)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i8* @nv_Point_toString"), "Point toString missing")
-        assertTrue(ir.contains("nv_float_to_str"), "float_to_str missing from Show")
+                println(Point(1.0, 2.0))
+                println(Point(1.5, -2.0).toString())
+        """.trimIndent())
+        assertEquals("Point(x: 1.0, y: 2.0)\nPoint(x: 1.5, y: -2.0)", runProgramOrSkip(ir))
     }
 
-    @Test fun `@derive(Eq) emits op_eq and op_neq for struct`() {
+    @Test fun `@derive(Eq) compares structs with == and !=`() {
         val ir = compileOk("""
             module test
             @derive(Eq)
             struct Color(r: int, g: int, b: int)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i1 @nv_Color_op_eq"),  "Color op_eq missing")
-        assertTrue(ir.contains("define i1 @nv_Color_op_neq"), "Color op_neq missing")
-        assertTrue(ir.contains("icmp eq i64"), "integer comparison missing from op_eq")
+                println(Color(1, 2, 3) == Color(1, 2, 3))
+                println(Color(1, 2, 3) == Color(1, 2, 4))
+                println(Color(1, 2, 3) != Color(1, 2, 4))
+        """.trimIndent())
+        assertEquals("true\nfalse\ntrue", runProgramOrSkip(ir))
     }
 
-    @Test fun `@derive(Hash) emits hash for struct`() {
+    @Test fun `@derive(Hash) hashes equal structs alike`() {
         val ir = compileOk("""
             module test
             @derive(Hash)
             struct Point(x: float, y: float)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i64 @nv_Point_hash"), "Point hash missing")
-        assertTrue(ir.contains("nv_hash_combine"), "hash_combine missing from Hash")
+                println(Point(1.0, 2.0).hash() == Point(1.0, 2.0).hash())
+                println(Point(1.0, 2.0).hash() == Point(2.0, 1.0).hash())
+        """.trimIndent())
+        assertEquals("true\nfalse", runProgramOrSkip(ir))
     }
 
-    @Test fun `@derive(Compare) emits compare for struct`() {
+    @Test fun `@derive(Compare) orders structs field by field`() {
         val ir = compileOk("""
             module test
             @derive(Compare)
             struct Point(x: float, y: float)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i64 @nv_Point_compare"), "Point compare missing")
-        assertTrue(ir.contains("fcmp olt double"), "float lt missing from Compare")
+                let p = Point(1.0, 2.0)
+                println(p.compare(Point(1.0, 3.0)))
+                println(p.compare(p))
+                println(Point(2.0, 0.0).compare(p))
+                println(p < Point(1.0, 3.0))
+        """.trimIndent())
+        assertEquals("-1\n0\n1\ntrue", runProgramOrSkip(ir))
     }
 
-    @Test fun `@derive(Copy) emits copy for struct`() {
+    @Test fun `@derive(Copy) copies with replaced fields`() {
         val ir = compileOk("""
             module test
-            @derive(Copy)
+            @derive(Copy, Show)
             struct Point(x: float, y: float)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i8* @nv_Point_copy"), "Point copy missing")
-        assertTrue(ir.contains("call i8* @nv_Point("), "copy should call constructor")
+                let p = Point(1.0, 2.0)
+                println(p.copy(y: 9.0))
+                println(p.copy())
+                println(p)
+        """.trimIndent())
+        assertEquals("Point(x: 1.0, y: 9.0)\nPoint(x: 1.0, y: 2.0)\nPoint(x: 1.0, y: 2.0)", runProgramOrSkip(ir))
     }
 
-    @Test fun `@derive(All) emits all five methods`() {
+    @Test fun `@derive(All) gives show, eq, hash, compare and copy`() {
         val ir = compileOk("""
             module test
             @derive(All)
             struct Vec2(x: float, y: float)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("@nv_Vec2_toString"), "Vec2 toString missing")
-        assertTrue(ir.contains("@nv_Vec2_op_eq"),    "Vec2 op_eq missing")
-        assertTrue(ir.contains("@nv_Vec2_hash"),     "Vec2 hash missing")
-        assertTrue(ir.contains("@nv_Vec2_compare"),  "Vec2 compare missing")
-        assertTrue(ir.contains("@nv_Vec2_copy"),     "Vec2 copy missing")
+                let v = Vec2(1.0, 2.0)
+                println(v)
+                println(v == Vec2(1.0, 2.0))
+                println(v.hash() == Vec2(1.0, 2.0).hash())
+                println(v.compare(Vec2(0.0, 0.0)))
+                println(v.copy(x: 5.0))
+        """.trimIndent())
+        assertEquals("Vec2(x: 1.0, y: 2.0)\ntrue\ntrue\n1\nVec2(x: 5.0, y: 2.0)", runProgramOrSkip(ir))
     }
 
     @Test fun `@derive works on class type`() {
@@ -153,24 +159,11 @@ class NewtypeAndDeriveTest : NvCompilerTestBase() {
             @derive(Show, Eq)
             class Node(pub value: int)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i8* @nv_Node_toString"), "Node toString missing")
-        assertTrue(ir.contains("define i1 @nv_Node_op_eq"),     "Node op_eq missing")
-    }
-
-    @Test fun `@derive(Show) includes field names in IR string constants`() {
-        val ir = compileOk("""
-            module test
-            @derive(Show)
-            struct Point(x: float, y: float)
-            fn main()
-                println("ok")
-        """)
-        // The Show IR must contain the literal "x: " and "y: " separator constants
-        assertTrue(ir.contains("x: "), "field name 'x' missing from Show IR")
-        assertTrue(ir.contains("y: "), "field name 'y' missing from Show IR")
-        assertTrue(ir.contains("Point("), "type name prefix missing from Show IR")
+                println(Node(3))
+                println(Node(3) == Node(3))
+                println(Node(3) == Node(4))
+        """.trimIndent())
+        assertEquals("Node(value: 3)\ntrue\nfalse", runProgramOrSkip(ir))
     }
 
     // ── Integration tests (require clang) ─────────────────────────────────

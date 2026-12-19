@@ -1,0 +1,40 @@
+// The collector stops and scans every task: tasks allocate at the same time while
+// each keeps data of its own alive, and values cross between them in a channel.
+class Link(value: int, var next: Link?)
+
+fn chain(n: int) → Link?
+    var head: Link? = nil
+    for i in [1, n]
+        head = Link(i, head)
+    → head
+
+fn total(start: Link?) → int
+    var sum = 0
+    var at = start
+    while true
+        if let link = at
+            sum += link.value
+            at = link.next
+        else
+            break
+    → sum
+
+fn work(id: int, results: Channel<str>)
+    let mine = chain(2000)                 // lives as long as the task
+    var sum = 0
+    for round in [0, 150[
+        sum += total(chain(3000)) % 997    // garbage
+        let words = ["task {id}", "round {round}"]
+        sum += words[1].len
+    results.send("task {id}: {sum + total(mine)}")
+
+fn main()
+    let results = Channel<str>(4)
+    let tasks = 6
+    for id in [1, tasks]
+        spawn work(id, results)
+    var lines: [str] = []
+    for i in [1, tasks]
+        lines = lines + [results.receive() ?? "?"]
+    for line in lines.sorted()
+        println(line)

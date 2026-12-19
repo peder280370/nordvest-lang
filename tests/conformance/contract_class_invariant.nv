@@ -1,0 +1,35 @@
+// An `invariant` line in a class body holds after construction and after
+// every `pub` method. A method that is not `pub` may break it for a while.
+
+class Account(var balance: int, var limit: int)
+    invariant balance ≥ -limit
+    invariant limit ≥ 0
+
+    pub fn withdraw(amount: int)
+        take(amount)
+
+    pub fn transfer(amount: int)
+        take(amount * 2)
+        balance = balance + amount
+
+    fn take(amount: int)
+        balance = balance - amount
+
+struct Fraction(num: int, den: int)
+    invariant den ≠ 0
+
+    pub fn value() → float
+        → num.toFloat() / den.toFloat()
+
+fn main()
+    let a = Account(10, 5)
+    a.withdraw(12)
+    print(a.balance)
+    a.transfer(1)
+    print(a.balance)
+    print(panicMessage(() → a.withdraw(10)) ?? "no panic")
+    print(panicMessage(() → Account(-9, 5).balance) ?? "no panic")
+    print(Fraction(1, 4).value())
+    print(panicMessage(() → Fraction(1, 0).value()) ?? "no panic")
+    a.take(100)
+    print(a.balance)

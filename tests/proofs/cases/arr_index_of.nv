@@ -1,0 +1,16 @@
+// An index loop: bounds obligations and the int-against-Nat casts. Needs three prelude lemmas.
+
+pure fn indexOf(xs: [int], key: int) → int
+    ensures (result == -1 ∧ key ∉ xs) ∨ (0 ≤ result ∧ result < len(xs) ∧ xs[result] == key)
+    var i = 0
+    var found = -1
+    while i < len(xs) ∧ found == -1
+        invariant 0 ≤ i ∧ i ≤ len(xs)
+        invariant found == -1 ⇒ key ∉ xs[0, i[
+        invariant found ≠ -1 ⇒ 0 ≤ found ∧ found < len(xs) ∧ xs[found] == key
+        decreases len(xs) - i + (if found == -1 then 1 else 0)
+        if xs[i] == key
+            found = i
+        else
+            i = i + 1
+    → found

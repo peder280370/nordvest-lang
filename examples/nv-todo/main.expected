@@ -1,0 +1,26 @@
+=== All Tasks ===
+  [1] Set up CI/CD pipeline | CRITICAL | IN_PROGRESS
+  [2] Write unit tests | HIGH | TODO
+  [3] Update README | MEDIUM | DONE
+  [4] Fix memory leak in parser | CRITICAL | TODO
+  [5] Add dark mode to UI | LOW | TODO
+  [6] Deploy to staging | HIGH | DONE
+  [7] Code review: PR #42 | MEDIUM | IN_PROGRESS
+  [8] Archive old log files | LOW | CANCELLED
+
+=== High/Critical Priority ===
+  [1] Set up CI/CD pipeline | CRITICAL | IN_PROGRESS
+  [2] Write unit tests | HIGH | TODO
+  [4] Fix memory leak in parser | CRITICAL | TODO
+  [6] Deploy to staging | HIGH | DONE
+
+=== Summary ===
+Total tasks: 8
+Completed:   3
+Remaining:   5
+
+=== Validation ===
+Task 9: 'New feature' [HIGH] created
+Error: title cannot be empty
+
+Todo demo complete.

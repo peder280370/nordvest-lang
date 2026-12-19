@@ -1,0 +1,23 @@
+// An `example` clause is a use of the function that must hold. It stands with
+// `requires` and `ensures`, is checked for types in every build, and is run by
+// `nv test`. The block form runs statements first; its last line is the condition.
+// A program that is run in the ordinary way does not evaluate its examples.
+
+fn half(n: int) → int
+    requires n ≥ 0
+    example half(7) == 3
+    example half(0) == 0
+    → n ÷ 2
+
+fn pushTwice(xs: [int], v: int)
+    example
+        let xs = [1]
+        pushTwice(xs, 9)
+        xs == [1, 9, 9]
+    xs.push(v)
+    xs.push(v)
+
+fn main()
+    print(half(9))
+    let example = 4
+    print(example + half(4))

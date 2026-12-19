@@ -1,0 +1,6 @@
+// Library functions with `@lean` mappings reach Lean as List.map and List.foldl.
+
+pure fn sumOfSquares(xs: [int]) → int
+    ensures result == ∑ x ∈ xs: x^2
+    ensures result ≥ 0
+    → listFold(listMap(xs, x → x^2), 0, (acc, x) → acc + x)

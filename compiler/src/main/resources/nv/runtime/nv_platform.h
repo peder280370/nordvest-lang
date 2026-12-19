@@ -1,0 +1,73 @@
+/* nv_platform.h — the only door to the operating system.
+ *
+ * Implemented by nv_platform_posix.c and nv_platform_win32.c. No other
+ * runtime file may include a system header.
+ */
+#ifndef NV_PLATFORM_H
+#define NV_PLATFORM_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+/* atomics */
+int64_t nv_atomic_add(int64_t *p, int64_t delta);   /* returns the new value */
+
+/* clocks */
+int64_t nv_plat_wall_ms(void);          /* milliseconds since the Unix epoch */
+int64_t nv_plat_mono_ns(void);          /* monotonic nanoseconds */
+void    nv_plat_sleep_ms(int64_t ms);
+
+/* threads */
+typedef struct NvThread NvThread;
+typedef struct NvMutex  NvMutex;
+typedef struct NvCond   NvCond;
+NvThread *nv_plat_thread_start(void (*fn)(void *), void *arg);
+void      nv_plat_thread_join(NvThread *t);
+void      nv_plat_thread_detach(NvThread *t);
+int       nv_plat_cpu_count(void);
+NvMutex  *nv_plat_mutex_new(void);
+void      nv_plat_mutex_free(NvMutex *m);
+void      nv_plat_cond_free(NvCond *c);
+void      nv_plat_mutex_lock(NvMutex *m);
+void      nv_plat_mutex_unlock(NvMutex *m);
+NvCond   *nv_plat_cond_new(void);
+void      nv_plat_cond_wait(NvCond *c, NvMutex *m);
+bool      nv_plat_cond_wait_ms(NvCond *c, NvMutex *m, int64_t ms);   /* false on timeout */
+void      nv_plat_cond_signal(NvCond *c);
+void      nv_plat_cond_broadcast(NvCond *c);
+
+/* Stopping the world, for the collector (nv_gc.c). The threads concerned are the main
+ * thread and those started by nv_plat_thread_start. Stacks grow downwards on every
+ * supported target, so a stack is the range from its current top up to its base.
+ * Between stop and resume the caller must not call malloc or free: a stopped thread
+ * may be in the middle of either. */
+void  nv_plat_world_init(void);                 /* once, on the main thread */
+void *nv_plat_stack_base(void);                 /* of the calling thread; NULL for a thread not known here */
+void  nv_plat_world_stop(void);                 /* returns when every other thread is suspended */
+void  nv_plat_world_roots(void (*visit)(void *lo, void *hi));   /* their stacks and registers, and the arguments of threads still starting */
+void  nv_plat_world_resume(void);
+void  nv_thread_exiting(void);                  /* implemented by the runtime: called on a thread about to end */
+
+/* files and directories; paths are UTF-8 */
+bool    nv_plat_exists(const char *path);
+bool    nv_plat_is_file(const char *path);
+bool    nv_plat_is_dir(const char *path);
+int     nv_plat_mkdir(const char *path);            /* 0 on success */
+int     nv_plat_remove(const char *path);           /* file or empty directory */
+int     nv_plat_rename(const char *from, const char *to);
+int64_t nv_plat_file_size(const char *path);        /* -1 if unavailable */
+char   *nv_plat_cwd(void);                          /* malloc'd */
+int     nv_plat_chdir(const char *path);
+char  **nv_plat_list_dir(const char *path, int64_t *count);   /* malloc'd names, or NULL */
+char    nv_plat_path_sep(void);
+
+/* processes and environment */
+char   *nv_plat_getenv(const char *name);           /* malloc'd, or NULL */
+int     nv_plat_setenv(const char *name, const char *value);
+int64_t nv_plat_pid(void);
+char   *nv_plat_capture(const char *command, int *exit_code);  /* malloc'd stdout, or NULL */
+
+/* randomness */
+uint64_t nv_plat_entropy(void);
+
+#endif

@@ -1,0 +1,51 @@
+// ∀ on a line of its own is a claim: it panics with a counterexample when it
+// is false. Over arbitrary<T>() the counterexample is shrunk first.
+
+enum Colour
+    Red
+    Green
+    Blue
+
+fn holds()
+    ∀ xs ∈ arbitrary<[int]>(): xs.reversed().reversed() == xs
+    ∀ (a, b) ∈ arbitrary<(int, int)>(): a + b == b + a
+    ∀ s ∈ arbitrary<str>(): len(s + s) == 2 * len(s)
+    ∀ x ∈ arbitrary<float>(count: 500): x * 2.0 == x + x
+    ∀ c ∈ arbitrary<Colour>(): c == Colour.Red ∨ c == Colour.Green ∨ c == Colour.Blue
+    ∀ n ∈ arbitrary<int?>(): (n ?? 0) == (n ?? 0)
+    ∀ x ∈ [1, 2, 3]: x > 0
+    ∀ i ∈ [0, 10[: i * i ≥ i
+
+fn smallInts()
+    ∀ n ∈ arbitrary<int>(): n < 5
+
+fn inOrder()
+    ∀ xs ∈ arbitrary<[int]>(): len(xs) < 2 ∨ xs[0] ≤ xs[1]
+
+fn neverEqual()
+    ∀ (a, b) ∈ arbitrary<(int, int)>(): a ≠ b
+
+fn firstIsPositive()
+    ∀ xs ∈ arbitrary<[int]>(): xs[0] ≥ 0 ∨ xs[0] < 0
+
+fn fixedCollection()
+    ∀ x ∈ [3, 1, -4, 1]: x > 0
+
+fn shortStrings()
+    ∀ s ∈ arbitrary<str>(): len(s) < 3
+
+// With a declared bool result, a final ∀ is the value, as before.
+fn allPositive(xs: [int]) → bool
+    ∀ x ∈ xs: x > 0
+
+fn main()
+    holds()
+    print("the claims hold")
+    print(panicMessage(() → smallInts()) ?? "no panic")
+    print(panicMessage(() → inOrder()) ?? "no panic")
+    print(panicMessage(() → neverEqual()) ?? "no panic")
+    print(panicMessage(() → firstIsPositive()) ?? "no panic")
+    print(panicMessage(() → fixedCollection()) ?? "no panic")
+    print(panicMessage(() → shortStrings()) ?? "no panic")
+    print(allPositive([1, 2]), allPositive([1, -2]))
+    print(len(arbitrary<int>()), len(arbitrary<bool>(count: 7)))

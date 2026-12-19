@@ -1,0 +1,9 @@
+// `throws` becomes an exception layer; `ensures` holds for a successful return.
+
+pure fn half(n: int) throws str → int
+    ensures result * 2 == n
+    if n < 0
+        throw "negative"
+    if n % 2 ≠ 0
+        throw "odd"
+    → n ÷ 2

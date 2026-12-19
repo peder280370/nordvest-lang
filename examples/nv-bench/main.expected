@@ -1,0 +1,10 @@
+nv-bench: statistical benchmarking harness
+==========================================
+Benchmarking fib(20)...
+fib(20) = 6765
+Benchmarking sum(1..100)...
+sum(1..100) = 5050
+Circle area (r=5): 78.53981633974483
+3^2 + 4^2 = 25.0
+==========================================
+Benchmark complete.

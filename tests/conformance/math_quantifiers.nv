@@ -1,0 +1,6 @@
+fn main()
+    let v = [1.0, 2.0, 3.0]
+    let s = ∑ x ∈ v: x^2
+    let a = ∀ x ∈ v: x > 0.0
+    let e2 = ∃ x ∈ v: x > 5.0
+    print("{s} {a} {e2}")

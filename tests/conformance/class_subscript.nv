@@ -1,0 +1,21 @@
+// Subscripts: fn [] reads obj[i], fn []= writes obj[i] = v.
+class Grid(rows: int, cols: int)
+    var cells: [int] = [0 for i in [0, rows * cols[]
+
+    fn [](row: int, col: int) → int
+        → cells[row * cols + col]
+
+    fn []=(row: int, col: int, value: int)
+        cells[row * cols + col] = value
+
+class Squares
+    fn [](i: int) → int
+        → i * i
+
+fn main()
+    let g = Grid(2, 3)
+    g[0, 0] = 1
+    g[1, 2] = 7
+    g[1, 2] = g[1, 2] + g[0, 0]
+    println("{g[0, 0]} {g[0, 1]} {g[1, 2]}")
+    println(Squares()[12])

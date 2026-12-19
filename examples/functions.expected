@@ -1,0 +1,26 @@
+square(4)      = 16.0
+cube(3)        = 27.0
+abs(-5)        = 5.0
+circleArea(5)  = 78.53981633974483
+cylVol(3, 10)  = 282.7433388230814
+pi = 3.141592653589793
+e  = 2.718281828459045
+signum(-3) = -1
+signum(0)  = 0
+signum(7)  = 1
+clamp(15, 0, 10) = 10.0
+fibonacci(10) = 55
+factorial(10) = 3628800
+isEven(4) = true
+isOdd(7)  = true
+Fibonacci sequence:
+  fib(0) = 0
+  fib(1) = 1
+  fib(2) = 1
+  fib(3) = 2
+  fib(4) = 3
+  fib(5) = 5
+  fib(6) = 8
+  fib(7) = 13
+  fib(8) = 21
+  fib(9) = 34

@@ -6,9 +6,6 @@ import nv.compiler.format.Formatter
 import nv.compiler.lexer.Lexer
 import nv.compiler.parser.Parser
 import nv.compiler.parser.ParseResult
-import nv.compiler.resolve.ResolveError
-import nv.compiler.resolve.Resolver
-import nv.compiler.resolve.ResolveResult
 import nv.tools.buildJson
 import nv.tools.parseJson
 import nv.tools.asMap
@@ -36,20 +33,6 @@ class Phase3Test {
     private fun format(src: String, ascii: Boolean = false): String {
         val file = parseSource(src)
         return Formatter(asciiMode = ascii).format(file)
-    }
-
-    private fun resolveSource(src: String): nv.compiler.resolve.ResolvedModule? {
-        val tokens = Lexer(src).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> return null
-        }
-        return when (val r = Resolver("<test>").resolve(file)) {
-            is ResolveResult.Success   -> r.module
-            is ResolveResult.Recovered -> r.module
-            is ResolveResult.Failure   -> null
-        }
     }
 
     // ── 3.1 Formatter: idempotency ────────────────────────────────────────────
@@ -198,63 +181,34 @@ class Phase3Test {
 
     // ── 3.3 Error quality: source context and suggestions ─────────────────────
 
-    @Test fun `undefined symbol error includes did you mean for close name`() {
-        val src = """
-            fn f()
-                let result = calcualte(42)
-        """.trimIndent()
-        // Resolver detects calcualte vs calculate (if calculate were defined)
-        // In this minimal test, just check that UndefinedSymbol message is correct
-        val tokens = Lexer(src).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> null
-        }
-        assertNotNull(file)
-        val resolveResult = Resolver("<test>").resolve(file!!)
-        val errors = when (resolveResult) {
-            is ResolveResult.Failure   -> resolveResult.errors
-            is ResolveResult.Recovered -> resolveResult.module.errors
-            is ResolveResult.Success   -> emptyList()
-        }
-        assertTrue(errors.isNotEmpty(), "Should have resolve errors for undefined symbol")
+    @Test fun `an undefined function is reported with its name and position`() {
+        val errors = checkErrors("fn f()\n    let result = calcualte(42)\n")
+        val err = errors.single()
+        assertTrue("calcualte" in err.message, err.message)
+        assertEquals(2, err.line)
     }
 
-    @Test fun `did you mean suggestion appears in UndefinedSymbol message`() {
-        // Define 'calculate', then misspell it
-        val src = """
+    @Test fun `a misspelt name gets a did-you-mean suggestion`() {
+        val errors = checkErrors("""
             fn calculate(x: int) → int
                 → x * 2
 
             fn main()
-                let r = calcualte(5)
-        """.trimIndent()
-        val tokens = Lexer(src).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> null
-        }
-        assertNotNull(file)
-        val resolveResult = Resolver("<test>").resolve(file!!)
-        val errors = when (resolveResult) {
-            is ResolveResult.Failure   -> resolveResult.errors
-            is ResolveResult.Recovered -> resolveResult.module.errors
-            is ResolveResult.Success   -> emptyList()
-        }
-        val undefs = errors.filterIsInstance<ResolveError.UndefinedSymbol>()
-        assertTrue(undefs.isNotEmpty(), "Should have UndefinedSymbol error for 'calcualte'")
-        val err = undefs.first { it.name == "calcualte" }
-        // Levenshtein("calcualte","calculate") = 2, should suggest
-        assertTrue(
-            err.suggestions.contains("calculate"),
-            "Expected 'calculate' in suggestions, got: ${err.suggestions}"
-        )
-        assertTrue(
-            err.message?.contains("did you mean") == true,
-            "Expected 'did you mean' in message, got: ${err.message}"
-        )
+                let total = 5
+                let r = calcualte(totl)
+        """.trimIndent())
+        assertTrue(errors.any { "did you mean 'calculate'" in it.message } || errors.any { "did you mean 'total'" in it.message },
+            errors.map { it.message }.toString())
+    }
+
+    @Test fun `a name with nothing close gets no suggestion`() {
+        val errors = checkErrors("fn main()\n    println(zzzzqqq)\n")
+        assertTrue(errors.isNotEmpty() && errors.none { "did you mean" in it.message }, errors.map { it.message }.toString())
+    }
+
+    @Test fun `a misspelt type gets a did-you-mean suggestion`() {
+        val errors = checkErrors("class Account(id: int)\nfn f(a: Acount) → int\n    → 1\n")
+        assertTrue(errors.any { "did you mean 'Account'" in it.message }, errors.map { it.message }.toString())
     }
 
     @Test fun `NonExhaustiveMatch error lists missing cases`() {

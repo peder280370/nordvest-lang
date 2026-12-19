@@ -7,11 +7,6 @@ import nv.compiler.lexer.Lexer
 import nv.compiler.lexer.LexerError
 import nv.compiler.parser.Parser
 import nv.compiler.parser.ParseResult
-import nv.compiler.resolve.Resolver
-import nv.compiler.resolve.ResolveResult
-import nv.compiler.typecheck.TypeChecker
-import nv.compiler.typecheck.TypeCheckResult
-import nv.compiler.typecheck.display
 import java.io.BufferedReader
 import java.io.OutputStream
 import java.io.PrintStream
@@ -221,12 +216,39 @@ data class LspDiagnostic(
     val severity: Int,   // 1=Error, 2=Warning, 3=Info, 4=Hint
     val message: String,
     val source: String = "nv",
+    /** The error code, which `nv explain` describes. */
+    val code: String = "",
 )
 
+/** The range is the span of the error; an error with no extent covers one character. */
 fun CompileError.toLspDiagnostic(): LspDiagnostic {
     val ln = (line - 1).coerceAtLeast(0)
     val ch = (column - 1).coerceAtLeast(0)
-    return LspDiagnostic(ln, ch, ln, ch + 1, 1, message)
+    val endLn = (endLine - 1).coerceAtLeast(ln)
+    val endCh = (endColumn - 1).coerceAtLeast(0)
+    val empty = endLn == ln && endCh <= ch
+    return LspDiagnostic(ln, ch, endLn, if (empty) ch + 1 else endCh, 1, message, code = code)
+}
+
+/** A fix as a code action: the edits it stands for, on the document they were computed from. */
+fun nv.compiler.Fix.toCodeAction(uri: String, of: CompileError): String = buildJson {
+    str("title", title)
+    str("kind", "quickfix")
+    bool("isPreferred", true)
+    arr("diagnostics", listOf(of.toLspDiagnostic().toJson()))
+    obj("edit") {
+        obj("changes") {
+            arr(uri, edits.map { e ->
+                buildJson {
+                    obj("range") {
+                        obj("start") { num("line", e.line - 1); num("character", e.column - 1) }
+                        obj("end")   { num("line", e.endLine - 1); num("character", e.endColumn - 1) }
+                    }
+                    str("newText", e.text)
+                }
+            })
+        }
+    }
 }
 
 fun LspDiagnostic.toJson(): String = buildJson {
@@ -237,6 +259,7 @@ fun LspDiagnostic.toJson(): String = buildJson {
     num("severity", severity)
     str("message", message)
     str("source", source)
+    if (code.isNotEmpty()) str("code", code)
 }
 
 // ── Completion keywords & math symbols ───────────────────────────────────────
@@ -244,7 +267,7 @@ fun LspDiagnostic.toJson(): String = buildJson {
 private val KEYWORD_COMPLETIONS = listOf(
     "let", "var", "fn", "class", "struct", "record", "interface", "sealed", "enum",
     "if", "else", "for", "while", "match", "return", "import", "module", "pub",
-    "async", "await", "go", "spawn", "defer", "guard", "unsafe", "yield",
+    "spawn", "parallel", "par", "select", "defer", "guard", "unsafe", "yield",
     "true", "false", "nil", "extend", "where", "throws", "is", "as", "in",
     "break", "continue", "weak", "unowned", "override",
 )
@@ -376,6 +399,7 @@ class LspServer(
                 "textDocument/references"       -> handleReferences(params)
                 "textDocument/completion"       -> handleCompletion(params)
                 "textDocument/formatting"       -> handleFormatting(params)
+                "textDocument/codeAction"       -> handleCodeAction(params)
                 "$/cancelRequest"               -> null
                 else                            -> if (isNotification) null else errorResponse(-32601, "Method not found: $method")
             }
@@ -435,6 +459,7 @@ class LspServer(
                 bool("resolveProvider", false)
             }
             bool("documentFormattingProvider", true)
+            obj("codeActionProvider") { arr("codeActionKinds", listOf(jsonString("quickfix"))) }
         }
         obj("serverInfo") {
             str("name", "nv-lsp")
@@ -482,6 +507,9 @@ class LspServer(
     }
 
     private fun collectErrors(source: String, path: String): List<CompileError> {
+        val checked = analyze(source, path)?.errors
+        if (!checked.isNullOrEmpty()) return checked
+        // The file checks; the back end can still refuse something it cannot compile.
         return when (val result = Compiler.compile(source, path)) {
             is CompileResult.Failure   -> result.errors
             is CompileResult.IrSuccess -> emptyList()
@@ -500,24 +528,55 @@ class LspServer(
         val path   = uriToPath(uri)
 
         val typeInfo = findTypeAtPosition(source, path, line, char)
-        if (typeInfo == null) return jsonNull()
-
+        val declared = declarationAt(source, path, line, char)
+        if (typeInfo == null && declared == null) return jsonNull()
+        val text = if (declared == null) "```\n$typeInfo\n```" else {
+            val doc = declared.rawDoc?.let { nv.compiler.doc.DocComment.lines(it).joinToString("\n") }
+            (listOf("```\n${declared.signature}\n```") + declared.clauses.map { "`$it`" } + listOfNotNull(doc)).joinToString("\n\n")
+        }
         return buildJson {
             obj("contents") {
                 str("kind", "markdown")
-                str("value", "```\n$typeInfo\n```")
+                str("value", text)
             }
         }
     }
 
+    /** The declaration of the name at the position as the outline has it: its header, clauses and doc comment. */
+    private fun declarationAt(source: String, path: String, line: Int, char: Int): nv.compiler.doc.OutlineEntry? {
+        val use = analysisOf(source, path)?.uses?.firstOrNull { it.contains(line + 1, char + 1) } ?: return null
+        val def = use.definition ?: return null
+        val outline = try {
+            when {
+                def.file.startsWith("<std>/") -> nv.compiler.doc.Outline.ofModule(def.file.removePrefix("<std>/").removeSuffix(".nv"))
+                def.file == path -> nv.compiler.doc.Outline.of(source, path)
+                else -> java.io.File(def.file).takeIf { it.isFile }?.let { nv.compiler.doc.Outline.of(it.readText(), def.file) }
+            }
+        } catch (_: Throwable) { null } ?: return null
+        return nv.compiler.doc.Outline.at(outline, def.line)?.takeIf { it.name == use.name }
+    }
+
+    /** The last analysis of each open document that parsed, so a half-typed line still gets answers. */
+    private val analyses = HashMap<String, Pair<String, nv.compiler.FileAnalysis>>()
+
+    /** Analyses this text, and remembers the result if the file parsed. */
+    private fun analyze(source: String, path: String): nv.compiler.FileAnalysis? {
+        val fresh = try { Compiler.analyze(source, path) } catch (_: Throwable) { null }
+        // A file that does not parse yields no types; keep what the last good version gave.
+        if (fresh != null && (fresh.types.isNotEmpty() || analyses[path] == null)) analyses[path] = source to fresh
+        return fresh
+    }
+
+    private fun analysisOf(source: String, path: String): nv.compiler.FileAnalysis? {
+        analyses[path]?.let { (text, a) -> if (text == source) return a }
+        analyze(source, path)
+        return analyses[path]?.second
+    }
+
     private fun findTypeAtPosition(source: String, path: String, line: Int, char: Int): String? {
-        val offset = lineCharToOffset(source, line, char)
-        val module = typeCheckSource(source, path) ?: return null
-        // Look up the most specific type whose span contains the offset
-        val entry = module.typeMap.entries
-            .filter { (k, _) -> k.first <= offset && offset < k.second }
-            .minByOrNull { (k, _) -> k.second - k.first }
-        return entry?.value?.display()
+        val a = analysisOf(source, path) ?: return null
+        // The smallest expression that contains the position.
+        return a.types.filter { it.contains(line + 1, char + 1) }.minByOrNull { it.length }?.type
     }
 
     // ── textDocument/definition ───────────────────────────────────────────────
@@ -534,32 +593,45 @@ class LspServer(
         return defLoc ?: jsonNull()
     }
 
-    private fun findDefinition(source: String, path: String, line: Int, char: Int, uri: String): String? {
-        val offset = lineCharToOffset(source, line, char)
-        val module = resolveSource(source, path) ?: return null
-        val sym = module.resolvedRefs.entries
-            .filter { (k, _) -> k <= offset }
-            .maxByOrNull { (k, _) -> k }
-            ?.value ?: return null
-
-        val symSpan = sym.span
-        val defLine = (symSpan.start.line - 1).coerceAtLeast(0)
-        val defChar = (symSpan.start.col - 1).coerceAtLeast(0)
-
-        return buildJson {
-            str("uri", uri)
-            obj("range") {
-                obj("start") { num("line", defLine); num("character", defChar) }
-                obj("end")   { num("line", defLine); num("character", defChar + sym.name.length) }
-            }
+    private fun locationJson(uri: String, line: Int, column: Int, length: Int): String = buildJson {
+        str("uri", uri)
+        obj("range") {
+            obj("start") { num("line", line - 1); num("character", column - 1) }
+            obj("end")   { num("line", line - 1); num("character", column - 1 + length) }
         }
+    }
+
+    private fun pathToUri(path: String, sameAs: String, sameUri: String): String =
+        if (path == sameAs) sameUri else java.io.File(path).absoluteFile.toURI().toString()
+
+    private fun findDefinition(source: String, path: String, line: Int, char: Int, uri: String): String? {
+        val a = analysisOf(source, path) ?: return null
+        val use = a.uses.firstOrNull { it.contains(line + 1, char + 1) } ?: return null
+        val def = use.definition ?: return null
+        if (def.file.startsWith("<")) return null          // inside the compiler's own library
+        return locationJson(pathToUri(def.file, path, uri), def.line, def.column, use.name.length)
     }
 
     // ── textDocument/references ───────────────────────────────────────────────
 
+    /** Every use, in this file, of the thing named at the position, and its declaration when that is in this file. */
     private fun handleReferences(params: Map<String, Any?>): String {
-        // References require cross-file analysis; return empty list for now
-        return "[]"
+        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
+        val pos    = params["position"].asMap() ?: return "[]"
+        val line   = (pos["line"].asInt() ?: return "[]") + 1
+        val char   = (pos["character"].asInt() ?: return "[]") + 1
+        val source = store.get(uri) ?: return "[]"
+        val path   = uriToPath(uri)
+        val a = analysisOf(source, path) ?: return "[]"
+        // The position is either on a use, or on a declaration that uses point at.
+        val target = a.uses.firstOrNull { it.contains(line, char) }?.definition
+            ?: a.uses.mapNotNull { u -> u.definition?.takeIf { d -> d.file == path && d.line == line && char >= d.column && char < d.column + u.name.length } }.firstOrNull()
+            ?: return "[]"
+        val same = a.uses.filter { it.definition == target }
+        val out = LinkedHashSet<String>()
+        if (target.file == path && same.isNotEmpty()) out += locationJson(uri, target.line, target.column, same[0].name.length)
+        for (u in same) out += locationJson(uri, u.line, u.column, u.name.length)
+        return "[${out.joinToString(",")}]"
     }
 
     // ── textDocument/completion ───────────────────────────────────────────────
@@ -595,18 +667,28 @@ class LspServer(
             }
         }
 
-        // Member completions from type checker
-        if (uri != null) {
+        // Members: those of the receiver's type when it is known, otherwise of every type.
+        if (uri != null && afterDot) {
             val path = uriToPath(uri)
-            val module = typeCheckSource(source, path)
-            if (module != null) {
-                for ((key, type) in module.memberTypeMap) {
-                    val memberName = key.substringAfterLast(".")
+            val a = analysisOf(source, path)
+            if (a != null) {
+                val dot = prefix.length - (if (prefix.endsWith("?.")) 2 else 1)
+                // The expression that ends at the dot; or, on a line typed since the last analysis
+                // that parsed, the type the name before the dot had there.
+                val word = prefix.take(dot).takeLastWhile { it.isLetterOrDigit() || it == '_' }
+                val receiver = (a.types.filter { it.endLine == line + 1 && it.endColumn == dot + 1 }.maxByOrNull { it.length }
+                    ?: a.uses.lastOrNull { it.name == word && word.isNotEmpty() }?.let { u ->
+                        a.types.firstOrNull { it.startLine == u.line && it.startColumn == u.column && it.length == word.length }
+                    })?.type?.removeSuffix("?")?.substringBefore('<')
+                val owned = a.members.filter { it.owner == receiver }
+                val seen = HashSet<String>()
+                for (m in owned.ifEmpty { a.members }) {
+                    if (!seen.add(m.name + "/" + m.type)) continue
                     items += buildJson {
-                        str("label", memberName)
-                        num("kind", 5) // Field
-                        str("detail", type.display())
-                        str("documentation", "$key: ${type.display()}")
+                        str("label", m.name)
+                        num("kind", if (m.isMethod) 2 else 5) // Method or Field
+                        str("detail", m.type)
+                        str("documentation", "${m.owner}.${m.name}: ${m.type}")
                     }
                 }
             }
@@ -617,18 +699,36 @@ class LspServer(
 
     // ── textDocument/formatting ───────────────────────────────────────────────
 
+    // ── textDocument/codeAction ───────────────────────────────────────────────
+
+    /** The fixes of the errors on the lines asked about. A fix is offered only when it needs no judgement. */
+    private fun handleCodeAction(params: Map<String, Any?>): String {
+        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
+        val source = store.get(uri) ?: return "[]"
+        val range  = params["range"].asMap()
+        val from   = (range?.get("start").asMap()?.get("line") as? Number)?.toInt() ?: 0
+        val to     = (range?.get("end").asMap()?.get("line") as? Number)?.toInt() ?: Int.MAX_VALUE
+        val path   = uriToPath(uri)
+        val actions = collectErrors(source, path)
+            .filter { it.line - 1 <= to && maxOf(it.endLine, it.line) - 1 >= from }
+            .flatMap { e -> e.fixes.filter { f -> f.edits.all { it.file == path } }.map { it.toCodeAction(uri, e) } }
+        return "[${actions.joinToString(",")}]"
+    }
+
     private fun handleFormatting(params: Map<String, Any?>): String {
         val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
         val source = store.get(uri) ?: return "[]"
         val path   = uriToPath(uri)
 
-        val tokens = try { Lexer(source).tokenize() } catch (_: Throwable) { return "[]" }
+        val lexer = Lexer(source)
+        val tokens = try { lexer.tokenize() } catch (_: Throwable) { return "[]" }
+        // A file with syntax errors is left alone: formatting what was recovered would drop the rest.
         val file = when (val r = try { Parser(tokens, path).parse() } catch (_: Throwable) { return "[]" }) {
             is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
+            is ParseResult.Recovered -> return "[]"
             is ParseResult.Failure   -> return "[]"
         }
-        val formatted = try { nv.compiler.format.Formatter().format(file) } catch (_: Throwable) { return "[]" }
+        val formatted = try { nv.compiler.format.Formatter().format(file, lexer.comments) } catch (_: Throwable) { return "[]" }
         if (formatted == source) return "[]"
 
         // Return a single full-text replacement edit
@@ -659,42 +759,5 @@ class LspServer(
             offset++
         }
         return offset + char
-    }
-
-    private fun typeCheckSource(source: String, path: String): nv.compiler.typecheck.TypeCheckedModule? {
-        return try {
-            val tokens = try { Lexer(source).tokenize() } catch (_: Throwable) { return null }
-            val file = when (val r = Parser(tokens, path).parse()) {
-                is ParseResult.Success   -> r.file
-                is ParseResult.Recovered -> r.file
-                is ParseResult.Failure   -> return null
-            }
-            val module = when (val r = Resolver(path).resolve(file)) {
-                is ResolveResult.Success   -> r.module
-                is ResolveResult.Recovered -> r.module
-                is ResolveResult.Failure   -> return null
-            }
-            when (val r = TypeChecker(module).check()) {
-                is TypeCheckResult.Success   -> r.module
-                is TypeCheckResult.Recovered -> r.module
-                is TypeCheckResult.Failure   -> null
-            }
-        } catch (_: Throwable) { null }
-    }
-
-    private fun resolveSource(source: String, path: String): nv.compiler.resolve.ResolvedModule? {
-        return try {
-            val tokens = try { Lexer(source).tokenize() } catch (_: Throwable) { return null }
-            val file = when (val r = Parser(tokens, path).parse()) {
-                is ParseResult.Success   -> r.file
-                is ParseResult.Recovered -> r.file
-                is ParseResult.Failure   -> return null
-            }
-            when (val r = Resolver(path).resolve(file)) {
-                is ResolveResult.Success   -> r.module
-                is ResolveResult.Recovered -> r.module
-                is ResolveResult.Failure   -> null
-            }
-        } catch (_: Throwable) { null }
     }
 }

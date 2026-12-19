@@ -1,0 +1,33 @@
+// `x ∈ xs` and `x ∉ xs` are conditions; `in` is the ASCII spelling of `∈`.
+// On the right: an array, a map (its keys), a string (a substring),
+// an interval of numbers or chars, or anything with `contains`.
+// `p ⇒ q` (ASCII `==>`) is false only when p holds and q does not; q is not evaluated otherwise.
+
+class Bag(items: [int])
+    fn contains(x: int) → bool
+        → items.contains(x)
+
+fn loud(b: bool) → bool
+    print("evaluated")
+    → b
+
+fn sorted(xs: [int]) → bool
+    → ∀ i ∈ [0, len(xs)[: ∀ j ∈ [0, len(xs)[: i < j ⇒ xs[i] ≤ xs[j]
+
+fn main()
+    let xs = [2, 3, 5, 7]
+    print("{3 ∈ xs} {4 ∈ xs} {4 ∉ xs} {3 in xs}")
+    let ages = ["ada": 36, "bo": 7]
+    print("{"ada" ∈ ages} {"cy" ∈ ages} {"cy" ∉ ages}")
+    print("{"ell" ∈ "hello"} {"z" ∈ "hello"} {"z" ∉ "hello"}")
+    print("{5 ∈ [1, 5]} {5 ∈ [1, 5[} {1 ∈ ]1, 5[} {0.5 ∈ [0.0, 1.0]}")
+    print("{5 ∈ Bag(xs)} {6 ∉ Bag(xs)}")
+    let n = 3
+    if n ∈ xs ∧ n + 1 ∉ xs
+        print("3 but not 4")
+    print("{true ⇒ true} {true ⇒ false} {false ⇒ true} {false ⇒ false}")
+    print(false ==> loud(false))
+    print(true ⇒ loud(true))
+    print(false ⇒ true ⇒ false)
+    print(n > 5 ∨ n < 0 ⇒ n ∈ xs)
+    print("{sorted(xs)} {sorted([2, 1])}")

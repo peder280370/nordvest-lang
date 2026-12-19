@@ -1,0 +1,5 @@
+12
+3
+length requires s ≠ "" (line 11)
+5
+wrongSpec ensures result == n (line 16): result = 5

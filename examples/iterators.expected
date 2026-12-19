@@ -1,0 +1,12 @@
+Counter(3) yields:
+1
+2
+3
+Range(4) via iter():
+1
+2
+3
+4
+WordGen yields:
+hello
+world

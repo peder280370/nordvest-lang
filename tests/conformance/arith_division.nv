@@ -1,0 +1,17 @@
+// What `÷`, `%` and `/` give for negative operands and for zero.
+// `÷` rounds down (towards -∞). `%` takes the sign of the left operand, so
+// `a == (a ÷ b) * b + a % b` holds only when the signs agree or the division is exact.
+// `/` on two ints gives a float. `÷` or `%` by an int zero panics; `/` by zero gives ±∞.
+
+fn main()
+    print("{7 ÷ 2} {-7 ÷ 2} {7 ÷ -2} {-7 ÷ -2}")
+    print("{7 % 2} {-7 % 2} {7 % -2} {-7 % -2}")
+    print("{6 ÷ 3} {-6 ÷ 3} {-6 % 3}")
+    print("{7 / 2} {-7 / 2}")
+    print("{7.0 / 2.0} {-7.0 / 2.0} {-7.0 ÷ 2.0}")
+    let zero = 0
+    print(panicMessage(() → 7 ÷ zero) ?? "no panic")
+    print(panicMessage(() → 7 % zero) ?? "no panic")
+    print(panicMessage(() → 7 / zero) ?? "no panic")
+    let fz = 0.0
+    print("{1.0 / fz} {-1.0 / fz}")

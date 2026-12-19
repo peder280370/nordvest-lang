@@ -31,7 +31,8 @@ class ParserTest {
 
     /** Wraps source in a function body and returns the first statement. */
     private fun parseStmt(src: String): Stmt {
-        val wrapped = "fn _t()\n    $src\n"
+        // Every line of the statement goes one level in, so that its own blocks stay inside it.
+        val wrapped = "fn _t()\n" + src.trimEnd().lines().joinToString("\n") { "    $it" } + "\n"
         val file = parseOk(wrapped)
         val fn = file.declarations.first() as FunctionDecl
         return fn.body.first()
@@ -843,8 +844,10 @@ class ParserTest {
         }
 
         @Test fun `try-catch`() {
-            val s = parseStmt("try\n    → risky()\ncatch e: IOError\n    → nil\n") as TryCatchStmt
-            assertEquals(1, s.catchClauses.size)
+            // try, catch and finally are reserved and are one error together (PLAN.txt D1).
+            val errors = parseErrors("fn f()\n    try\n        risky()\n    catch e: IOError\n        print(e)\n    finally\n        print(1)\n")
+            assertEquals(1, errors.size)
+            assertTrue("there is no `try`" in errors.single().message!!)
         }
 
         @Test fun `throw statement`() {

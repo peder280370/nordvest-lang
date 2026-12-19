@@ -1,0 +1,4 @@
+fn add(a: int, b: int = 3) → int
+    → a + b
+fn main()
+    print("{add(10)}")

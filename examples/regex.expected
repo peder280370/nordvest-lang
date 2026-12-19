@@ -1,0 +1,24 @@
+matches '42':    true
+matches 'abc':   false
+contains '42':   true
+found:  hello
+start:  2
+end:    7
+numbers found: 3
+  10
+  5
+  15
+full:  2026-04-20
+year:  2026
+month: 04
+day:   20
+host: 127.0.0.1
+port: 8080
+h*llo
+h*ll* w*rld
+bar foo
+parts: 4
+  one
+  two
+  three
+  four

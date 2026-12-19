@@ -1,0 +1,156 @@
+// A nullable reference is the reference itself; a nullable number, a nullable
+// nullable and a nullable type parameter still tell nil from a value.
+
+class Node(value: int)
+    var next: Node? = nil
+
+struct Vec(x: int, y: int)
+
+enum Colour
+    Red
+    Green
+
+class Slot<T>
+    var item: T? = nil
+
+    fn put(x: T)
+        item = x
+
+    fn take() → T?
+        let x = item
+        item = nil
+        → x
+
+    fn has → bool
+        → item != nil
+
+fn firstOr<T>(xs: [T], fallback: T) → T
+    → xs.first() ?? fallback
+
+fn wrap<T>(x: T) → T?
+    → x
+
+fn describe<T>(x: T?) → str
+    if let v = x
+        → "some {v}"
+    → "none"
+
+fn numbers() → Seq<int>
+    yield 1
+    yield 2
+
+fn nodes() → Seq<Node>
+    yield Node(7)
+    yield Node(8)
+
+fn length(n: Node?) → int
+    var count = 0
+    var cur = n
+    while cur != nil
+        count += 1
+        cur = cur!.next
+    → count
+
+fn main()
+    // a chain through nullable fields
+    let a = Node(1)
+    a.next = Node(2)
+    a.next!.next = Node(3)
+    print(length(a))
+    print(length(nil))
+    print(a.next?.next?.value ?? -1)
+    print(a.next?.next?.next?.value ?? -1)
+
+    // a generic class at a reference, a number, a struct, an enum and a nullable
+    let sn = Slot<Node>()
+    print(sn.has)
+    sn.put(a)
+    print(sn.has)
+    print(sn.take()?.value ?? 0)
+    print(sn.take()?.value ?? 0)
+
+    let si = Slot<int>()
+    si.put(0)
+    print(si.has)
+    print(si.take() ?? -1)
+    print(si.take() ?? -1)
+
+    let sv = Slot<Vec>()
+    sv.put(Vec(3, 4))
+    if let v = sv.take()
+        print(v.x + v.y)
+
+    let sc = Slot<Colour>()
+    sc.put(Colour.Red)
+    print(sc.take() == Colour.Red)
+
+    let so = Slot<Node?>()
+    print(so.has)
+    so.put(nil)
+    print(so.has)
+    match so.take()
+        nil: print("empty")
+        Some(inner): print(if inner == nil then "holds nil" else "holds a node")
+
+    // generic functions
+    print(firstOr([Node(5)], Node(6)).value)
+    let none: [Node] = []
+    print(firstOr(none, Node(6)).value)
+    print(firstOr(none.map(n → n.value), 9))
+    print(describe(wrap("text")))
+    print(describe(wrap(0)))
+    let missing: str? = nil
+    print(describe(missing))
+    print(describe(wrap(missing)))
+
+    // collections
+    let byName: [str: Node] = ["a": a]
+    print(byName["a"]?.value ?? 0)
+    print(byName["b"]?.value ?? 0)
+    let counts: [str: int] = ["zero": 0]
+    print(counts["zero"] ?? -1)
+    print(counts["one"] ?? -1)
+    let maybe: [Node?] = [nil, a]
+    print(maybe.first() == nil)
+    match maybe.first()
+        nil: print("no first")
+        Some(inner): print(if inner == nil then "first is nil" else "first is a node")
+    print(maybe[1]?.value ?? 0)
+    print(maybe.last()!!.value)
+
+    // channels and sequences
+    let ch = Channel<Node>(2)
+    ch.send(Node(11))
+    ch.close()
+    print(ch.receive()?.value ?? 0)
+    print(ch.receive() == nil)
+    let zeros = Channel<int>(2)
+    zeros.send(0)
+    zeros.close()
+    print(zeros.receive() ?? -1)
+    print(zeros.receive() ?? -1)
+    for n in numbers()
+        print(n)
+    for n in nodes()
+        print(n.value)
+    let it = nodes()
+    print(it.next()?.value ?? 0)
+
+    // tests, casts, equality and text
+    let any: Any = a
+    let back = any as? Node
+    print(back?.value ?? 0)
+    let text: Any = "x"
+    let notNode = text as? Node
+    print(notNode == nil)
+    let p: Node? = a
+    let q: Node? = a
+    print(p == q)
+    print(p != nil)
+    let s: str? = "hi"
+    print(s == "hi")
+    print(s)
+    print(missing)
+    let n: int? = 4
+    print(n)
+    print("{s} {n} {missing}")

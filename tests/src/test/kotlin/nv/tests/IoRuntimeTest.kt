@@ -24,20 +24,14 @@ class IoRuntimeTest : NvCompilerTestBase() {
         assertTrue(c.contains("nv_file_exists"),         "nv_file_exists @extern missing")
     }
 
-    @Test fun `IO runtime functions are emitted in IR`() {
+    @Test fun `IO runtime functions are defined in the C runtime`() {
         val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
-        assertTrue(ir.contains("define i8* @nv_file_open_read"),   "nv_file_open_read missing")
-        assertTrue(ir.contains("define void @nv_file_close"),      "nv_file_close missing")
-        assertTrue(ir.contains("define void @nv_file_write"),      "nv_file_write missing")
-        assertTrue(ir.contains("define i8* @nv_file_read_line"),   "nv_file_read_line missing")
-        assertTrue(ir.contains("define i8* @nv_file_read_all"),    "nv_file_read_all missing")
-        assertTrue(ir.contains("define i1 @nv_file_exists"),       "nv_file_exists missing")
-        assertTrue(ir.contains("@fopen"), "fopen not declared")
-        assertTrue(ir.contains("@fclose"), "fclose not declared")
-        assertTrue(ir.contains("@fgets"), "fgets not declared")
-        assertTrue(ir.contains("@fread"), "fread not declared")
-        assertTrue(ir.contains("@fwrite"), "fwrite not declared")
-        assertTrue(ir.contains("@access"), "access not declared")
+        assertTrue(runtimeDefines("nv_file_open_read"),   "nv_file_open_read missing")
+        assertTrue(runtimeDefines("nv_file_close"),      "nv_file_close missing")
+        assertTrue(runtimeDefines("nv_file_write"),      "nv_file_write missing")
+        assertTrue(runtimeDefines("nv_file_read_line"),   "nv_file_read_line missing")
+        assertTrue(runtimeDefines("nv_file_read_all"),    "nv_file_read_all missing")
+        assertTrue(runtimeDefines("nv_file_exists"),       "nv_file_exists missing")
     }
 
     @Test fun `program using file operations compiles`() {

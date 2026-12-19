@@ -1,0 +1,35 @@
+// `int` is 64 bits and `+ - *` wrap. The methods here say what happens at the edge whatever the
+// build: `wrapping…` keeps the low 64 bits, `checked…` gives nil when the result does not fit.
+// (`nv build --checked` makes the plain operators panic instead of wrapping.)
+
+fn hash(s: str) → int
+    var h = 1469598103934665603
+    for c in s
+        h = (h ⊕ c.codePoint()).wrappingMul(1099511628211)
+    → h
+
+fn sumAll(xs: [int]) → int?
+    var s = 0
+    for x in xs
+        guard let next = s.checkedAdd(x) else
+            → nil
+        s = next
+    → s
+
+fn main()
+    let big = 9223372036854775807
+    let small = -big - 1
+    print(big.wrappingAdd(1) == small)
+    print(small.wrappingSub(1) == big)
+    print(big.wrappingMul(2))
+    print(big.checkedAdd(1) ?? -1)
+    print(big.checkedAdd(0) == big)
+    print(small.checkedSub(1) ?? -1)
+    print(5.checkedSub(7) ?? -1)
+    print(big.checkedMul(2) ?? -1)
+    print(6.checkedMul(7) ?? -1)
+    print(sumAll([1, 2, 3]) ?? -1)
+    print(sumAll([big, 1]) ?? -1)
+    print(hash("nordvest") == hash("nordvest"), hash("a") ≠ hash("b"))
+    // The plain operators wrap in an ordinary build.
+    print(big + 1 == small)

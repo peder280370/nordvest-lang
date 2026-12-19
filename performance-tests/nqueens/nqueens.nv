@@ -1,0 +1,17 @@
+// N queens: counts the ways to place N queens on an N x N board so that none attacks
+// another. Columns and diagonals under attack are bit sets.
+let N = 15
+
+fn place(columns: int, left: int, right: int, all: int) → int
+    if columns == all
+        → 1
+    var count = 0
+    var open = all - ((columns | left | right) & all)
+    while open != 0
+        let bit = open & -open
+        open -= bit
+        count += place(columns | bit, ((left | bit) << 1) & all, (right | bit) >> 1, all)
+    → count
+
+fn main()
+    println(place(0, 0, 0, (1 << N) - 1))

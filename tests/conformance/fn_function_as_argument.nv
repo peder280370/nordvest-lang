@@ -1,0 +1,6 @@
+fn apply(f: (int) → int, x: int) → int
+    → f(x)
+fn dbl(x: int) → int
+    → x * 2
+fn main()
+    print("{apply(dbl, 5)}")

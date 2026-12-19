@@ -1,0 +1,4 @@
+fn main()
+    let m: [str: int] = ["a": 95, "b": 87]
+    let v = m["b"]
+    print("{v}")

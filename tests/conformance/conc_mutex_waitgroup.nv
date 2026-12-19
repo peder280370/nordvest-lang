@@ -1,0 +1,22 @@
+// Shared state behind a Mutex; a WaitGroup to wait for a known number of tasks.
+
+import std.concurrent
+
+class Counter(var n: int)
+
+fn bump(c: Counter, m: Mutex, wg: WaitGroup)
+    for i in [1, 1000]
+        m.lock()
+        c.n += 1
+        m.unlock()
+    wg.done()
+
+fn main()
+    let c = Counter(0)
+    let m = Mutex()
+    let wg = WaitGroup()
+    for i in [1, 4]
+        wg.add(1)
+        spawn bump(c, m, wg)
+    wg.wait()
+    println(c.n)

@@ -21,14 +21,13 @@ class RandRuntimeTest : NvCompilerTestBase() {
         assertTrue(c.contains("nv_rand_bool"),  "missing nv_rand_bool @extern")
     }
 
-    @Test fun `rand runtime functions are emitted in IR`() {
+    @Test fun `rand runtime functions are defined in the C runtime`() {
         val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
-        assertTrue(ir.contains("define void @nv_rand_seed"),    "nv_rand_seed missing")
-        assertTrue(ir.contains("define i64 @nv_rand_next"),     "nv_rand_next missing")
-        assertTrue(ir.contains("define double @nv_rand_float"), "nv_rand_float missing")
-        assertTrue(ir.contains("define i64 @nv_rand_int"),      "nv_rand_int missing")
-        assertTrue(ir.contains("define i1 @nv_rand_bool"),      "nv_rand_bool missing")
-        assertTrue(ir.contains("@nv_rand_state"),               "nv_rand_state global missing")
+        assertTrue(runtimeDefines("nv_rand_seed"),    "nv_rand_seed missing")
+        assertTrue(runtimeDefines("nv_rand_next"),     "nv_rand_next missing")
+        assertTrue(runtimeDefines("nv_rand_float"), "nv_rand_float missing")
+        assertTrue(runtimeDefines("nv_rand_int"),      "nv_rand_int missing")
+        assertTrue(runtimeDefines("nv_rand_bool"),      "nv_rand_bool missing")
     }
 
     @Test fun `rand int produces values in range`() {

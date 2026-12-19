@@ -1,0 +1,62 @@
+// A nullable number that is taken apart at once (for, if let, guard let, ??)
+// behaves as any other, zero and false included.
+fn evens() → Seq<int>
+    yield 0
+    yield 2
+    yield 4
+
+fn lookup(m: [str: int], key: str) → int
+    guard let v = m[key] else
+        → -1
+    → v
+
+fn main()
+    let counts: [str: int] = ["zero": 0, "seven": 7]
+    print(counts["zero"] ?? -1)
+    print(counts["seven"] ?? -1)
+    print(counts["none"] ?? -1)
+    if let n = counts["zero"]
+        print("zero is {n}")
+    else
+        print("no zero")
+    if let n = counts["none"]
+        print("none is {n}")
+    else
+        print("no none")
+    print(lookup(counts, "seven"))
+    print(lookup(counts, "eight"))
+
+    let flags: [int: bool] = [1: false, 2: true]
+    print(flags[1] ?? true)
+    print(flags[3] ?? true)
+    let ratios: [str: float] = ["half": 0.5, "nothing": 0.0]
+    print(ratios["nothing"] ?? 9.9)
+    print(ratios["third"] ?? 9.9)
+
+    let ch = Channel<int>(4)
+    ch.send(0)
+    ch.send(5)
+    print(ch.tryReceive() ?? -1)
+    ch.send(6)
+    ch.close()
+    var sum = 0
+    var seen = 0
+    for v in ch
+        sum += v
+        seen += 1
+    print("{seen} {sum}")
+    print(ch.receive() ?? -1)
+    print(ch.tryReceive() ?? -1)
+
+    for e in evens()
+        print(e)
+    let it = evens()
+    print(it.next() ?? -1)
+    if let second = it.next()
+        print(second)
+
+    var words: [str: int] = [:]
+    for w in ["a", "b", "a", "c", "a"]
+        words[w] = (words[w] ?? 0) + 1
+    print(words["a"] ?? 0)
+    print(words["b"] ?? 0)

@@ -1,0 +1,19 @@
+// Matrix multiplication: the product of two N x N matrices of floats, stored by rows.
+let N = 1000
+
+fn main()
+    let a = [((i ÷ N * 31 + i % N * 17) % 100).toFloat() / 100.0 for i in [0, N * N[]
+    let b = [((i ÷ N * 13 + i % N * 7) % 100).toFloat() / 100.0 for i in [0, N * N[]
+    let c = [0.0 for i in [0, N * N[]
+    for i in [0, N[
+        let row = i * N
+        for k in [0, N[
+            let aik = a[row + k]
+            let other = k * N
+            for j in [0, N[
+                c[row + j] += aik * b[other + j]
+    var sum = 0.0
+    for i in [0, N * N[
+        sum += c[i]
+    println("{sum:.3}")
+    println("{c[N * N - 1]:.3}")

@@ -19,3 +19,9 @@ data class SourceSpan(
         )
     }
 }
+
+/**
+ * A `//` or `/* */` comment: where it starts, its text with the delimiters, and whether
+ * it has a line to itself (as opposed to following code on the same line).
+ */
+data class Comment(val line: Int, val col: Int, val text: String, val ownLine: Boolean)

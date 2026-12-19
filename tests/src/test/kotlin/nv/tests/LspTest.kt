@@ -207,6 +207,42 @@ class LspTest {
         }
 
         @Test
+        fun `the range is the span of the error and the code travels with it`() {
+            val diag = CompileError("type mismatch", "test.nv", 5, 10, endLine = 5, endColumn = 14, code = "type-mismatch").toLspDiagnostic()
+            assertEquals(listOf(4, 9, 4, 13), listOf(diag.startLine, diag.startChar, diag.endLine, diag.endChar))
+            assertTrue(diag.toJson().contains("\"code\":\"type-mismatch\""), diag.toJson())
+        }
+
+        /** A session: open a file with `a and a`, read its diagnostics, ask for the actions on that line. */
+        @Test
+        fun `a fix is offered as a quick fix that edits the document`() {
+            val uri = "file:///tmp/quickfix.nv"
+            val text = "fn main()\n    let a = true\n    if a and a\n        print(1)\n"
+            val messages = listOf(
+                buildJson { str("jsonrpc", "2.0"); num("id", 1); str("method", "initialize"); obj("params") { obj("capabilities") {} } },
+                buildJson { str("jsonrpc", "2.0"); str("method", "textDocument/didOpen")
+                    obj("params") { obj("textDocument") { str("uri", uri); str("text", text) } } },
+                buildJson { str("jsonrpc", "2.0"); num("id", 2); str("method", "textDocument/codeAction")
+                    obj("params") {
+                        obj("textDocument") { str("uri", uri) }
+                        obj("range") { obj("start") { num("line", 2); num("character", 0) }; obj("end") { num("line", 2); num("character", 5) } }
+                    } },
+                buildJson { str("jsonrpc", "2.0"); str("method", "exit") },
+            )
+            val input = messages.joinToString("") { "Content-Length: ${it.toByteArray(Charsets.UTF_8).size}\r\n\r\n$it" }
+            val out = ByteArrayOutputStream()
+            val server = LspServer(rawInput = ByteArrayInputStream(input.toByteArray(Charsets.UTF_8)), output = out, err = PrintStream(ByteArrayOutputStream()))
+            val thread = Thread { try { server.run() } catch (_: Exception) {} }
+            thread.isDaemon = true; thread.start(); thread.join(20000)
+            val replies = out.toString(Charsets.UTF_8).split(Regex("Content-Length: \\d+\r\n\r\n")).filter { it.isNotBlank() }
+            val published = replies.first { "publishDiagnostics" in it }
+            assertTrue(published.contains("\"code\":\"word-operator\""), published)
+            val actions = replies.first { it.contains("\"id\":2") }
+            assertTrue(actions.contains("\"kind\":\"quickfix\"") && actions.contains("\"newText\":\"&&\""), actions)
+            assertTrue(replies.first { it.contains("\"id\":1") }.contains("codeActionProvider"))
+        }
+
+        @Test
         fun `line 1 column 1 error maps to 0,0`() {
             val err = CompileError("syntax error", "test.nv", 1, 1)
             val diag = err.toLspDiagnostic()

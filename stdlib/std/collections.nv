@@ -1,172 +1,481 @@
+/**
+ * Stack, Queue, Set and BitSet, and arrays used as lists and sets.
+ *
+ *     last in, first out    Stack<int>(): push, pop → T?, peek → T?
+ *     first in, first out   Queue<str>(): enqueue, dequeue → T?, peek → T?
+ *     distinct values       Set<str>(): add → bool, contains, remove, toArray
+ *     small integers        BitSet(capacity): s[i] = true, s[i], union, intersect, minus
+ *     arrays as sets        setOf(xs), setUnion(a, b), setIntersect(a, b), setDiff(a, b)
+ *
+ * Arrays and maps have methods for most of the rest (`xs.map`, `xs.filter`,
+ * `xs.sorted`, `m.keys`, …) and need no import; the `list…` functions here are
+ * those methods as functions.
+ */
 module std.collections
 
-// ── List<T> operations ────────────────────────────────────────────────────────
-// The Nordvest [T] array type uses a {i64 count, element_data...} heap layout.
-// Typed push/contains variants call into Phase 5.2 runtime implementations.
+// Arrays and maps have methods for most of this (xs.map, xs.filter, xs.sorted,
+// m.keys, …). This module adds the function forms, set operations on arrays,
+// and Stack, Queue and Set.
 
-pub fn listOf<T>(items: [T]) → [T]
-    → items
+// ── Functions on arrays: each returns a new array ─────────────────────────────
 
-pub fn mutableListOf<T>() → [T]
-    → []
+/** A copy of the items. */
+pub pure fn listOf<T>(items: [T]) → [T]
+    → items.copy()
 
-// ── Typed append (real implementations via @extern) ──────────────────────────
+/** The list with item added at its end. The list given is not changed. */
+pub pure fn listAppend<T>(list: [T], item: T) → [T]
+    ensures result == list + [item]
+    var out = list.copy()
+    out.push(item)
+    → out
 
-/** Append an int to a list, returning the new list. */
-@extern(fn: "nv_arr_push_i64") pub fn listAppendInt(list: [int], item: int) → [int]
+/** The list without the element at index. */
+pub pure fn listRemove<T>(list: [T], index: int) → [T]
+    var out: [T] = []
+    var i = 0
+    for x in list
+        if i != index
+            out.push(x)
+        i = i + 1
+    → out
 
-/** Append a str to a list, returning the new list. */
-@extern(fn: "nv_arr_push_str") pub fn listAppendStr(list: [str], item: str) → [str]
+/** True if item is an element of the list. */
+pub pure fn listContains<T>(list: [T], item: T) → bool
+    → list.contains(item)
 
-// ── Typed contains (real implementations via @extern) ─────────────────────────
+/** The elements in ascending order. The list given is not changed. */
+pub pure fn listSort<T>(list: [T]) → [T]
+    → list.sorted()
 
-/** Return true if any element of list equals item (int lists). */
-@extern(fn: "nv_arr_contains_i64") pub fn listContainsInt(list: [int], item: int) → bool
+/** The elements in the opposite order. */
+pub pure fn listReverse<T>(list: [T]) → [T]
+    → list.reversed()
 
-/** Return true if any element of list equals item (str lists). */
-@extern(fn: "nv_arr_contains_str") pub fn listContainsStr(list: [str], item: str) → bool
+/** f applied to each element, in order. */
+pub pure fn listMap<T, U>(list: [T], f: (T) → U) → [U]
+    ensures result == list.map(f)
+    var out: [U] = []
+    for x in list
+        invariant out == seen.map(f)
+        out.push(f(x))
+    → out
 
-// ── Typed indexOf (real implementations via @extern) ──────────────────────────
+/** The elements for which f is true, in order. */
+pub pure fn listFilter<T>(list: [T], f: (T) → bool) → [T]
+    ensures result == list.filter(f)
+    var out: [T] = []
+    for x in list
+        invariant out == seen.filter(f)
+        if f(x)
+            out.push(x)
+    → out
 
-/** Return the index of item in list, or -1 (int lists). */
-@extern(fn: "nv_arr_index_of_i64") pub fn listIndexOfInt(list: [int], item: int) → int
+/** Combine the elements from the left: f(…f(f(initial, x0), x1)…, xn). */
+pub pure fn listFold<T, U>(list: [T], initial: U, f: (U, T) → U) → U
+    ensures result == list.fold(initial, f)
+    var acc = initial
+    for x in list
+        invariant acc == seen.fold(initial, f)
+        acc = f(acc, x)
+    → acc
 
-/** Return the index of item in list, or -1 (str lists). */
-@extern(fn: "nv_arr_index_of_str") pub fn listIndexOfStr(list: [str], item: str) → int
+/**
+ * The first element.
+ *
+ * nil: the list is empty.
+ */
+pub pure fn listFirst<T>(list: [T]) → T?
+    if len(list) == 0
+        → nil
+    → list[0]
 
-// ── Generic stubs (type-erased; use typed variants above for real behaviour) ──
+/**
+ * The last element.
+ *
+ * nil: the list is empty.
+ */
+pub pure fn listLast<T>(list: [T]) → T?
+    if len(list) == 0
+        → nil
+    → list[len(list) - 1]
 
-pub fn listAppend<T>(list: [T], item: T) → [T]
-    → list
+/** Elements start up to, not including, end. */
+pub pure fn listSlice<T>(list: [T], start: int, end: int) → [T]
+    var out: [T] = []
+    var i = start
+    while i < end && i < len(list)
+        if i >= 0
+            out.push(list[i])
+        i = i + 1
+    → out
 
-pub fn listRemove<T>(list: [T], index: int) → [T]
-    → list
+/** The elements of the inner lists, in order, as one list. */
+pub pure fn listFlatten<T>(nested: [[T]]) → [T]
+    var out: [T] = []
+    for inner in nested
+        for x in inner
+            out.push(x)
+    → out
 
-pub fn listContains<T>(list: [T], item: T) → bool
-    → false
+// ── Arrays as sets ────────────────────────────────────────────────────────────
 
-pub fn listSort<T>(list: [T]) → [T]
-    → list
+/** The items without duplicates, in first-seen order. */
+pub pure fn setOf<T>(items: [T]) → [T]
+    → items.distinct()
 
-pub fn listReverse<T>(list: [T]) → [T]
-    → list
+/** True if item is among the items. */
+pub pure fn setContains<T>(items: [T], item: T) → bool
+    → items.contains(item)
 
-pub fn listMap<T, U>(list: [T], f: (T) → U) → [U]
-    → []
+/** The items with item added, unless it is there already. */
+pub pure fn setAdd<T>(items: [T], item: T) → [T]
+    if items.contains(item)
+        → items
+    → listAppend(items, item)
 
-pub fn listFilter<T>(list: [T], f: (T) → bool) → [T]
-    → list
+/** The items without any that equal item. */
+pub pure fn setRemove<T>(items: [T], item: T) → [T]
+    var out: [T] = []
+    for x in items
+        if x != item
+            out.push(x)
+    → out
 
-pub fn listFold<T, U>(list: [T], init: U, f: (U, T) → U) → U
-    → init
+/** What is in a or in b, without duplicates: a first, then what b adds. */
+pub pure fn setUnion<T>(a: [T], b: [T]) → [T]
+    var out = a.distinct()
+    for x in b
+        if !out.contains(x)
+            out.push(x)
+    → out
 
-pub fn listFirst<T>(list: [T]) → T?
-    → nil
+/** What is in both, without duplicates, in the order of a. */
+pub pure fn setIntersect<T>(a: [T], b: [T]) → [T]
+    var out: [T] = []
+    for x in a
+        if b.contains(x) && !out.contains(x)
+            out.push(x)
+    → out
 
-pub fn listLast<T>(list: [T]) → T?
-    → nil
+/** What is in a and not in b, without duplicates. */
+pub pure fn setDiff<T>(a: [T], b: [T]) → [T]
+    var out: [T] = []
+    for x in a
+        if !b.contains(x) && !out.contains(x)
+            out.push(x)
+    → out
 
-pub fn listSlice<T>(list: [T], from: int, to: int) → [T]
-    → list
+// ── Stack, Queue, Set, BitSet ─────────────────────────────────────────────────────────
 
-pub fn listZip<T, U>(a: [T], b: [U]) → [(T, U)]
-    → []
+/** Last in, first out. */
+pub class Stack<T>
+    var items: [T] = []
 
-pub fn listFlatten<T>(nested: [[T]]) → [T]
-    → []
+    /** A stack is the list of its items, the top last. */
+    model → [T]
+        → items
 
-// ── Set (hash-based, backed by str/int lists) ─────────────────────────────────
+    /** Put an item on top. */
+    pub pure fn push(item: T)
+        ensures model == old(model) + [item]
+        items.push(item)
 
-pub fn setOf<T>(items: [T]) → [T]
-    → items
+    /**
+     * Remove and return the top.
+     *
+     * nil: the stack is empty.
+     */
+    pub pure fn pop() → T?
+        ensures model == old(model).take(max(len(old(model)) - 1, 0))
+        ensures result == old(model).last()
+        if len(items) == 0
+            → nil
+        → items.pop()
 
-pub fn setContains<T>(set: [T], item: T) → bool
-    → false
+    /**
+     * The top, left in place.
+     *
+     * nil: the stack is empty.
+     */
+    pub pure fn peek() → T?
+        ensures model == old(model)
+        ensures result == model.last()
+        if len(items) == 0
+            → nil
+        → items[len(items) - 1]
 
-pub fn setAdd<T>(set: [T], item: T) → [T]
-    → set
+    /** How many items are on the stack. */
+    pub pure fn size() → int
+        ensures model == old(model)
+        ensures result == len(model)
+        → len(items)
 
-pub fn setRemove<T>(set: [T], item: T) → [T]
-    → set
+    /** True when nothing is on the stack. */
+    pub pure fn isEmpty() → bool
+        ensures model == old(model)
+        ensures result == (len(model) == 0)
+        → len(items) == 0
 
-pub fn setUnion<T>(a: [T], b: [T]) → [T]
-    → a
+/** First in, first out. */
+pub class Queue<T>
+    var items: [T] = []
+    var head: int = 0
 
-pub fn setIntersect<T>(a: [T], b: [T]) → [T]
-    → []
+    /** A queue is the list of the items waiting, the oldest first. */
+    model → [T]
+        → items.drop(head)
 
-pub fn setDiff<T>(a: [T], b: [T]) → [T]
-    → a
+    invariant 0 ≤ head ∧ head ≤ len(items)
 
-// ── Queue ─────────────────────────────────────────────────────────────────────
+    /** Add an item at the back. */
+    pub pure fn enqueue(item: T)
+        ensures model == old(model) + [item]
+        items.push(item)
 
-pub fn queueEnqueue<T>(queue: [T], item: T) → [T]
-    → queue
+    /**
+     * Remove and return the oldest item.
+     *
+     * nil: the queue is empty.
+     */
+    pub pure fn dequeue() → T?
+        ensures model == old(model).drop(1)
+        ensures result == old(model).first()
+        if head >= len(items)
+            → nil
+        let x = items[head]
+        head = head + 1
+        if head > 32 && head * 2 > len(items)
+            items = items.drop(head)
+            head = 0
+        → x
 
-pub fn queueDequeue<T>(queue: [T]) → T?
-    → nil
+    /**
+     * The oldest item, left in place.
+     *
+     * nil: the queue is empty.
+     */
+    pub pure fn peek() → T?
+        ensures model == old(model)
+        ensures result == model.first()
+        if head >= len(items)
+            → nil
+        → items[head]
 
-// ── Stack ─────────────────────────────────────────────────────────────────────
+    /** How many items are waiting. */
+    pub pure fn size() → int
+        ensures model == old(model)
+        ensures result == len(model)
+        → len(items) - head
 
-pub fn stackPush<T>(stack: [T], item: T) → [T]
-    → stack
+    /** True when nothing is waiting. */
+    pub pure fn isEmpty() → bool
+        ensures model == old(model)
+        ensures result == (len(model) == 0)
+        → head >= len(items)
 
-pub fn stackPop<T>(stack: [T]) → T?
-    → nil
+/** Distinct values, in insertion order. */
+pub class Set<T>
+    var members: [T: bool] = [:]
 
-pub fn stackPeek<T>(stack: [T]) → T?
-    → nil
+    /** A set is the list of its values in the order they were added, none twice. */
+    model → [T]
+        → members.keys()
 
-// ── Map<str, str> — real implementation via @extern ───────────────────────────
-// Map layout: {i64 count, [key_ptr i8*, val_ptr i8*] pairs...} (pairs at offset 8)
-// All map functions may return a NEW pointer on insert; always reassign the variable.
+    /** Add a value. False if it was already there. */
+    pub pure fn add(item: T) → bool
+        ensures result == (item ∉ old(model))
+        ensures model == (if item ∈ old(model) then old(model) else old(model) + [item])
+        if members.has(item)
+            → false
+        members[item] = true
+        → true
 
-/** Create an empty str→str map. */
-@extern(fn: "nv_map_new")     pub fn mapNew() → [str: str]
+    /** Take a value out. Nothing happens if it is not there. */
+    pub pure fn remove(item: T)
+        ensures model == old(model).filter(x → x ≠ item)
+        members.remove(item)
 
-/** Return the number of entries in the map. */
-@extern(fn: "nv_map_len")     pub fn mapLen(map: [str: str]) → int
+    /** True if the value is in the set. */
+    pub pure fn contains(item: T) → bool
+        ensures model == old(model)
+        ensures result == (item ∈ model)
+        → members.has(item)
 
-/** Return true if key is present. */
-@extern(fn: "nv_map_has_str") pub fn mapHas(map: [str: str], key: str) → bool
+    /** How many values are in the set. */
+    pub pure fn size() → int
+        ensures model == old(model)
+        ensures result == len(model)
+        → len(members)
 
-/** Return value for key, or nil if absent. */
-@extern(fn: "nv_map_get_str") pub fn mapGet(map: [str: str], key: str) → str?
+    /** The values, in the order they were added. */
+    pub pure fn toArray() → [T]
+        ensures model == old(model)
+        ensures result == model
+        → members.keys()
 
-/** Insert or update key→val; returns updated map (may be a new pointer). */
-@extern(fn: "nv_map_set_str") pub fn mapSet(map: [str: str], key: str, val: str) → [str: str]
+/**
+ * A set of the integers in [0, capacity[, one bit each: an eighth of the memory of a
+ * `[bool]`. `s[i]` reads and writes membership.
+ */
+pub class BitSet(pub capacity: int)
+    var words: [int] = [0 for i in [0, (capacity + 63) ÷ 64[]
 
-// ── Typed first/last (real implementations via @extern) ───────────────────────
+    /**
+     * Put i in the set.
+     *
+     * panics: i is outside [0, capacity[.
+     */
+    pub fn add(i: int)
+        requires 0 <= i && i < capacity
+        words[i >> 6] |= 1 << (i & 63)
 
-/** Return the first element of an int list, or 0 if empty. */
-@extern(fn: "nv_arr_first_i64") pub fn listFirstInt(list: [int]) → int
+    /**
+     * Take i out of the set.
+     *
+     * panics: i is outside [0, capacity[.
+     */
+    pub fn remove(i: int)
+        requires 0 <= i && i < capacity
+        words[i >> 6] &= ~(1 << (i & 63))
 
-/** Return the last element of an int list, or 0 if empty. */
-@extern(fn: "nv_arr_last_i64") pub fn listLastInt(list: [int]) → int
+    /**
+     * True if i is in the set.
+     *
+     * panics: i is outside [0, capacity[.
+     */
+    pub fn contains(i: int) → bool
+        requires 0 <= i && i < capacity
+        → (words[i >> 6] >> (i & 63)) & 1 == 1
 
-/** Return the first element of a str list, or "" if empty. */
-@extern(fn: "nv_arr_first_str") pub fn listFirstStr(list: [str]) → str
+    /** `s[i]`: true if i is in the set. */
+    pub fn [](i: int) → bool
+        → contains(i)
 
-/** Return the last element of a str list, or "" if empty. */
-@extern(fn: "nv_arr_last_str") pub fn listLastStr(list: [str]) → str
+    /** `s[i] = true` puts i in the set, `s[i] = false` takes it out. */
+    pub fn []=(i: int, member: bool)
+        if member
+            add(i)
+        else
+            remove(i)
 
-// ── Typed reverse (real implementations via @extern) ──────────────────────────
+    /** Put every integer of the range in the set, or none. */
+    pub fn fill(member: bool)
+        for k in [0, len(words)[
+            words[k] = if member then -1 else 0
+        // The last word keeps no bits past the capacity, so that size() can count words.
+        let used = capacity & 63
+        if member && used != 0
+            words[len(words) - 1] = (1 << used) - 1
 
-/** Return a new [int] list with elements in reverse order. */
-@extern(fn: "nv_arr_reverse_i64") pub fn listReverseInt(list: [int]) → [int]
+    /** How many integers are in the set. */
+    pub fn size() → int
+        var n = 0
+        for w in words
+            var v = w - ((w >> 1) & 0x5555555555555555)
+            v = (v & 0x3333333333333333) + ((v >> 2) & 0x3333333333333333)
+            v = (v + (v >> 4)) & 0x0f0f0f0f0f0f0f0f
+            n += ((v * 0x0101010101010101) >> 56) & 0xff
+        → n
 
-/** Return a new [str] list with elements in reverse order. */
-@extern(fn: "nv_arr_reverse_str") pub fn listReverseStr(list: [str]) → [str]
+    /** True when no integer is in the set. */
+    pub fn isEmpty() → bool
+        for w in words
+            if w != 0
+                → false
+        → true
 
-// ── Typed slice (real implementations via @extern) ────────────────────────────
+    /** The members, in ascending order. */
+    pub fn toArray() → [int]
+        var out: [int] = []
+        for i in [0, capacity[
+            if contains(i)
+                out.push(i)
+        → out
 
-/** Return list[from..to) as a new [int] list. Indices are clamped to valid range. */
-@extern(fn: "nv_arr_slice_i64") pub fn listSliceInt(list: [int], from: int, to: int) → [int]
+    /** A new set of what is in either. Both must have the same capacity. */
+    pub fn union(other: BitSet) → BitSet
+        requires other.capacity == capacity
+        let out = BitSet(capacity)
+        for k in [0, len(words)[
+            out.words[k] = words[k] | other.words[k]
+        → out
 
-/** Return list[from..to) as a new [str] list. */
-@extern(fn: "nv_arr_slice_str") pub fn listSliceStr(list: [str], from: int, to: int) → [str]
+    /** A new set of what is in both. */
+    pub fn intersect(other: BitSet) → BitSet
+        requires other.capacity == capacity
+        let out = BitSet(capacity)
+        for k in [0, len(words)[
+            out.words[k] = words[k] & other.words[k]
+        → out
 
-// ── Typed sort (real implementations via @extern) ─────────────────────────────
+    /** A new set of what is here and not in `other`. */
+    pub fn minus(other: BitSet) → BitSet
+        requires other.capacity == capacity
+        let out = BitSet(capacity)
+        for k in [0, len(words)[
+            out.words[k] = words[k] & ~other.words[k]
+        → out
 
-/** Return a new [int] list sorted in ascending order. */
-@extern(fn: "nv_arr_sort_i64") pub fn listSortInt(list: [int]) → [int]
+// ── Typed helpers kept for old programs ───────────────────────────────────────
+
+/** The list with item added at its end, as a new array. Use `listAppend`. */
+@extern(fn: "nv_arr_push_i64")     pub pure fn listAppendInt(list: [int], item: int) → [int]
+/** The list with item added at its end, as a new array. Use `listAppend`. */
+@extern(fn: "nv_arr_push_str")     pub pure fn listAppendStr(list: [str], item: str) → [str]
+/** True if item is an element. Use `list.contains(item)`. */
+@extern(fn: "nv_arr_contains_i64") pub pure fn listContainsInt(list: [int], item: int) → bool
+/** True if item is an element. Use `list.contains(item)`. */
+@extern(fn: "nv_arr_contains_str") pub pure fn listContainsStr(list: [str], item: str) → bool
+/** Index of the first element equal to item, or -1. Use `list.indexOf(item)`. */
+@extern(fn: "nv_arr_index_of_i64") pub pure fn listIndexOfInt(list: [int], item: int) → int
+/** Index of the first element equal to item, or -1. Use `list.indexOf(item)`. */
+@extern(fn: "nv_arr_index_of_str") pub pure fn listIndexOfStr(list: [str], item: str) → int
+/**
+ * The first element. Use `list.first()`, which gives nil for an empty list.
+ *
+ * panics: the list is empty.
+ */
+@extern(fn: "nv_arr_first_i64")    pub pure fn listFirstInt(list: [int]) → int
+/**
+ * The last element. Use `list.last()`, which gives nil for an empty list.
+ *
+ * panics: the list is empty.
+ */
+@extern(fn: "nv_arr_last_i64")     pub pure fn listLastInt(list: [int]) → int
+/**
+ * The first element. Use `list.first()`, which gives nil for an empty list.
+ *
+ * panics: the list is empty.
+ */
+@extern(fn: "nv_arr_first_str")    pub pure fn listFirstStr(list: [str]) → str
+/**
+ * The last element. Use `list.last()`, which gives nil for an empty list.
+ *
+ * panics: the list is empty.
+ */
+@extern(fn: "nv_arr_last_str")     pub pure fn listLastStr(list: [str]) → str
+/** The elements in the opposite order. Use `list.reversed()`. */
+@extern(fn: "nv_arr_reverse_i64")  pub pure fn listReverseInt(list: [int]) → [int]
+/** The elements in the opposite order. Use `list.reversed()`. */
+@extern(fn: "nv_arr_reverse_str")  pub pure fn listReverseStr(list: [str]) → [str]
+/** Elements start up to, not including, end. Use `list.slice(start, end)`. */
+@extern(fn: "nv_arr_slice_i64")    pub pure fn listSliceInt(list: [int], start: int, end: int) → [int]
+/** Elements start up to, not including, end. Use `list.slice(start, end)`. */
+@extern(fn: "nv_arr_slice_str")    pub pure fn listSliceStr(list: [str], start: int, end: int) → [str]
+/** The elements in ascending order. Use `list.sorted()`. */
+@extern(fn: "nv_arr_sort_i64")     pub pure fn listSortInt(list: [int]) → [int]
+/** An empty map from str to str. Use the literal `[:]`. */
+@extern(fn: "nv_map_new")          pub pure fn mapNew() → [str: str]
+/** Number of entries. Use `len(map)`. */
+@extern(fn: "nv_map_len")          pub pure fn mapLen(map: [str: str]) → int
+/** True if the map has the key. Use `map.has(key)`. */
+@extern(fn: "nv_map_has_str")      pub pure fn mapHas(map: [str: str], key: str) → bool
+/**
+ * The value for a key. Use `map[key]`.
+ *
+ * nil: the map has no such key.
+ */
+@extern(fn: "nv_map_get_str")      pub pure fn mapGet(map: [str: str], key: str) → str?
+/** Set the value for a key in the map given, and return that map. Use `map[key] = val`. */
+@extern(fn: "nv_map_set_str")      pub pure fn mapSet(map: [str: str], key: str, val: str) → [str: str]

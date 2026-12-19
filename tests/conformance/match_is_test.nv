@@ -1,0 +1,7 @@
+sealed class Shape
+    Circle(radius: float)
+    Sq(side: float)
+fn main()
+    let s: Shape = Circle(2.0)
+    if s is Circle
+        print("yes")

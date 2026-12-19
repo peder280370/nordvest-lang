@@ -1,0 +1,9 @@
+// s[i, j] is the closed slice from i to j, as for an array.
+
+fn main()
+    let s = "HTTP/1.1 200 OK"
+    println(s[9, 11])
+    println(s[0, 3])
+    println(s[[0, 4[])
+    let xs = [10, 20, 30, 40]
+    println(xs[1, 2])

@@ -1,0 +1,10 @@
+// import resolves a module to a file next to the program: modsupport/shapes.nv.
+// Its pub declarations are usable by name and through the module's name.
+
+import modsupport.shapes
+
+fn main()
+    let v = Vec2(1.0, 2.0) + Vec2(3.0, 4.0)
+    println(v.x)
+    println(dot(v, v))
+    println(shapes.dot(v, Vec2(1.0, 0.0)))

@@ -1,0 +1,78 @@
+// Contracts and claims.
+//
+// `requires` says what a function needs from its caller and `ensures` what it
+// promises back; both are checked while the program runs, and a release build
+// (nv build --release) leaves them out. So are the clauses beside them:
+// `example` (a use that must hold, run by `nv test`), `old(e)` for the value on
+// entry, `invariant` and `decreases` on a loop, `invariant` on a class, `assert`.
+//
+// `∀` on a line of its own is a claim. It panics with a counterexample when it
+// is false, and over arbitrary<T>() it looks for the simplest one first.
+
+/** The largest r with r² ≤ n. */
+fn isqrt(n: int) → int
+    requires n ≥ 0
+    ensures result ^ 2 ≤ n ∧ n < (result + 1) ^ 2
+    example isqrt(99) == 9
+    var r = 0
+    while (r + 1) ^ 2 ≤ n
+        invariant r ^ 2 ≤ n
+        decreases n - r ^ 2
+        r = r + 1
+    → r
+
+/** The items in ascending order. */
+fn sorted(items: [int]) → [int]
+    ensures len(result) == len(items)
+    ensures ∀ i ∈ [1, len(result)[: result[i - 1] ≤ result[i]
+    var out = items.copy()
+    for i ∈ [1, len(out)[
+        invariant ∀ k ∈ [1, i[: out[k - 1] ≤ out[k]
+        var j = i
+        while j > 0 ∧ out[j - 1] > out[j]
+            let t = out[j]
+            out[j] = out[j - 1]
+            out[j - 1] = t
+            j = j - 1
+    → out
+
+/** Removes neighbours that are equal. The bug: it compares with the first item, not the previous one. */
+fn dedup(items: [int]) → [int]
+    var out: [int] = []
+    for x ∈ items
+        if len(out) == 0 ∨ x ≠ out[0]
+            out.push(x)
+    → out
+
+class Account(var balance: int)
+    invariant balance ≥ 0
+
+    pub fn withdraw(amount: int)
+        requires amount > 0
+        requires amount ≤ balance
+        ensures balance == old(balance) - amount
+        balance = balance - amount
+
+fn dedupLeavesNoEqualNeighbours()
+    ∀ xs ∈ arbitrary<[int]>(): ∀ i ∈ [1, len(dedup(xs))[: dedup(xs)[i - 1] ≠ dedup(xs)[i]
+
+// A law of the file: `nv test` runs it, as it runs the example above.
+∀ xs ∈ arbitrary<[int]>(): ∀ x ∈ xs: x ∈ sorted(xs)
+
+fn main()
+    print("isqrt(99) = {isqrt(99)}")
+    print(panicMessage(() → isqrt(-1)) ?? "no panic")
+
+    // Laws, tried on a hundred arbitrary values each.
+    ∀ n ∈ arbitrary<int>(): n < 0 ∨ isqrt(n * n) == n
+    ∀ xs ∈ arbitrary<[int]>(): sorted(sorted(xs)) == sorted(xs)
+    ∀ (xs, ys) ∈ arbitrary<([int], [int])>(): len(sorted(xs + ys)) == len(xs) + len(ys)
+    print("three laws hold")
+
+    // A law that does not hold: the report is the smallest input found.
+    print(panicMessage(dedupLeavesNoEqualNeighbours) ?? "no panic")
+
+    let account = Account(100)
+    account.withdraw(30)
+    print("balance {account.balance}")
+    print(panicMessage(() → account.withdraw(500)) ?? "no panic")

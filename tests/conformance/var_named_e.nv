@@ -1,0 +1,7 @@
+// A variable named e hides the constant, and can be assigned.
+fn main()
+    println(e > 2.7)
+    var e = 1.0
+    e += 0.5
+    e = e * 2.0
+    println(e)

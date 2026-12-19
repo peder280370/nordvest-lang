@@ -1,0 +1,29 @@
+// select takes a value from whichever channel has one, or times out.
+
+fn pick(a: Channel<int>, b: Channel<str>) → str
+    select
+        n from a:
+            → "int {n}"
+        s from b:
+            → "str {s}"
+        after 50ms:
+            → "timeout"
+
+fn poll(a: Channel<int>) → str
+    select
+        n from a:
+            → "got {n}"
+        default:
+            → "empty"
+
+fn main()
+    let a = Channel<int>(2)
+    let b = Channel<str>(2)
+    println(pick(a, b))
+    a.send(7)
+    println(pick(a, b))
+    b.send("hi")
+    println(pick(a, b))
+    println(poll(a))
+    a.send(9)
+    println(poll(a))

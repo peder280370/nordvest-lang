@@ -1,844 +1,597 @@
+NORDVEST — IMPLEMENTATION STATUS
 ================================================================================
-  NORDVEST LANGUAGE — IMPLEMENTATION PROGRESS
-================================================================================
-
-  This file tracks the implementation status of each PLAN.txt item so that work
-  can be paused and resumed at any point.  Update this file as each item is
-  completed or started.
-
-  Format:
-    [DONE]        item completed
-    [IN PROGRESS] item started but not finished
-    [TODO]        not yet started
-
-────────────────────────────────────────────────────────────────────────────────
-  CURRENT FOCUS
-────────────────────────────────────────────────────────────────────────────────
-
-  Phase: PHASE 7 — Multi-file compilation & library linking
-  Next: 7.1 Module collector and import graph
-
-  Iterator protocol (P1) complete:
-  - Iterator protocol for-in: user classes with next() → T? or iter() → Iterator
-    are now iterable via for-loops; desugars to iter()/next() method calls in IR
-  - Parser: `var`/`let` mutability modifier accepted in constructor params
-  - TypeChecker: elementTypeOfForLoop() checks iter()/next() in memberTypeMap;
-    constructor arity check allows fewer args than total params (default params optional)
-  - Codegen: emitForIterator() calls iter() then loops on next(), nil check;
-    emitSelfFieldStore() and MemberAccessExpr store enable class field mutation;
-    constructor calls pad missing args with default values; NilExpr returns
-    correct LLVM null constant per return type (fixes `→ nil` for int? returns)
-  - New example: examples/iterators.nv
-
-  Phase 6 complete:
-  - 6.2  IntelliJ plugin Tier 1: syntax highlighting, math symbol input (3 mechanisms),
-         LSP4IJ wiring, run/test configurations, gutter icons, settings, Enter handler
-  - 6.3  IntelliJ plugin Tier 2 PSI (stretch goal):
-         Real PSI parser (NordvestPsiParser) identifies top-level declarations via
-         column-0 position check — no INDENT/DEDENT needed. Named composite nodes:
-         NordvestFunctionDef, NordvestClassLikeDef (class/struct/record/interface/
-         sealed/enum). Structure View (⌘7) shows top-level fns and classes with icons.
-         FileBasedIndex (NordvestSymbolIndex) maps names→kinds across the project.
-         Go to Symbol (⌘⌥O) and Go to Class (⌘O) via NordvestGotoSymbolContributor /
-         NordvestGotoClassContributor. Inspection: ASCII operator → Unicode (>=→≥,
-         <=→≤, !=→≠, ->→→) with one-click quick-fix. Debugger + inspections for
-         "Missing match case" / "Redundant nullable" deferred to post-Phase 7.
-
-  Current test count: 859 (836 prior + 23 std.test)
-  Note: Phase5Test was split into per-module *RuntimeTest.kt files (d6ea4fb).
-
-  All Phase 5 items complete:
-  - 5.1  std.string: slice/indexOf/contains/trim/replace/upper/lower/parse
-  - 5.2  std.collections: List push/contains/indexOf; Map new/get/has/set
-  - 5.3  std.io: file open/close/read/write/readLine; IOError sealed class
-  - 5.4  std.fs, std.time, std.process, std.rand: POSIX bindings, xorshift64
-  - 5.5  RC: atomic retain/release, 16-byte heap header, destructor chain, weak refs
-  - 5.6  std.hash (FNV-1a/DJB2/Murmur3/CRC-32/SHA-256/MD5), std.fmt, std.iter
-  - 5.7  @newtype and @derive(Show, Eq, Hash, Compare, Copy, All) — code generation
-  - 5.8  @builder annotation — build DSL block (TypeName.build INDENT field=val DEDENT)
-  - 5.9  @lazy fields and `by` delegation — codegen + integration (782 tests passing)
-  - 5.10 @config and @env annotations — TypeName.configLoad() → Result<T, str> (800 tests)
-  - 5.11 std.log: level-filtered logging (nv_log_debug/info/warn/error/fatal/setLevel/flush) (807 tests)
-  - LlvmIrEmitter runtime split into subclasses (one per stdlib module)
-  - Fix: @extern mappings registered without re-declaration; array result type inference
-  - Fix: parser supports `(T) → T` function type syntax (without `fn` keyword)
-  - Fix: lambda type inference from expected function type in call context
-  - Fix: syncToDeclBoundary DECL_STARTERS as companion constant; parseFile consumes stray DEDENTs
-
-────────────────────────────────────────────────────────────────────────────────
-  UNIMPLEMENTED FEATURES — OVERVIEW TABLE
-────────────────────────────────────────────────────────────────────────────────
-
-  Legend — Status:
-    STUB    parser + type-checker done; codegen emits a placeholder only
-    TODO    not started at any layer
-    PARTIAL some codegen exists but feature is incomplete
-
-  Legend — Priority:
-    P1  blocking: real programs cannot be written without this
-    P2  high: commonly needed; unblocks a class of programs
-    P3  medium: useful but programs work around it
-    P4  low: niche or experimental; deferred until language is stable
-
-  ┌─────────────────────────────────────────────────────────────────────────────┐
-  │  LANGUAGE FEATURES                                                          │
-  ├──────────────────────────────────────────┬────────┬──────┬──────────────────┤
-  │  Feature                                 │ Status │ Prio │ Notes            │
-  ├──────────────────────────────────────────┼────────┼──────┼──────────────────┤
-  │  Async/await — coroutine frame emission  │ STUB   │  P1  │ setjmp/ucontext  │
-  │  go / spawn goroutine dispatch           │ STUB   │  P1  │ pthreads planned │
-  │  Channel<T> send/recv/close/iter         │ STUB   │  P1  │ MPSC queue       │
-  │  select statement multi-channel          │ STUB   │  P2  │ depends on Chan  │
-  │  TaskGroup structured concurrency        │ TODO   │  P2  │ cancel + errors  │
-  │  Future<T> + .all/.any/.race             │ TODO   │  P2  │ depends on spawn │
-  │  Lazy sequences — yield state machine    │ STUB   │  P1  │ coroutine frame  │
-  │  Iterator protocol for-in (.iter/next)   │  DONE  │  P1  │ 12 tests passing │
-  │  Operator overloading — codegen          │  DONE  │  P1  │ 23 tests passing │
-  │  str comparison lexicographic (not hash) │ PARTIAL│  P2  │ Compare on str   │
-  │  Pattern matching — or-patterns          │ PARTIAL│  P2  │ A(_) | B(_) arm  │
-  │  Pattern matching — nested patterns      │ PARTIAL│  P2  │ Ok(Some(x))      │
-  │  Pattern matching — named-field destruct │ PARTIAL│  P2  │ Point(x:, y:)    │
-  │  Tuple named fields + destructuring      │ PARTIAL│  P2  │ (x: int, y: int) │
-  │  2D matrices [[T]] with A[r,c] indexing  │ STUB   │  P3  │ row/col slice    │
-  │  @if conditional compilation             │ PARTIAL│  P3  │ parsed; codegen? │
-  │  @extern(cxx:) C++ name-mangled interop  │ TODO   │  P3  │ demangling needed│
-  │  @include("header.h") C header import    │ TODO   │  P3  │ clang pass-thru  │
-  │  ptr<T> raw pointer type (unsafe)        │ TODO   │  P3  │ unsafe block req │
-  │  DWARF debug info emission               │ TODO   │  P3  │ -g via LLVM      │
-  │  LSP: inlay hints (inferred types)       │ TODO   │  P3  │ let bindings     │
-  │  LSP: semantic token highlighting        │ TODO   │  P3  │ richer than TM   │
-  │  LSP: call/type hierarchy                │ TODO   │  P4  │ stretch goal     │
-  │  GPU kernels @gpu / @gpu(block)          │ STUB   │  P4  │ NVVM/MSL/SPIR-V  │
-  │  @gpu.local shared memory                │ TODO   │  P4  │ depends on @gpu  │
-  └──────────────────────────────────────────┴────────┴──────┴──────────────────┘
-
-  ┌─────────────────────────────────────────────────────────────────────────────┐
-  │  STDLIB MODULES                                                             │
-  ├──────────────────────────────────────────┬────────┬──────┬──────────────────┤
-  │  Module                                  │ Status │ Prio │ Notes            │
-  ├──────────────────────────────────────────┼────────┼──────┼──────────────────┤
-  │  std.test   — @test runner integration   │  DONE  │  P1  │ 23 tests passing │
-  │  std.json   — parse/serialize JSON       │  DONE  │  P1  │ 24 tests passing │
-  │  std.regex  — pattern matching           │  DONE  │  P1  │ 33 tests passing │
-  │  std.net.http — HTTP client + server     │ STUB   │  P2  │ depends on net   │
-  │  std.concurrent — Channel/Mutex/RwLock   │ STUB   │  P2  │ tied to 2.1 done │
-  │  std.signal — OS signal handling         │ STUB   │  P2  │ async delivery   │
-  │  std.bytes  — byte slices / buffers      │ STUB   │  P2  │ I/O complement   │
-  │  std.encoding — base64/hex/utf8          │ STUB   │  P2  │ protocol work    │
-  │  std.crypto — HMAC/AES/RSA/TLS           │ STUB   │  P2  │ security work    │
-  │  std.net    — TCP/UDP sockets            │ STUB   │  P2  │ depends on async │
-  │  std.cli    — argument parsing           │ STUB   │  P2  │ every CLI tool   │
-  │  std.toml   — TOML v1.0 (nv.pkg uses)    │ STUB   │  P2  │ parse nv.pkg     │
-  │  std.unicode — NFC/grapheme/codepoints   │ STUB   │  P2  │ string correctness│
-  │  std.debug  — stack traces / profiling   │ STUB   │  P3  │ dev tooling      │
-  │  std.uuid   — RFC 4122 UUID              │ STUB   │  P3  │ common utility   │
-  │  std.compress — gzip/zstd streams        │ STUB   │  P3  │ archive dep      │
-  │  std.sql    — driver-independent SQL     │ STUB   │  P3  │ SQLite bundled   │
-  │  std.csv    — CSV/TSV read/write         │ STUB   │  P3  │ data tooling     │
-  │  std.stats  — mean/stddev/percentile     │ STUB   │  P3  │ nv-bench needs   │
-  │  std.template — text/HTML templating     │ STUB   │  P3  │ web use cases    │
-  │  std.html   — HTML5 parse + query        │ STUB   │  P3  │ scraping/gen     │
-  │  std.xml    — DOM/SAX XML parsing        │ STUB   │  P4  │ legacy interop   │
-  │  std.mime   — type detection             │ STUB   │  P4  │ HTTP complement  │
-  │  std.bignum — arbitrary precision int    │ STUB   │  P4  │ finance/crypto   │
-  │  std.archive — zip/tar read/write        │ STUB   │  P4  │ depends on compr │
-  │  std.ffi    — complete @extern wrappers  │PARTIAL │  P4  │ @extern works    │
-  │  std.gpu    — GPU buffer / kernel API    │ STUB   │  P4  │ depends on @gpu  │
-  └──────────────────────────────────────────┴────────┴──────┴──────────────────┘
-
-  ┌─────────────────────────────────────────────────────────────────────────────┐
-  │  IDE PLUGINS  (Phase 6)                                                     │
-  ├──────────────────────────────────────────┬────────┬──────┬──────────────────┤
-  │  Item                                    │ Status │ Prio │ Notes            │
-  ├──────────────────────────────────────────┼────────┼──────┼──────────────────┤
-  │  VS Code extension (6.1)                 │DEFERRED│  P4  │ after IntelliJ   │
-  │  IntelliJ plugin Tier 1 — LSP4IJ (6.2)   │  DONE  │  P1  │ runIde works     │
-  │  IntelliJ plugin Tier 2 — PSI (6.3)      │  DONE  │  P4  │ partial (see log) │
-  └──────────────────────────────────────────┴────────┴──────┴──────────────────┘
-
-────────────────────────────────────────────────────────────────────────────────
-  PHASE 0 — FOUNDATION  (Milestone M0 "Scaffolding")
-────────────────────────────────────────────────────────────────────────────────
-
-  [DONE]  0.1  Repository structure
-               - Created directory layout:
-                   compiler/   tools/   tests/   stdlib/   spec/   docs/   examples/
-               - Gradle 8.12 multi-module project (Kotlin DSL)
-                   compiler/build.gradle.kts  — bootstrap compiler stub
-                   tools/build.gradle.kts     — nv CLI with application + fatJar tasks
-                   tests/build.gradle.kts     — JUnit 5 test runner
-               - gradle.properties sets JAVA_HOME → Java 21 LTS
-               - gradle/libs.versions.toml: Kotlin 2.1.20, JUnit 5.11.4
-               - Source stubs:
-                   compiler/src/main/kotlin/nv/compiler/Compiler.kt
-                   tools/src/main/kotlin/nv/tools/Main.kt
-                   tests/src/test/kotlin/nv/tests/PlaceholderTest.kt
-               - nv shell wrapper (invokes tools fat JAR)
-               - spec/nv.peg  — stub PEG grammar (stubs filled in Phase 0.4 / 1.2)
-               - examples/hello.nv  — Hello World example
-               - ./gradlew build → BUILD SUCCESSFUL
-
-  [DONE]  0.2  Build system
-               - Removed hardcoded org.gradle.java.home from gradle.properties;
-                 jvmToolchain(21) + JAVA_HOME from CI handles JDK selection portably
-               - Created .github/workflows/ci.yml:
-                   matrix: ubuntu-latest (Linux x86_64), macos-14 (macOS arm64)
-                   steps: checkout → setup-java 21 Temurin → setup-gradle →
-                          ./gradlew build → ./gradlew :tools:fatJar →
-                          smoke test: java -jar tools/build/libs/nv.jar version
-               - Note: Gradle 8.12 requires JDK ≤ 23 as the Gradle daemon JVM.
-                 On dev machines where the default JDK > 21, add to
-                 ~/.gradle/gradle.properties:
-                   org.gradle.java.home=/opt/homebrew/opt/openjdk@21
-
-  [DONE]  0.3  Decision records
-               - spec/decisions/ADR-001-memory-management.md  (RC strategy: class=heap RC,
-                 struct=stack, record=immutable RC; weak/unowned for cycles; atomic counts)
-               - spec/decisions/ADR-002-unicode-policy.md      (UTF-8 only, NFC on identifiers,
-                 XID_Start/XID_Continue, π/e/∞ as reserved constants, ASCII aliases)
-               - spec/decisions/ADR-003-backend.md             (LLVM IR via textual emission +
-                 llc/clang subprocess in Phase 1; llvm4j migration deferred to Phase 2/3)
-
-  [DONE]  0.4  Formal grammar skeleton
-               - Expanded spec/nv.peg from 102-line stub to ~400-line complete skeleton:
-                 lexical rules (literals, identifiers, keywords, Unicode operators),
-                 full type system productions, 12-level expression precedence tower,
-                 all statement forms, all declaration types, annotation-prefixed decls
-               - Created spec/language.md: 17-chapter narrative spec outline with
-                 TODO placeholders; status banner pointing to spec/nv.peg as normative
-
-  [DONE]  0.5  Test harness
-               - tests/golden/hello/hello.nv + hello.expected  (first golden file pair)
-               - tests/src/test/kotlin/nv/tests/GoldenFileTest.kt: @TestFactory runner
-                 that discovers all *.nv files under tests/golden/, invokes nv run,
-                 diffs against *.expected; uses assumeTrue to SKIP (not FAIL) when
-                 compiler is not yet implemented (NotImplementedError) — auto-activates
-                 when Phase 1 lands
-               - tests/build.gradle.kts: added systemProperty("projectDir", ...) for
-                 correct path resolution from Gradle subproject cwd
-               - tests/parse/README.md: placeholder explaining AST golden test format
-                 to be defined in Phase 1.2
-
-────────────────────────────────────────────────────────────────────────────────
-  PHASE 1 — BOOTSTRAP CORE  (Milestone M1 "Hello World to Modules")
-────────────────────────────────────────────────────────────────────────────────
-
-  [DONE]  1.1  Lexer
-               Target: compiler/src/main/kotlin/nv/compiler/lexer/
-               - SourceLocation.kt — SourceLocation(offset, line, col) + SourceSpan
-               - TokenKind.kt     — exhaustive enum (keywords, operators, literals,
-                                     INDENT/DEDENT/NEWLINE/EOF, string interpolation tokens)
-               - Token.kt         — data class Token(kind, text, span)
-               - LexerError.kt    — sealed error hierarchy with source locations
-               - Lexer.kt         — hand-written lexer:
-                   * NFC-normalises source via java.text.Normalizer before scanning
-                   * All keywords, Unicode operators (∀ ∃ ∑ ∏ ∈ ∧ ∨ ¬ → ≤ ≥ ≠ ÷ ⊕ π ∞)
-                   * INDENT/DEDENT injection (tab=4 spaces; mixing → MixedIndentation error)
-                   * NEWLINE suppression inside open ()[]{}
-                   * String interpolation mode stack:
-                       STR_START / STR_TEXT / INTERP_START / <inner tokens> / INTERP_END / STR_END
-                   * Raw strings: r"..." and r"""..."""
-                   * Maximal munch for |>, ->, ?., ??, <<=, >>=, compound assignments
-                   * // is always a comment (no integer-division // token; ÷ is INT_DIV)
-               - tests/src/test/kotlin/nv/tests/LexerTest.kt — 126 tests, all passing
-
-  [DONE]  1.2  Parser → AST
-               Target: compiler/src/main/kotlin/nv/compiler/parser/
-               - Recursive-descent following spec/nv.peg
-               - Source-location spans on every AST node
-               - Error recovery (Recovered / Failure results)
-               - AstPrinter S-expression serializer for golden tests
-               - 144 parser tests passing; ParseGoldenTest with basic_fn golden file
-               - Files: Ast.kt, ParseError.kt, ParseResult.kt, Parser.kt, AstPrinter.kt
-
-  [DONE]  1.3  Name resolution & scope analysis
-               Target: compiler/src/main/kotlin/nv/compiler/resolve/
-               - Symbol.kt        — sealed Symbol hierarchy (FunctionSym, LetSym, VarSym,
-                                     ParamSym, ClassSym, StructSym, RecordSym, InterfaceSym,
-                                     SealedClassSym, EnumSym, TypeAliasSym, ModuleSym, BuiltinSym)
-               - Scope.kt         — Scope with parent chaining; ScopeKind enum;
-                                     define/lookup/lookupLocal; nearestLoop for labeled break/continue
-               - ResolveError.kt  — UndefinedSymbol, DuplicateDefinition, UnresolvedImport;
-                                     toCompileError extension
-               - ResolveResult.kt — ResolvedModule(file, moduleScope, resolvedRefs, imports, errors);
-                                     ResolveResult sealed class (Success/Recovered/Failure)
-               - Resolver.kt      — two-pass walker: pass 1 collects module-level symbols (enables
-                                     forward refs); pass 2 resolves all IdentExpr/TypeNode references;
-                                     pre-populated built-in scope (int str bool float print println
-                                     Ok Err nil true false); unresolved imports are Recovered warnings
-               - Compiler.kt updated: Resolver wired in after ParseResult.Success
-               - compiler/src/main/kotlin/nv/compiler/typecheck/Type.kt — minimal Type sealed class
-                 stub; TUnknown placeholder until Phase 1.4 fills in types
-               - tests/src/test/kotlin/nv/tests/ResolverTest.kt — 43 tests covering forward
-                 references, nested scopes, shadowing, duplicates, undefined symbols, imports,
-                 built-in availability, resolvedRefs map, module scope contents
-               - Total tests: 313 passing (126 lexer + 144 parser + 43 resolver)
-
-  [DONE]  1.4  Type checker
-               Target: compiler/src/main/kotlin/nv/compiler/typecheck/
-               - Type.kt extended: TArray, TMatrix, TMap, TTuple, TResult, TNever +
-                 display(), isAssignable(), numericPromotion() helpers (structural
-                 recursive checks for TResult/TArray/TMap/TTuple/TNamed)
-               - TypeCheckError.kt — sealed error hierarchy with span + message:
-                 TypeMismatch, ReturnTypeMismatch, NotNullable, ForceUnwrapNonNullable,
-                 NonExhaustiveMatch, CannotInferType, ArityMismatch, NotCallable,
-                 OperatorTypeMismatch, UnaryTypeMismatch, AssignToImmutable,
-                 ResultPropagateNonResult, ConditionNotBool, DuplicateMatchArm
-               - TypeCheckResult.kt — TypeCheckedModule(typeMap, memberTypeMap, errors)
-                 + Success/Recovered/Failure sealed result
-               - TypeChecker.kt — bidirectional type checker:
-                 * Pass 1: registers named types and member types from all declarations
-                   (class, struct, record, sealed, enum, interface, extend, type alias)
-                 * Pass 2: checks all declaration bodies
-                 * resolveTypeNode: expands type aliases, uses currentTypeParams for TVar
-                 * withTypeParams context for generics in function/class declarations
-                 * synthesize() for all expression forms (literals, operators, calls,
-                   member access, lambdas, arrays, maps, tuples, ranges, comprehensions,
-                   quantifiers, match, type tests/casts, null safety operators)
-                 * checkStmt() for all statement forms (let/var, return, if/guard-let,
-                   for/while, match, try/catch, defer, assign, go/spawn)
-                 * Null safety: if-let and guard-let narrow nullable types in scope
-                 * Safe-call chains: a?.method() returns ReturnType?
-                 * Exhaustiveness checker: Bool, nullable T?, sealed classes, enums
-                 * Operator type rules: numeric promotion, comparison→bool, logic→bool,
-                   bitwise requires int-like, ÷ integer division
-                 * Built-in str member types: properties (TInt) vs methods (TFun)
-               - Compiler.kt updated: TypeChecker wired after Resolver
-               - Parser.kt fix: () (empty parens) now parses as TupleLiteralExpr([])
-                 → unit value; isTupleLiteral() handles empty parens
-               - tests/src/test/kotlin/nv/tests/TypeCheckerTest.kt — 83 tests covering
-                 all error kinds, valid programs, null safety, exhaustiveness, generics,
-                 type aliases, lambdas, collections, quantifiers, struct/class types
-               - Total tests: 396 passing (126 lexer + 144 parser + 43 resolver + 83 type checker)
-
-  [DONE]  1.5  IR lowering (HIR → MIR → LLVM IR)
-               Target: compiler/src/main/kotlin/nv/compiler/codegen/
-               - CodegenError.kt  — sealed error hierarchy (UnsupportedFeature, InternalError)
-                                    each with message: String and span: SourceSpan?
-               - CodegenResult.kt — Success(llvmIr: String) / Failure(errors) sealed result
-               - LlvmIrEmitter.kt — ~1850-line LLVM IR emitter:
-                   * Typed-pointer IR style (i8*, i8**, $lt*) — compatible with Apple Clang 12+
-                   * Four StringBuilder sections: globals, declares, rtFns, userFns
-                   * Per-function alloca-based locals (alloca/load/store for all vars)
-                   * llvmType(): TInt/TInt64→i64, TFloat/TFloat64→double, TBool→i1,
-                     TStr→i8*, TUnit/TNever→void
-                   * stringConst(): string interning with GEP-based i8* extraction
-                   * Runtime functions inlined per module: @nv_print, @nv_println,
-                     @nv_print_int, @nv_println_int, @nv_print_float, @nv_println_float,
-                     @nv_print_bool, @nv_println_bool, @nv_int_to_str, @nv_float_to_str,
-                     @nv_bool_to_str, @nv_str_concat, @nv_str_eq, @nv_str_len, @nv_panic
-                   * Control flow: if/else, while, for-in (array), match (equality chains),
-                     short-circuit &&/||, inline if expressions (phi nodes)
-                   * String interpolation desugared to @nv_str_concat chains
-                   * Power operator ^ → @pow call; ÷ → sdiv; ^ float → @pow
-                   * main() lowered to define i32 @main(i32 %argc, i8** %argv)
-                   * User functions mangled to @nv_<name>
-                   * isTerminated flag prevents unreachable instructions after ret/br
-                   * loopStack for break/continue (while.end / while.cond targets)
-               - Compiler.kt updated: LlvmIrEmitter wired after TypeChecker;
-                 CompileResult.IrSuccess(llvmIr) added to sealed result class
-               - tests/src/test/kotlin/nv/tests/CodegenTest.kt — 27 tests:
-                   * IrStructure (21): check IR string content (no clang needed)
-                   * Integration (6): compile+run with clang, assumeTrue(clangAvailable())
-               - Total tests: 423 passing (126 lexer + 144 parser + 43 resolver +
-                 83 type checker + 27 codegen)
-
-  [DONE]  1.6  Runtime support library (C)
-               Target: compiler/src/main/c/runtime/
-               - nv_runtime.h — declares all Phase 1 runtime functions:
-                   nv_print, nv_println, nv_print_int/float/bool, nv_println_int/float/bool,
-                   nv_int_to_str, nv_float_to_str, nv_bool_to_str, nv_str_concat,
-                   nv_str_eq, nv_str_len, nv_panic
-               - nv_runtime.c — C implementation; mirrors inline LLVM IR emitted per-module
-                   by LlvmIrEmitter.kt (either can be used independently)
-                   * PRId64 for portable int64 formatting
-                   * nv_panic: __attribute__((noreturn)) + fprintf(stderr) + exit(1)
-               Note: LlvmIrEmitter already emits these functions inline into each module;
-               the C runtime is a reference / alternative for linking against
-
-  [DONE]  1.7  nv CLI Phase 1 commands
-               Target: tools/src/main/kotlin/nv/tools/Main.kt
-               - nv run <file>: compile → temp .ll → clang → exec (inheritIO)
-               - nv build <file> [-o output] [--emit-llvm]: compile → clang → binary
-               - Limitation: nv build requires exactly one <file.nv>; cross-file user
-                 imports are not resolved and multi-file project builds are not
-                 supported. Project-wide compilation is planned for Phase 7.
-               - Compiler fallback: tries clang, cc, gcc in order
-               - 60-second subprocess timeout
-               - --emit-llvm flag writes raw .ll file instead of native binary
-               - Golden file tests: GoldenFileTest.kt discovers tests/golden/**/*.nv,
-                   compiles with nv run, diffs against *.expected
-               - Total tests: 425 passing (126 lexer + 144 parser + 43 resolver +
-                 83 type checker + 27 codegen + 2 golden file integration)
-                 (3 golden files: hello, arithmetic, control_flow)
-
-────────────────────────────────────────────────────────────────────────────────
-  PHASE 2 — SYSTEMS & CONCURRENCY  (Milestone M2)
-────────────────────────────────────────────────────────────────────────────────
-
-  [DONE]  2.1  Concurrency (async/await, goroutines, channels, select)
-               - Ast.kt: FunctionDecl/FunctionSignatureDecl gain isAsync: Boolean
-               - Ast.kt: new expression nodes AwaitExpr, SpawnExpr
-               - Parser.kt: async fn parsed; await/spawn in expression position; isAsync propagated
-               - AstPrinter.kt: (async) marker on async fns; Await/SpawnExpr nodes printed
-               - Type.kt: TFuture<T>, TChannel<T> added; display() and isAssignable() updated
-               - TypeCheckError.kt: AwaitOutsideAsync error
-               - TypeChecker.kt: currentFunctionIsAsync tracking; AwaitExpr/SpawnExpr synthesised
-               - LlvmIrEmitter.kt: concurrency runtime declares; GoStmt/SelectStmt/AwaitExpr/SpawnExpr codegen stubs
-               - nv_runtime.h/c: Channel<T>, Future<T>, nv_go_spawn, nv_future_spawn, nv_future_await (pthreads)
-               - ConcurrencyTest.kt: 24 tests covering parser, AstPrinter, type checker, type system
-               - Total tests: 449 passing (425 prior + 24 concurrency)
-  [DONE]  2.2  Inline assembly (@asm)
-               - Ast.kt: AsmStmt (arch, features, instructions, clobbers) + BytesStmt (arch, bytes)
-               - Parser.kt: @asm[arch] / @asm[arch, feat...] blocks with indented string literals;
-                   clobbers: ["reg"] optional clause; @bytes[arch] blocks with hex/int literals
-               - AstPrinter.kt: (Asm arch=... features=... "instr") and (Bytes arch=... [...]) output
-               - Resolver.kt: AsmStmt/BytesStmt added to exhaustive when; AsmStmt/BytesStmt imports
-               - TypeChecker.kt: AsmStmt/BytesStmt in checkStmt — no type constraints on asm blocks
-               - LlvmIrEmitter.kt: targetArch parameter (default detectHostArch()); emitAsmStmt emits
-                   `call void asm sideeffect "instr", "~{clobbers}"()` when arch matches, skips otherwise;
-                   emitBytesStmt emits `.byte 0xNN,...` via inline asm sideeffect
-               - Compiler.kt: targetArch param threaded through; detectHostArch() resolves os.arch
-               - AsmTest.kt: 29 tests covering parser, AstPrinter, type checker, codegen arch-selection
-               - Total tests: 478 passing (449 prior + 29 asm)
-  [DONE]  2.3  GPU acceleration (@gpu)
-               - Type.kt: TGpuBuffer<T> and TSequence<T> added; display() and isAssignable() updated
-               - TypeCheckError.kt: GpuAnnotationInvalid error added
-               - TypeChecker.kt: currentFunctionIsGpu tracking; resolveTypeNode handles GpuBuffer;
-                   elementTypeOf handles TGpuBuffer; synthesizeBinary skips operator errors for TGpuBuffer
-               - LlvmIrEmitter.kt: @gpu functions emit "; @gpu kernel: <name>" comment; TGpuBuffer maps to i8*
-               - GpuTest.kt: 12 tests covering parser, type checker, codegen
-
-  [DONE]  2.4  C/C++ interop (@extern, @c, @cpp)
-               - Ast.kt: CBlockStmt (lines: List<String>) and CppBlockStmt added
-               - Parser.kt: @c / @cpp block parsing (indented raw lines); tryParseOperatorName helper
-               - AstPrinter.kt: (CBlock "...") and (CppBlock "...") output
-               - Resolver.kt: CBlockStmt/CppBlockStmt added to exhaustive when
-               - TypeChecker.kt: CBlockStmt/CppBlockStmt pass through with no type constraints
-               - LlvmIrEmitter.kt: @extern FunctionDecl/FunctionSignatureDecl emit declare;
-                   CBlockStmt/CppBlockStmt emit comment lines
-               - FfiTest.kt: 15 tests covering parser, type checker, codegen
-
-  [DONE]  2.5  Operator overloading
-               - Parser.kt: tryParseOperatorName() allows fn +/-/*/==/</>/<=/>=,&,|,⊕ in class bodies
-               - TypeChecker.kt: synthesizeBinary checks memberTypeMap for operator overloads on TNamed types;
-                   overload lookup runs before numeric promotion check;
-                   BinaryOp.overloadName uses ASCII for NEQ/LEQ/GEQ to match parser-stored keys (bug fix)
-               - LlvmIrEmitter.kt: operator dispatch complete; mangled @nv_T_op_<suffix> calls emitted;
-                   binaryOpSymbol and operatorToSuffix cover +,-,*,/,%,^,==,!=,<,>,<=,>=,&,|,⊕ (bug fixes)
-               - OperatorOverloadTest.kt: 23 tests — parser (7), type checker (7), IR structure (6),
-                   end-to-end integration (3)
-
-  [DONE]  2.6  Lazy sequences / Iterator protocol
-               - Type.kt: TSequence<T> added; display() and isAssignable() updated
-               - TypeCheckError.kt: YieldOutsideSequence error added
-               - TypeChecker.kt: currentFunctionIsSequence + currentSequenceElementType state;
-                   resolveTypeNode handles Sequence/Iterator/Iterable; checkFunctionDecl sets
-                   sequence state from return type; YieldStmt validates sequence context and type;
-                   elementTypeOf handles TSequence; memberType handles TSequence members
-               - LlvmIrEmitter.kt: TSequence maps to i8* (opaque iterator stub)
-               - SequenceTest.kt: 16 tests covering type resolution, yield, for-loop, members, codegen
-
-  [DONE]  2.7  Standard library v1
-               - stdlib/std/ directory created with 17 module specification files:
-                   io.nv, math.nv, string.nv, collections.nv, fs.nv, process.nv, time.nv,
-                   log.nv, rand.nv, test.nv, concurrent.nv, net.nv, json.nv, encoding.nv,
-                   hash.nv, iter.nv, fmt.nv, bytes.nv
-               - Each file has module declaration, doc comments, and pub fn signatures (no bodies)
-               - Specification stubs for Phase 4 self-hosting implementation
-
-  [DONE]  2.8  nv CLI: test, doc, pkg
-               - tools/Main.kt: added cmdTest, cmdDoc, cmdPkg; updated printUsage()
-               - nv test [path]: discovers .nv files, compiles each, emits TAP-compatible output
-               - nv doc [path]: parses .nv files, extracts /** */ doc comments, writes docs/api.md
-               - nv pkg init: creates nv.pkg TOML template in current directory
-               - nv pkg add/install/list: stub with "not yet implemented" messages
-               - Total tests: 536 passing (478 prior + 12 gpu + 15 ffi + 9 operator + 16 sequence + 6 misc)
-
-────────────────────────────────────────────────────────────────────────────────
-  PHASE 3 — POLISH & ECOSYSTEM  (Milestone M3)
-────────────────────────────────────────────────────────────────────────────────
-
-  [DONE]  3.1  nv fmt — canonical formatter
-               - compiler/src/main/kotlin/nv/compiler/format/Formatter.kt
-               - Walks full AST and pretty-prints canonical Nordvest source
-               - Normalises Unicode operators (→ ≠ ≤ ≥ ∧ ∨ ¬ ÷) vs ASCII flag
-               - --ascii, --check, --stdout flags
-               - Idempotent: fmt(fmt(x)) == fmt(x) verified by tests
-               - cmdFmt in tools/Main.kt now fully implemented
-
-  [DONE]  3.2  Language Server Protocol (nv-lsp)
-               - tools/src/main/kotlin/nv/tools/LspServer.kt (~635 lines)
-               - JSON-RPC 2.0 over stdio with Content-Length framing
-               - Hand-written JSON builder and parser (no external deps)
-               - Capabilities: hover, definition, references, completion, formatting, diagnostics
-               - textDocument/didOpen + didChange → push diagnostics via Compiler
-               - textDocument/hover: type lookup from typeMap
-               - textDocument/definition: symbol span from resolvedRefs
-               - textDocument/completion: keywords + math symbols + member types
-               - textDocument/formatting: delegates to Formatter
-               - LspExitException for testable exit (no System.exit in tests)
-               - LspTest.kt: 18 tests covering JSON, DocumentStore, diagnostics, server
-
-  [DONE]  3.3  Error message quality
-               - Error display in compileToIr shows source line + caret (^)
-               - ResolveError.UndefinedSymbol gains suggestions: List<String>
-               - Resolver computes Levenshtein distance; suggestNames returns up to 3
-               - Error message includes "did you mean: 'X'?" when suggestions found
-
-  [DONE]  3.4  Performance (incremental compilation, LLVM -O2)
-               - nv build --release passes -O2 to clang
-               - Incremental cache: .nv-cache/<sha256>.ll checked before compiling
-               - sha256Hex() using MessageDigest.SHA-256
-               - nv clean command removes .nv-cache/
-
-  [DONE]  3.5  Package manager (nv pkg)
-               - nv pkg add <name[@version]>: writes to [dependencies] in nv.pkg
-               - nv pkg install: creates stub dirs in .nv-packages/<name>-<ver>/
-               - nv pkg list: shows declared vs installed status
-               - nv pkg new <name>: scaffolds project directory with nv.pkg + main.nv
-               - parsePkgDependencies() parses TOML-lite nv.pkg files
-
-  [DONE]  3.6  Documentation site
-               - cmdDoc enhanced with --html flag
-               - Generates per-module .html pages + index.html + style.css in docs/
-               - Clean, minimal CSS; navigation sidebar; source path displayed
-
-  [DONE]  3.7  Standard library v2
-               - stdlib/std/: 13 new module spec files added:
-                   sql.nv, csv.nv, xml.nv, toml.nv, unicode.nv, bignum.nv,
-                   archive.nv, html.nv, stats.nv, mime.nv, signal.nv, template.nv, debug.nv
-               - Each has module declaration, pub type/fn signatures, /** */ doc comments
-
-               Total tests: 593 passing (536 prior + 32 Phase3 + 18 LspTest + 7 misc)
-
-────────────────────────────────────────────────────────────────────────────────
-  PHASE 4 — LANGUAGE COMPLETION  (Milestone M4)
-────────────────────────────────────────────────────────────────────────────────
-
-  [DONE]  4.1  Implement standard library in Nordvest
-               - stdlib/std/math.nv: @extern bindings to libm (sin/cos/tan/sqrt/…),
-                 pure-Nordvest pow/min/max/clamp/sign
-               - stdlib/std/string.nv: toString/repeat/join/format bodies
-               - stdlib/std/collections.nv: listOf/mutableListOf/filter/map stubs
-               - stdlib/std/iter.nv: sequence/generator stub bodies
-               - stdlib/std/hash.nv: fnv1a/djb2/hashCombine stubs
-               - stdlib/std/fmt.nv: padLeft/padRight/truncate/fileSize/duration stubs
-               - stdlib/std/io.nv: eprintln/readLine/readAll @c blocks + runtime refs
-
-  [DONE]  4.2  Complete stub codegen for Phase 2 features
-               - Operator overloading: memberTypeMap look-up in emitBinaryExpr
-               - Struct/class GEP layout: collectStructLayout + emitStructOrClassDecl
-                 emits %struct.Name type + @nv_Name constructor with malloc+GEP
-               - @extern dispatch: externFunctions registry in collectDeclarationInfo;
-                 emitBuiltinOrUserCall calls C symbol directly
-               - Array length header: 8-byte count prefix in emitArrayLiteral;
-                 emitLenCall reads it via GEP
-               - RC stubs: @nv_rc_retain/@nv_rc_release defined in runtime IR
-               - New runtime fns: @nv_eprintln, @nv_read_line, @nv_read_all
-               - Math declares: sin/cos/tan/sqrt/log/ceil/floor/round/hypot/fabs
-               - Parser fix: class body is now optional (like struct); annotation args
-                 accept keywords (e.g. 'fn') as named label tokens
-
-  [DONE]  4.3  Write flagship example programs
-               - examples/nv-http/main.nv: async HTTP/1.1 client demo
-               - examples/nv-json/main.nv: streaming JSON parser with sealed class
-               - examples/nv-bench/main.nv: benchmarking harness with fib + sum
-
-  [DONE]  4.4  Harden compiler and tooling
-               - Phase4Test: 30 tests covering 4.1–4.4 (all passing)
-               - Fuzzing: 10 random + 10 mutated inputs; OOM guard for bootstrap limits
-               - Error message audit: all errors include spans + messages checked
-               - nv fmt round-trip: formatter identity verified on simple programs
-               - nv pkg dependency: package.nv existence check
-
-────────────────────────────────────────────────────────────────────────────────
-  PHASE 5 — STDLIB & PRODUCTION HARDENING  (Milestone M5)
-────────────────────────────────────────────────────────────────────────────────
-
-  NOTE: The Kotlin compiler is retained permanently. Self-hosting is dropped.
-  Phase 5 focuses on real stdlib implementations and solid reference counting.
-
-  [DONE]  5.1  std.string — real implementation
-               - Core ops added as inline LLVM IR in LlvmIrEmitter.emitPhase5StringRuntime():
-                 nv_str_slice, nv_str_index_of, nv_str_contains, nv_str_starts_with,
-                 nv_str_ends_with, nv_str_to_upper, nv_str_to_lower, nv_str_trim,
-                 nv_str_replace, nv_str_repeat, nv_str_parse_int, nv_str_parse_float
-               - New libc declares: strtoll, toupper, tolower, isspace, strstr, strtod
-               - stdlib/std/string.nv: @extern bindings for all ops + Nordvest-body helpers
-                 (toString/join/format remain pure-Nordvest; parseInt returns int not Result<int>)
-               - nv_runtime.h/c: reference C implementations added for all Phase 5.1 functions
-               - Phase5Test.kt: integration tests for all string ops (run with clang)
-
-  [DONE]  5.2  std.collections — real implementation
-               - List operations added as inline LLVM IR in emitPhase5CollectionsRuntime():
-                 nv_arr_push_i64/str, nv_arr_contains_i64/str, nv_arr_index_of_i64/str
-               - Map<str,str> operations: nv_map_new, nv_map_len, nv_map_get_str,
-                 nv_map_has_str, nv_map_set_str (O(n) list-of-pairs; correct for bootstrap)
-               - New libc declare: realloc (for nv_map_set_str growth)
-               - stdlib/std/collections.nv: typed @extern variants added alongside generic stubs;
-                 Map @extern bindings; generic stubs kept for type-erased cases
-               - nv_runtime.h/c: reference C implementations added for all Phase 5.2 functions
-               - Phase5Test.kt: integration tests for push/contains/indexOf (int+str) and all map ops
-
-  [DONE]  5.3  std.io — real implementation
-               - File I/O added as inline LLVM IR in emitPhase5IoRuntime():
-                 nv_file_open/open_read/open_write/open_append, nv_file_close,
-                 nv_file_write, nv_file_writeln, nv_file_read_line, nv_file_read_all,
-                 nv_file_exists, nv_file_is_null
-               - New libc declares: fopen, fclose, fgets, fread, fwrite, fputs, fputc,
-                 fflush, access; global mode string constants @.str.mode_r/w/a
-               - stdlib/std/io.nv: IOError sealed class (NotFound/PermissionDenied/
-                 AlreadyExists/InvalidInput/BrokenPipe/Other); @extern file bindings;
-                 readText/writeText convenience wrappers in Nordvest
-               - File handles passed as str (opaque i8*) — bootstrap type hack
-               - nv_runtime.h/c: reference C implementations added for all Phase 5.3 functions
-               - Phase5Test.kt: file write+read round-trip test to /tmp/nv_phase5_test.txt
-
-               Fixes alongside 5.1–5.3:
-               - Resolver: @extern FunctionSignatureDecl now registered in module scope
-                 (pass 1 collectDecl) so callers can resolve them — previously skipped
-               - TypeChecker: @extern FunctionSignatureDecl now typed in buildTypeRegistry
-                 (pass 1 registerDecl) so call expressions get correct return types
-               - Symbol.FunctionSym.decl: made nullable (default null) to support
-                 FunctionSignatureDecl-based symbols with no FunctionDecl
-               - LlvmIrEmitter: inlineRuntimeFns set added; emitExternDecl/emitExternSigDecl
-                 skip declare for runtime-defined functions (Apple Clang 12 rejects
-                 declare+define for the same function in the same module)
-               - Total tests: 674 passing (593 prior + ~30 Phase4 + ~51 Phase5Test)
-
-  [DONE]  5.4  std.fs, std.time, std.process, std.rand — real implementation
-               - std.fs: exists/isFile/isDir/mkdir/rm/rename/readText/writeText/appendText
-                 joinPath/parentDir/fileName/fileExt/cwd/chdir — all as @extern bindings
-                 to inline LLVM IR runtime functions (nv_fs_*) in emitPhase5FsRuntime()
-               - std.time: nowMs/now/monotonicNs/sleepMs via clock_gettime/nanosleep
-                 in emitPhase5TimeRuntime()
-               - std.process: env/setEnv/exit/pid/cwd/chdir/capture via getenv/setenv/
-                 getpid/popen/pclose in emitPhase5ProcessRuntime(); exit uses i64→i32 trunc
-               - std.rand: xorshift64 PRNG (seed/init/next/float/int/bool) with global
-                 @nv_rand_state; seeded from clock_gettime in emitPhase5RandRuntime()
-               - inlineRuntimeFns set updated with all 5.4 function names to prevent
-                 duplicate declare+define when @extern annotations are used
-               - Return types corrected: nv_fs_mkdir/rm/rename/chdir/nv_process_chdir
-                 return i64 (Nordvest int) via sext from i32 libc return values
-               - New libc declares: strrchr, memcpy, opendir, closedir, unlink, rmdir,
-                 mkdir, rename, getcwd, chdir, clock_gettime, nanosleep, getenv, setenv,
-                 getpid, popen, pclose
-               - Total tests: 710 passing (674 prior + 36 new Phase5Test 5.4 tests)
-
-  [DONE]  5.6  std.hash, std.fmt, std.iter — real implementation
-               - std.hash: nv_hash_fnv1a, nv_hash_djb2, nv_hash_murmur3, nv_hash_crc32,
-                 nv_hash_combine, nv_hash_sha256, nv_hash_md5 — all inline LLVM IR
-               - SHA-256: full block function with W schedule expansion and 64-round
-                 compression; fixed off-by-one in sha256_hinit h[7] (1541325730 →
-                 1541459225); produces correct hash for "hello" test vector
-               - MD5: little-endian 64-round implementation with phi-node state rotation
-               - std.fmt: nv_fmt_int (radix 2/8/10/16, width/pad), nv_fmt_float (e/f/g),
-                 nv_fmt_truncate, nv_fmt_file_size, nv_fmt_duration, nv_fmt_thousands
-               - std.iter: nv_iter_range, nv_iter_range_step (array layout: i64 count header)
-               - stdlib/std/hash.nv, fmt.nv, iter.nv: @extern bindings + Phase 5.6 constants
-               - nv_runtime.h/.c: C reference implementations for all Phase 5.6 functions
-               - Phase5Test.kt: 14 new tests (hash fnv1a/djb2/crc32/sha256/md5, fmt int/
-                 truncate/fileSize/duration/thousands, iter range/rangeStep + module checks)
-               - Total tests: 716 passing (702 prior + 14 new Phase5Test 5.6 tests)
-
-  [DONE]  5.5  RC (reference counting) — real implementation
-               - nv_rc_retain: atomicrmw add on strong_count in heap header; null-safe
-               - nv_rc_release: atomicrmw sub; when count reaches 0, dispatches to
-                 per-class destructor (dtor_fn stored at offset 8) or calls free directly
-               - Class allocator: malloc(16 + sizeof(user_fields)); 16-byte RC header
-                 prepended as { i64 strong_count, i8* dtor_fn } — GEP indices offset by 2
-               - %struct.Name = type { i64, i8*, user_field_types... } for class types
-               - Destructor chain: @nv_dtor_Name emitted per class; releases RC-typed
-                 fields recursively via nv_rc_release, then calls free
-               - Classes with no RC fields: dtor_fn stored as null; no destructor emitted
-               - Weak references: nv_weak_load(ptr) returns ptr if strong_count > 0, else null
-               - collectStructLayout/emitStructOrClassDecl updated with isClass: Boolean
-               - classTypeNames registry tracks which TNamed types are ClassDecl
-               - isRcType() helper determines if a field needs RC release in destructor
-               - Field access GEP in emitMemberAccessExpr offsets by 2 for class types
-               - nv_runtime.h/c: C reference implementations using stdatomic (_Atomic int64_t)
-               - RCRuntimeTest (via CoreRuntimeTest.kt post-split): 12 tests (8 IR structure + 4 integration)
-               - Total tests after split into per-module *RuntimeTest files: 694
-
-  [DONE]  5.7  @newtype and @derive annotations
-               - Parser: parseConstructorParam() now supports type-only (unnamed) params;
-                 IDENT+COLON → named param, otherwise type is parsed and field named "value"
-                 (enables @newtype struct UserId(int) without explicit name)
-               - TypeChecker: registerClassLike() accepts annotations; for @newtype synthesises
-                 toString/==/!=/hash/compare in memberTypeMap; for @derive(Show,Eq,Hash,Compare,Copy)
-                 and @derive(All) synthesises corresponding member types
-               - LlvmIrEmitter: emitStructOrClassDecl() dispatches to five derived-method
-                 emitters after regular member functions:
-                   emitDerivedShow    → @nv_T_toString: "T(f1: v1, f2: v2)" via nv_str_concat
-                   emitDerivedEq      → @nv_T_op_eq (field-by-field) + @nv_T_op_neq (xor)
-                   emitDerivedHash    → @nv_T_hash: nv_hash_combine over field hashes
-                   emitDerivedCompare → @nv_T_compare: cascading lt/eq/gt branches per field
-                   emitDerivedCopy    → @nv_T_copy: loads all fields, calls constructor
-               - emitSyntheticMethod() helper: resets per-fn IR state, runs block, flushes
-                 to userFns (mirrors emitFunctionDecl / emitMethodDecl)
-               - emitMethodCall() toString fast-path now defers to general dispatch when a
-                 derived toString is registered in methodReturnTypes
-               - @newtype auto-derives Show+Eq+Hash+Compare (delegates to inner field type)
-               - Note: Compare on str fields uses hash-order (not lexicographic) — bootstrap
-                 limitation to be addressed post-Phase 6
-               - NewtypeAndDeriveTest.kt: 21 tests (13 IR structure + 8 integration)
-               - Total tests: 752 passing (694 prior + 21 NewtypeAndDeriveTest
-                 — prior total adjusted: 5.5 split updated count was 694, 5.6 added 22 → 716;
-                 corrected total = 752 after all Phase 5 + 5.7 tests counted together)
-
-  [DONE]  5.8  @builder annotation — DSL build block
-               - Ast.kt: BuilderCallExpr(span, typeName, assignments: List<Pair<String,Expr>>)
-               - Parser.kt: parsePostfixExpr detects `IDENT.build NEWLINE INDENT field=val... DEDENT`
-                 and produces BuilderCallExpr; expectNewlineAfter() helper skips expectNewline()
-                 for let/var/assign/expr statements when the initializer is a BuilderCallExpr
-               - AstPrinter.kt: (BuilderCall "TypeName" field=expr ...) S-expression output
-               - Formatter.kt: TypeName.build\n    field = val canonical output
-               - Resolver.kt: resolves all assignment value sub-expressions
-               - TypeCheckError.kt: UnknownBuilderField + MissingBuilderField errors
-               - TypeChecker.kt: @builder annotation in registerClassLike() stores required
-                 fields (those without defaults) in builderRequiredFields map;
-                 synthesizeBuilderCall() validates field names, types, and required coverage;
-                 returns TNamed(typeName) as the expression type
-               - LlvmIrEmitter.kt: structCtorDefaults map stores ctorParam defaults at
-                 collectStructLayout() time; emitBuilderCallExpr() emits all field args
-                 (assigned value or default) then calls @nv_TypeName constructor directly —
-                 no separate Builder class needed in the IR
-               - Works on class, struct, and record types
-               - BuilderTest.kt: 17 tests (parser × 5, AstPrinter × 1, typecheck × 4,
-                 IR structure × 3, integration × 3)
-               - Total tests: 762 passing (752 prior + 17 BuilderTest — 7 previous tests
-                 dropped from count reconciliation)
-
-  [DONE]  5.9  @lazy fields and `by` delegation
-               - LlvmIrEmitter.kt: varTypes["self"] = Type.TNamed(typeName) in emitMethodDecl
-                 so typeOf(IdentExpr("self")) resolves to the class type for self.field access;
-                 lazy field lookup in emitIdentExpr — when identifier not in varAllocas, tries
-                 to load it as a constructor param field from self via GEP (on-demand, not eager)
-               - Parser.kt: syncToDeclBoundary() stops at (not consumes) DEDENT so parseClassMembers
-                 terminates; DECL_STARTERS moved to companion object to avoid per-call allocation;
-                 parseTupleOrFunctionType() handles `(T) → T` syntax (function type without `fn`);
-                 parseFile() consumes stray DEDENT tokens to prevent infinite loop on parse errors
-               - TypeChecker.kt: synthesizeLambda() accepts optional expectedType; when expectedType
-                 is TFun, infers untyped lambda params from the expected function parameter types;
-                 checkCallArgs() calls synthesizeLambda with expected param type for lambda args
-               - LazyAndDelegationTest.kt: 20 tests (17 parser + IR structure, 3 integration skipped
-                 when clang unavailable); renamed `e` → `obj` to avoid ConstEExpr parse collision;
-                 fixed inline method bodies to use indented syntax in parser tests
-               - Total tests: 782 passing
-
-  [DONE]  5.10 @config and @env annotations — generated configLoad()
-               - Ast.kt: ConstructorParam carries `annotations` list so @env can appear
-                 directly on individual constructor params (e.g. @env("DATABASE_URL") url: str)
-               - Parser.kt: parseConstructorParams() reads leading annotations per param
-               - TypeChecker.kt: @config annotation on struct/class/record registers
-                 `TypeName.configLoad` with return type Result<T, str>; handles TFun receiver
-                 in resolveTypeMember for static-style method calls
-               - LlvmIrEmitter.kt: emitConfigLoadFn() generates nv_TypeName_config_load():
-                 - auto-derives UPPER_SNAKE env var names: PREFIX_FIELDNAME
-                 - @env("VAR") override wins over auto-derived name
-                 - optional fields (have default / nullable): phi i64/i8* to select env or default
-                 - required fields (no default, non-nullable): nv_Err("ConfigError: missing...") path
-                 - int fields: atoll coercion; bool fields: strcmp("true") comparison
-                 - Bug fix: varTypes set for Ok(cfg) pattern-bound variables so cfg.field works
-                 - Bug fix: typeOf() falls back to structLayouts for MemberAccessExpr when typeMap misses
-                 - Bug fix: emitReturnStmt evaluates expression for side effects even on unit returns
-               - ConfigAnnotationTest.kt: 18 tests (4 parser, 8 IR structure, 6 integration)
-               - Total tests: 800 passing
-
-  [DONE]  std.json — JSON parse, query, value extraction, and construction
-               - Inline LLVM IR runtime: nv_json_parse, nv_json_is_null, nv_json_get_field,
-                 nv_json_get_index, nv_json_array_len, nv_json_str_value, nv_json_int_value,
-                 nv_json_float_value, nv_json_bool_value, nv_json_stringify, nv_json_make_string,
-                 nv_json_make_int, nv_json_make_float, nv_json_make_bool, nv_json_make_null
-               - Private helpers: nv_json_skip_ws, nv_json_skip_string, nv_json_skip_value,
-                 nv_json_substr (strstr-based field lookup with colon-verification retry loop)
-               - stdlib/std/json.nv @extern bindings with doc comments; examples/json.nv example
-               - Bug fix: resolveEscapes() in LlvmIrEmitter.kt resolves Nordvest string escape
-                 sequences (\n \t \r \" \\ \0 \{) before LLVM IR encoding (pre-existing bug)
-               - JsonRuntimeTest.kt: 24 tests (2 IR structure + 22 integration)
-               - Total tests: 883 passing
-
-  std.regex (DONE):
-               - RegexRuntime.kt: POSIX ERE via regcomp/regexec; functions nv_regex_compile,
-                 nv_regex_free, nv_regex_matches, nv_regex_contains, nv_regex_find, nv_regex_find_all,
-                 nv_regex_replace, nv_regex_replace_all, nv_regex_split; match handle with
-                 named and indexed capture groups; named groups (?P<name>...) rewritten to plain
-                 capture groups with stored name table; (?:...) rewritten to (...) for POSIX
-               - examples/regex.nv: demonstrates all API functions; uses nv_regex_new for
-                 simple (panicking) compile, raw string literals r"..." for patterns with {n}
-               - Added nv_regex_new: convenience wrapper that returns raw handle (panics on error)
-               - Bug fix: regmatch_t layout — macOS uses ssize_t (i64) for regoff_t, so
-                 regmatch_t = 16 bytes (not 8). Fixed all LLVM IR to use i64 fields, 16-byte
-                 stride, and [16 x i8] allocas.
-               - Bug fix: array .count property lowered correctly in emitMemberAccessExpr
-               - Bug fix: duplicate alloca for if-let bindings — if-let now uses fresh() register
-                 names; emitAlloca deduplicates via usedAllocaNames set; cache must be cleared
-                 when compiler changes (incremental cache key is source hash only)
-               - Bug fix: raw string codegen — RawStringExpr.text includes r"..." delimiters;
-                 strip prefix/suffix before passing to stringConst()
-               - RegexRuntimeTest.kt: 33 tests (2 IR structure + 31 integration)
-               - Total tests: 916 passing
-
-────────────────────────────────────────────────────────────────────────────────
-  PHASE 6 — IDE PLUGINS  (Milestone M6)  — after Phase 5 (language surface stable)
-────────────────────────────────────────────────────────────────────────────────
-
-  [DEFERRED] 6.1  VS Code extension  (new repo: nordvest-lang/nv-vscode, TypeScript)
-               - Deferred until after Phase 7 (multi-file compilation)
-               - Plan: TextMate grammar, LSP client via vscode-languageclient,
-                 Unicode input helper, run current file, snippets, platform vsix bundles
-
-  [DONE]  6.2  IntelliJ plugin — Tier 1  (directory: ide/nv-intellij/, Kotlin)
-               Goal: plugin runs locally in a sandboxed IntelliJ via `./gradlew runIde`.
-               No marketplace submission required at this stage.
-
-  [DONE]  6.3  IntelliJ plugin — Tier 2 PSI  (stretch goal)
-               Deferred: "Missing match case" / "Redundant nullable" inspections;
-                 XDebugger adapter integration (requires DWARF codegen from Phase 7+)
-
-────────────────────────────────────────────────────────────────────────────────
-  PHASE 7 — MULTI-FILE COMPILATION & LIBRARY LINKING  (Milestone M7)
-────────────────────────────────────────────────────────────────────────────────
-
-  [TODO]  7.1  Module collector and import graph
-               Target: compiler/src/main/kotlin/nv/compiler/ModuleCollector.kt (new)
-               - Walk package root (directory containing nv.pkg); discover all .nv files
-               - Parse module declaration from first non-comment line of each file
-               - Files without a module declaration → implicit root module (package name)
-               - Build directed import graph; detect and report cycles as compile errors
-               - Produce topological sort order (leaf modules compiled first)
-
-  [TODO]  7.2  Per-module incremental compilation
-               Target: compiler/src/main/kotlin/nv/compiler/ModuleCompiler.kt (new)
-               - Compile each module (files sharing a module declaration) → .ll in .nv-cache/
-               - Cache key: SHA-256 of all source files in the module + imported module
-                 interface hashes; downstream modules invalidated when exported API changes
-               - Unify with existing Phase 3.4 single-file cache (.nv-cache/<sha256>.ll)
-               - nv build <file.nv> (single-file form) continues to use same cache layout
-
-  [TODO]  7.3  Multi-module linking via llvm-link
-               Target: tools/src/main/kotlin/nv/tools/Main.kt (extend cmdBuild)
-               - Collect all per-module .ll files (fresh + cached) after compilation pass
-               - Invoke llvm-link to merge into a single IR module
-               - Pass merged .ll to clang → native binary
-               - Runtime helpers (nv_print, nv_rc_retain, etc.): emitted as definitions
-                 only in the root module's .ll; all other modules emit declare stubs
-                 (requires LlvmIrEmitter.kt refactor: add runtimeMode: DEFINE | DECLARE)
-
-  [TODO]  7.4  nv link subcommand
-               Target: tools/src/main/kotlin/nv/tools/Main.kt (new cmdLink)
-               - nv link [options] <file.ll>... -o <output>
-               - Invokes llvm-link to merge inputs, then clang to produce binary
-               - Options: -o, --release (-O2), --debug, --static, --emit-ll, --link-rt
-               - nv build --link-ll <extra.ll>: inject extra .ll into the merge step
-               - nv build --lib --emit-llvm: compile library module to standalone .ll
-
-  [TODO]  7.5  Module interface files (.nvi)
-               Target: compiler/src/main/kotlin/nv/compiler/ModuleInterface.kt (new)
-               - Write .nvi alongside each .ll: JSON snapshot of exported types, fn
-                 signatures, and constants for the compiled module
-               - Type checker reads .nvi for imported modules instead of re-parsing source
-               - Format: human-readable JSON; includes schema version for cache invalidation
-               - nv build project mode: pass imported .nvi files to TypeChecker before
-                 compiling each dependent module
+
+What runs today, measured. The roadmap is in PLAN.txt.
+
+Last measured: 2026-12-19, macOS arm64, Apple Clang 21.
+
+  Conformance programs    122 of 122 pass     tests/conformance/run.sh
+  Unit tests              1162 pass     ./gradlew build
+  Examples                26 of 26 pass     examples/run.sh
+
+The conformance count is the number to watch: each program is compiled, run
+and compared with its expected output. The same programs pass on Linux arm64
+and x86_64 (see PLATFORMS).
+
+
+WHERE THE ROADMAP STANDS
+--------------------------------------------------------------------------------
+
+Milestones M1 to M7 of PLAN.txt are implemented, with these parts left out or
+done differently. Each is also noted where it belongs below.
+
+  M3  Memory is reclaimed by a conservative collector (ADR-004), not by the
+      reference counting of ADR-001. `weak` and `unowned` are ordinary
+      references. Collections stop every task; pauses grow with live data.
+  M4  Generics are erased, not monomorphised: one copy of each generic
+      function, with type descriptors passed as hidden arguments. `yield`
+      runs the generator on its own thread, not as a state machine.
+  M5  The whole program is compiled as one LLVM module. There is no
+      per-module caching or separate linking.
+  M6  Bindings are not generated from C headers: @include compiles a
+      header in, and each C function is still declared by hand with
+      @extern. Debug information covers lines, variables and types, but
+      not the variables of a lambda or spawned block, and not lexical
+      scopes: every variable of a function is visible throughout it.
+  M7  A task is an operating-system thread, not a pool slot.
+
+The previous back end (resolve/, typecheck/, codegen/) has been removed. The
+language server runs on the elaborator.
+
+
+HOW TO READ THE TABLES
+--------------------------------------------------------------------------------
+
+  ok      Prints the expected output.
+  WRONG   Compiles and runs, prints something else.
+  ERROR   Rejected with a compile error that says so.
+  -       Not started.
+
+The right-hand column names the program in tests/conformance/ that shows it.
+A row with no program has not been measured and says so.
+
+
+LANGUAGE
+--------------------------------------------------------------------------------
+
+Basics
+  ok     let / var, int, float, bool, str             var_float
+  ok     Top-level let                                var_top_level_let
+  ok     String interpolation, format specifiers      str_concat_eq, str_format_spec
+  ok     + - * / ÷ % and bitwise & | ⊕                ops_intdiv_bitwise
+  ok     ∧ ∨ ¬ and comparisons                        ops_logic_unicode
+  ok     ÷ % / with negative operands and zero        arith_division
+         ÷ rounds down (-7 ÷ 2 is -4) but % truncates (-7 % 2 is -1), so
+         a == (a ÷ b) * b + a % b fails when the signs differ. / on two
+         ints gives a float. ÷ and % by an int zero panic.
+  ok     x ∈ xs, x ∉ xs, p ⇒ q                         expr_membership_implies
+         ∈ takes an array, a map, a string, anything with `contains`, or an
+         interval. `[a, b]` after ∈ is the closed interval when x is a
+         number or a char, and a two-element array otherwise. ⇒ is `==>`
+         in ASCII, binds looser than ∨, to the right. ∉ is `!in`.
+  ok     An ASCII spelling for every symbol           syntax_ascii
+         `forall` `exists` `sum` `product` before a binding and `in`, `div`
+         and `div=` after an operand, `xor=`, `!in`, `math.pi`, `math.inf`,
+         beside `->` `>=` `<=` `!=` `&&` `||` `!` `in` `==>` `xor`. The five
+         words are names anywhere else. `sum (a, b) in ps: e` is told from
+         a call by its colon. There is no ASCII form of `∑ xs` without a
+         binding: write `sum x in xs: x`.
+  ok     ^ on ints and floats                         ops_int_pow, ops_float_pow
+  ok     Floats always print with a decimal point     math_quantifiers
+
+Control flow
+  ok     if / else, inline if-then-else               ctl_inline_if
+  ok     while, for, break, continue, labels          ctl_labeled_for, ctl_nested_for
+  ok     for i in [0, n[ with a variable bound        ctl_for_halfopen_var_bound
+  ok     A literal of two elements after `in`         ctl_for_pair_literal
+         `[a, b]` is the closed interval, unless an element is written as
+         a string, float, bool, nil, tuple, array, map or lambda: then it
+         is the array, so `for s in ["a", "b"]` visits two strings. Two
+         names still read as an interval; if they are not ints the error
+         (pair-is-interval) says so and how to write the array.
+  ok     defer                                        ctl_defer
+
+Functions
+  ok     Functions, recursion, return, →              fn_recursion
+  ok     Named and default arguments                  fn_named_arg, fn_default_arg
+  ok     Pipeline |> with _                           fn_pipeline
+  ok     Tuple return and destructuring               fn_tuple_destructure
+  ok     Lambdas, closures, functions as arguments    fn_closure_capture
+         A one-line body `fn f() → T → expr` is not supported.
+  ok     todo() where code is still to be written     fn_todo_hole
+         Takes the type its place needs and panics "not implemented" if
+         reached; `todo("why")` adds the text. nv check lists each one as
+         a note with that type (code `hole`), and they are not errors.
+         nv prove does not yet prove callers against the contract of a
+         function whose body is todo().
+  ok     requires and ensures, with `result`          contract_requires_ensures
+         Checked while the program runs; a broken clause panics and names
+         it. nv build --release type-checks the clauses and runs none.
+         In a `throws` function, ensures applies to a successful return.
+  ok     old(e) in ensures                            contract_old
+         e is evaluated on entry, after the requires checks. An array is
+         copied; a map or an instance of a class is a compile error (take
+         old of the values needed). Not inside a lambda.
+  ok     example clauses                              contract_example
+         `example f(2) == 4`, or a block whose last line is the condition.
+         Type-checked in every build, run only by nv test, where a failed
+         `==` reports what the left side was. Library examples are not run.
+  ok     assert p                                     contract_assert
+         A statement when a condition follows the word; `assert(p)` and
+         `assert(p, "why")` are still the calls of std.test.
+  ok     invariant and decreases on a while loop      contract_loop_invariant
+         The invariant is checked before each test of the condition, not
+         after a break. The measure is an int.
+  ok     invariant on a for loop, with seen and rest  contract_loop_invariant
+         Checked before each iteration, and after the loop unless it
+         mentions the loop variable. With seen or rest the collection is
+         first put in an array, and each check costs O(n).
+  ok     invariant in a class, struct or record       contract_class_invariant
+         Checked at the end of the constructor and on return from every
+         `pub` method; not assumed or checked on entry.
+  ok     Contracts on interface methods, inherited    contract_interface
+         Also from a method to what overrides it. The implementation must
+         use the same parameter names.
+  ok     requires and ensures under @extern           contract_extern
+         The function becomes the checks around the C call. Not on a
+         generic @extern function. A release build does not type-check
+         these clauses.
+  ok     A claim at the top level: a law              claim_law
+         Type-checked in every build, run only by nv test.
+  ok     pure fn                                      pure_functions
+         No input or output, no global that can change, no tasks, no
+         unsafe, @c or @asm, and calls only to pure things; it may change
+         what it made or was passed, `self` included. Declared, not
+         inferred: a function written with `fn` is pure only when it says
+         so, while a lambda, a constructor or a derived method is pure
+         when its body is. `pure` on an @extern function is taken at its
+         word. A method that replaces a pure one must be pure. The error
+         names the effect and the call that leads to it (not-pure).
+  ok     model → T in a class                         contract_model
+         What an object is, for its contracts. Read only in ensures,
+         invariant, assert, example and laws, never in requires or in
+         code that runs; it must be pure. Stack, Queue and Set of
+         std.collections state one, with their methods specified over it.
+         Not in an interface. nv prove proves a pure method's body
+         against the model (see nv prove below).
+  ok     Which clauses run: --contracts               unit test only
+         own (the default): all of them in the program's files, and only
+         `requires` in the library and in installed packages, so a program
+         does not pay for a library checking itself. all: everything
+         (how the library is tested). none: nothing. On run, build, test.
+         All of the above are left out of a release build and are words
+         only in their position. Not done: `break` and an early return
+         leave a loop without a last check of its invariant.
+         Not on generators, computed properties or subscripts. There is no
+         `old(x)` for a value on entry, and nothing checks that a condition
+         is free of side effects.
+
+Types
+  ok     Classes, methods, var fields, properties     class_body_field_mutation
+  ok     static fn                                    class_static_fn
+  ok     Subscripts: fn [](i) and fn []=(i, value)    class_subscript
+  ok     Inheritance                                  class_inheritance
+  ok     Delegation with `by`, override               class_delegation
+  ok     Structs copy on assignment                   struct_copy_on_assign
+  ok     Records                                      record_eq
+  ok     Interfaces as parameter types                iface_as_param
+  ok     Enums                                        enum_match
+  ok     Extension methods                            ext_method
+  ok     override is required, and checked            unit test only
+         A generic class cannot have static functions.
+
+Pattern matching
+  ok     Ranges, wildcard, is                         match_int_range, match_is_test
+  ok     Sealed variants with any number of fields    match_sealed_two_fields
+  ok     Statement arms                               match_statement_arm
+  ok     Exhaustiveness for sealed classes, enums,
+         bool, nullable and Result                    match_exhaustive_error
+         Guards, or-patterns and nested patterns: not measured.
+         After a `nil:` arm, a binding arm does not narrow to non-nil.
+
+Null safety
+  ok     T?, ??, if let, guard let, ?.                null_guard_let, null_safe_navigation
+  ok     T? of a reference is the reference itself    null_reference_kinds
+  ok     A nullable number from a map, channel or     null_number_taken
+         sequence, taken apart at once, has no box
+  ok     countOnes, leadingZeros, trailingZeros,      int_bit_methods
+         byteSwap, mulHigh on int
+  ok     wrappingAdd/Sub/Mul, checkedAdd/Sub/Mul      int_overflow_methods
+         `+ - *` on int wrap. The wrapping methods say so; the checked ones
+         give nil when the result does not fit. With --checked (run,
+         build, test) the plain operators, `^` and negation panic with
+         "integer overflow" instead; the methods do not change. An
+         ordinary build has no overflow tests in it. `÷` and `%` are not
+         covered by --checked.
+         (no allocation); numbers, enums, nested
+         nullables and type parameters keep nil apart
+
+Errors
+  ok     Result, match on Ok / Err, ?                 result_propagate_ok, result_propagate_err
+  ok     throws and throw; no try / catch             err_throws_match
+         `fn f() throws E → T` returns a Result<T, E>; inside, `throw e` is
+         Err(e). The caller uses match or ?. `try`, `catch` and `finally`
+         are reserved and are one error (no-try-catch) that says so;
+         `throw` in a function that cannot fail is throw-outside-throws.
+  ok     A Result that is dropped is a compile error  result_must_be_used
+         A call that gives a Result may not stand as a statement, in the
+         last line of `main` included: `?`, `match`, a variable, or
+         `_ = f()` to say the outcome does not matter (unused-result).
+
+Collections
+  ok     Arrays: literal, index, assignment, slices   arr_element_assign, arr_slice
+  ok     Bounds checks of a counted loop that calls   arr_loop_bounds
+         nothing are made once, in front of it
+  ok     map with a lambda, comprehensions            arr_map_lambda, arr_comprehension,
+                                                      arr_comprehension_halfopen
+  ok     Matrix literals                              arr_matrix
+  ok     sort() in place and sorted(): ints by an     arr_sort
+         in-place radix sort, the rest by merge sort
+  ok     Maps                                         map_literal_index
+
+Strings
+  ok     Concatenation, ==, length, methods           str_upper, str_contains
+  ok     Closed slice s[i, j]                         str_slice_closed
+         `{` in a string always starts interpolation. Write `\{` for a brace,
+         or use a raw string. An empty `{}` is a parse error.
+
+Mathematical notation
+  ok     ∑ ∏ ∀ ∃                                      math_quantifiers, conc_par
+         Block-bodied quantifiers: not measured.
+  ok     ∀ as a statement: a claim                    claim_forall_arbitrary
+         Panics with the first value for which the condition is false. As
+         the last line of a function declared to return bool it is still
+         the value. ∃ as a statement is not a claim.
+  ok     arbitrary<T>() and shrinking                 claim_forall_arbitrary
+         100 values, or arbitrary<T>(count: n), small ones first and the
+         same on every run. T is int, float, bool, char, str, an enum, or an
+         array, tuple or nullable of those; any other type is a compile
+         error. Ints stay within ±100 and floats are eighths: the largest
+         int, NaN and infinity are never tried. A claim written directly
+         over arbitrary<T>() reports the simplest counterexample found;
+         over a variable holding such an array it reports the first.
+
+Generics
+  ok     Generic functions and classes                gen_fn_int, gen_fn_str, gen_class
+
+Annotations
+  ok     @derive Show, Eq, Compare, Hash, Copy        derive_show, derive_copy_with
+  ok     @newtype                                     derive_newtype
+         @builder, @lazy and @config run and are covered by unit tests
+         (BuilderTest, LazyAndDelegationTest, ConfigAnnotationTest).
+         @config generates `T.configLoad() → Result<T, str>` in the compiler;
+         PLAN.txt D3 moves it to a library.
+         @if conditional compilation: not measured.
+
+Lazy sequences
+  ok     yield in a Sequence function                 seq_yield
+
+Concurrency
+  ok     spawn f(x) and spawn blocks, Task<T>, wait   conc_spawn_task
+  ok     parallel scopes                              conc_parallel_scope
+  ok     par on for, comprehensions and quantifiers   conc_par
+  ok     Channels, iteration until closed             conc_channel
+  ok     select with after and default                conc_select
+  ok     Mutex, WaitGroup                             conc_mutex_waitgroup
+         `spawn f(x)` passes the values its arguments have at the spawn. A
+         spawned block may not capture a `var`; it takes `[copy name]`.
+         par on a comprehension takes one generator and no filter.
+
+Below the language
+  ok     @extern to C functions                       low_unsafe_ptr
+  ok     @asm with {name} operands, {ret}, clobbers   low_asm_operands
+  ok     unsafe, ptr<T>, pointer indexing and casts   low_unsafe_ptr
+  ok     SIMD vectors f64x2/4/8, i64x2/4/8            low_simd_vectors
+  ok     nv build -g: lines, variables, types (DWARF) unit test only
+  ok     nv debug: lldb showing values as written     unit test only
+
+  With -g a debugger sees locals, parameters, self and top-level
+  bindings under their Nordvest type names. nv debug opens lldb with
+  nv_lldb.py loaded, which shows strings from memory and asks the runtime
+  (nv_debug_describe) for everything else, so a program's own toString
+  runs when its objects are shown; arrays list their elements. Measured
+  with Apple lldb on macOS arm64 only, and through lldb-dap, where a
+  breakpoint set in a .nv file stops and the variables come back. Not
+  done: variables inside lambdas and spawned blocks (those functions have
+  no debug information at all), lexical scopes, the fields a subclass or
+  variant adds when the variable has the base type, a value whose type is
+  a class's type parameter (shown as a raw word; a function's is shown
+  properly), expressions in Nordvest syntax (lldb takes C), gdb
+  pretty-printers, CodeView for Windows debuggers.
+  ok     @c and @cpp blocks                           low_c_block
+  ok     @include of a C header, @extern(lib:)        low_c_include
+  ERROR  GpuBuffer
+         @gpu on a function is accepted and the function runs on the CPU.
+         A SIMD vector cannot be stored in an array, a field or a captured
+         variable.
+         A @c block takes int, float, bool, char, str, ptr<T>, [int] and
+         [float] variables; other types are a compile error at the block.
+  -      @extern(cxx:), @CLayout
+
+Modules
+  ok     import of a file next to the program         mod_import_file
+  ok     pub, pub(pkg) and file-private, for          unit test only
+         functions, types, fields and methods
+         A package is a directory: pub(pkg) reaches the files beside the
+         declaring one.
+
+
+RUNTIME AND LIBRARY
+--------------------------------------------------------------------------------
+
+The runtime is C11 in compiler/src/main/resources/nv/runtime/. It is built
+once per compiler version into a cache directory and linked into each
+program. System calls go through nv_platform.h, with nv_platform_posix.c and
+nv_platform_win32.c behind it.
+
+  nv_gc.c      the heap: allocation and the collector (ADR-004)
+  nv_core.c    strings, arrays, maps, boxes, results, printing, dispatch
+  nv_std.c     string and array methods, test runner
+  nv_conc.c    tasks, channels, select, par, generators
+  nv_lib.c     files, paths, processes, clocks, random numbers, hashes,
+               JSON, logging, formatting
+  nv_regex.c   a backtracking regular expression engine (no <regex.h>)
+
+Memory. A conservative, non-moving mark-and-sweep collector reclaims what
+is no longer reachable, cycles included. A collection runs inside an
+allocation and suspends every task (a signal on POSIX, SuspendThread on
+Windows). Small blocks live in 64 KiB spans by size; a thread allocates
+from spans of its own without a lock.
+
+  ok     Garbage and cycles are reclaimed              mem_collect_churn
+  ok     Tasks allocate while others are collected     mem_collect_tasks
+  ok     Tasks, channels and sequences are finalised   CollectorTest
+  -      Weak references that become nil               `weak` is an ordinary reference
+  -      Memory from malloc in C code is not scanned
+  NV_GC=off | stress, NV_GC_STATS=1 control a running program.
+
+Library modules are Nordvest source in stdlib/std/, shipped inside the
+compiler and loaded on `import std.x` or on first use of one of their names.
+
+  Classes     File  Path  Duration  Instant  Regex  Match  Json  Logger  Env
+              Stack  Queue  Set  BitSet  Mutex  WaitGroup
+  Modules     core  string  math  collections  iter  fmt  io  fs  process
+              time  rand  hash  json  regex  log  test  concurrent
+
+  lib_file_path and lib_regex_json exercise File, Path, Regex and Json, and
+  lib_bitset exercises BitSet; lib_autoload uses library classes with no
+  import. The rest is covered by the *RuntimeTest unit
+  tests and by the examples.
+
+Declared but not implemented; importing one is a compile error:
+
+  archive  bignum  bytes  csv  debug  encoding  html  mime  net  signal  sql
+  stats  template  toml  unicode  xml
+
+
+TOOLS
+--------------------------------------------------------------------------------
+
+  ok     nv run, nv build (-o, --release, -g, --emit-llvm, --contracts,
+         --checked), nv clean
+  ok     nv fmt (--check, --stdout, --ascii)
+         Keeps comments. Formatting every conformance program and example
+         gives text that parses, is unchanged by a second formatting, and
+         prints the same. A file with a syntax error is left untouched.
+         Blank lines are normalised, not preserved. `var` on a constructor
+         parameter is dropped. With --ascii no symbol is left outside
+         strings and comments, and the result reads back as the same
+         program (every conformance program and example, in the tests).
+  ok     nv test: runs @test functions, examples and laws; compile-checks other files; TAP output
+         A false claim or a broken contract fails the test it happens in.
+         std.test has panicMessage(body) and assertPanics(body).
+         nv pkg: not measured since the back end was replaced. It does
+         not depend on it.
+  ok     nv outline <path>… [--pub] [--json]          unit test only
+         The declarations of a file or directory without their bodies:
+         each as written on one line, with its line, its requires, ensures
+         and example clauses, a class's model and invariants, and the first
+         paragraph of its doc comment. A file with syntax errors gives
+         what parsed.
+  ok     nv api [module | symbol] [--search w] [--json]   unit test only
+         The library from the source packed in the compiler. No argument:
+         the modules, a line each. A module: its doc comment, which opens
+         with a table of tasks, and a line for each public declaration
+         and member. A symbol (`Path.readText`, `fs.Path`, `readText`):
+         its doc comment, clauses, and its members with theirs. --search
+         looks in names, summaries and `aka:` fields. Not shown: whether
+         nv prove proved or trusts a contract.
+  ok     nv example [program | words]                 unit test only
+         The conformance programs, packed in the compiler with what each
+         prints. No argument: the rows of this file that name a program,
+         then the programs no row names under their opening comment.
+         Words find rows by their text; more than three programs are
+         listed, not printed.
+  ok     nv doc --check <path>… | --std [module…]     unit test only
+         What the doc comments of public declarations lack: a summary;
+         `nil:` on a function that returns T?, `Err:` on one that returns
+         a Result or throws; a `see:` that names nothing; `@param` and
+         `@return`. Exit status 1 when there is any. The 17 library
+         modules pass, and a test keeps it so. The format: a summary, any
+         paragraphs, then the fields nil, Err, panics, aka, see, each of
+         which may run over lines (DocComment in doc/Outline.kt).
+         `see:` is resolved by name only.
+  ok     nv doc [path] [--html]
+         Writes docs/api.md from the same outline. A doc comment reaches
+         the syntax tree only as the first thing in a file: anywhere else
+         the lexer keeps it with the comments, which is where the outline
+         reads it.
+  ok     nv check <path>… [--json]                    unit test only
+         Compiles without linking; a directory means every .nv file under
+         it. Exit status 1 when there are errors. The JSON form gives each
+         error its code, message, file, span (start and end; the end is
+         not included), for a type mismatch the expected and found types,
+         and its fixes as text edits. The format is described on
+         CheckReport.toJson. There are no warnings. The one note is
+         `hole`, for a todo(), with the type its place needs.
+         Fixes exist for: `**`, `a..b` and `a..<b` between two names or
+         numbers, `x in xs` likewise, `and` `or`, `def`, `elif`, `let mut`,
+         `const`, `++` `--`, a `:` after a condition, `async`, `await`,
+         `go`, an empty `{}` in a string, `a // b`, `null` `None` `True`
+         `False` `this`, and an undefined name with a near one in scope.
+         Not for the ternary, braces, a body on the `fn` line, or members.
+  ok     nv prove <file> [--emit] [--assumptions]     unit test only
+         [--json]
+         Writes the `pure` functions of the file as Lean 4 and has Lean
+         prove their contracts. Needs Lean (elan) on PATH; without it the
+         Lean text is still written (--emit prints it) and the exit status
+         is 2. The prelude travels in the JAR and is built once per
+         compiler build in the cache directory. Prints proved, unproved
+         (with the goal Lean was left with) or skipped (with what has no
+         model) for each function and law; exit status 1 when something
+         is unproved. --assumptions lists the library contracts relied on
+         and the axioms under each theorem. --json has the shape of
+         nv check --json, with codes unproved and not-provable.
+         A proof says: if the function returns, and no int overflowed, its
+         contract holds. Panics, non-termination of a loop without
+         `decreases`, and overflow are outside it.
+         Covered: int, bool, str (little), arrays, nullables, tuples,
+         structs and records with pure methods, sealed classes, enums,
+         match, while (needs `decreases`) and for loops with invariants,
+         `seen`, an early return in a for loop, calls between contracts,
+         recursion (as a theorem by induction on the function), `throws`,
+         quantifiers, laws over arbitrary<T>(). A library function is the
+         right-hand side of its `ensures result == …` clause, or its body
+         when that is one expression. A local object of a class with a
+         `model` is its model, and a method what its `ensures model == …`
+         and `ensures result == …` clauses say; one that says nothing of
+         the model leaves it alone when its body is plainly read-only
+         (assigns only to its own locals, only reads arrays and maps,
+         calls no other method, hands no array or object on).
+         A class of the file that states a `model` is proved from its
+         body: each pure method does to the fields what its contract says
+         of the model, with the class invariant assumed on entry to a pub
+         method and proved on return, and for a new object. Fields may
+         be arrays and maps (has, m[k] = v, remove, keys, len). On
+         stdlib/std/collections.nv: 20 proved (every method of Stack,
+         Queue and Set, and listAppend, listMap, listFilter, listFold),
+         4 skipped, no hints.
+         <file>.hints.lean, if there is one, goes in front of the
+         program's definitions: `hint f => tactics` closes what Lean
+         leaves of the contract of f.
+         Not covered, reported as skipped: float, maps beyond those
+         operations, strings beyond length and `+`, classes without a
+         model, a method that is not pure, calls another method of its
+         class or throws, a class that inherits fields,
+         a function that changes what it was passed, a second name for
+         an array or map that can be changed, a return inside a
+         while loop, nested loops with a return, mutual recursion,
+         closures that capture a variable they change, bit operations.
+         Not done: models on
+         interfaces, a trust threshold in nv.pkg, the aliasing analysis
+         of ADR-005 (only a local the function created and never gives
+         a second name is modelled), and proofs that a function never
+         panics or overflows (tier 2). PLAN.txt M10 lists them.
+         A program that uses a library class still takes its contract on
+         trust: the proof is made by nv prove on the library's file.
+         34 tests in LeanProofTest; the 15 programs of tests/proofs/cases
+         that compile, and std.collections, are proved by Lean in the
+         build when it is installed.
+  ok     nv explain [code]                            unit test only
+         58 codes, short names such as type-mismatch. Each has a paragraph;
+         42 have a program with the error and the program put right, and
+         both are compiled by ErrorCodeTest. An error raised with a message
+         alone gets its code from the message (ErrorCodes.of); one that
+         matches no pattern is `other`.
+  ok     nv guide                                     unit test only
+         A reference of about 610 lines, opening with the commands that
+         answer questions and what differs from other languages. GuideTest
+         compiles and runs its twelve programs and
+         compares what they print with the output shown under each. It is
+         written by hand, not generated from this file.
+  ok     nv lsp: diagnostics, hover, definition,      unit test only
+         references, completion, formatting, quick fixes
+         A diagnostic covers the span of its error and carries the code.
+         An error that has a fix offers it as a quick fix (codeAction).
+         Hover on a function, method or type gives its declaration, its
+         clauses and its doc comment, for the library as well.
+         References and definition stay inside the open file and the files
+         it imports; there is no workspace index.
+  -      nv lsp: rename, inlay hints, semantic tokens
+
+  The IR cache key includes the compiler build, the contract level and
+  --checked, so a new compiler or another setting never reuses old IR.
+
+
+DIAGNOSTICS
+--------------------------------------------------------------------------------
+
+What the compiler and a running program say about a mistake (ADR-006). Compile errors are checked by DiagnosticsTest, panics by
+PanicTraceTest; a program that is rejected or panics cannot be a conformance
+program, which must exit with 0.
+
+  ok     One error for one mistake                    unit test only
+         The first error on a line is the one reported. A statement that
+         does not parse gives up its line and the block under it; a block
+         whose first line failed does not take the statements after it.
+         Messages name what is in the source (`}`, "end of line"), never
+         a token kind.
+  ok     Type errors beside syntax errors             unit test only
+         A file with syntax errors is still checked. Statements on the
+         lines reported are left out; a variable declared on one, or by a
+         statement that failed to type-check, is not reported again where
+         it is used. A return that fails to type-check is still a return.
+         Errors come in the order of the lines.
+  ok     The Nordvest form of a foreign idiom         unit test only
+         `c ? a : b`, `a..b`, `async`, `await`, `go`, `x in xs`, `and` `or`
+         `not`, `def` `func` `function` `fun`, `elif`, `let mut`, `const`
+         `val`, `**`, `++` `--`, `:` after a condition, `{ }` around a
+         block, a body on the `fn` line, an empty `{}` in a string, `null`
+         `None` `True` `False` `this`.
+         `x = a // 2` and `x = a // n` are errors: a comment holding only a
+         number or a name used in the file, at most one space after an
+         operand, on a line with `=`, `→`, `return`, `if` or `while`.
+         Anything else after `//` is a comment, so `f(a // 2)` on a line
+         without those is still not caught.
+  ok     Did you mean, for members                    unit test only
+         Fields, properties and methods of a class, and the methods of
+         str, arrays, maps, int, float, char, Result, sequences, channels
+         and tasks (from lists kept beside them in ElabCall.kt).
+         When nothing is close by spelling, the `aka:` fields of the
+         library's doc comments are asked: `p.slurp()` on a Path points
+         to readText, `getenv(…)` to env.
+  ok     Calls name the signature                     unit test only
+         A missing, extra or unknown argument shows the signature, with a
+         constructor under its class name; a mismatched argument names
+         its parameter.
+  ok     A panic says where                           unit test only
+         `  at name (file:line)` for each call in progress, innermost
+         first; a method with its class; a lambda at the line it is
+         written on; a run of one call (recursion) as one line with a
+         count; 24 lines at most. A broken `requires` is at its clause.
+         Each function keeps a frame on its stack and stores the line
+         before each statement. nv build --release leaves this out and a
+         panic there prints its message alone.
+         Not in the trace: the calls that led to a spawned task or a
+         generator, which start a stack of their own. A panic caught by a
+         test or by panicMessage keeps only its message.
+  ok     A lexical error has its place in the span    unit test only
+
+  IntelliJ plugin (ide/nv-intellij): highlighting, math symbol input, LSP
+  client, run configurations, structure view, symbol index, one inspection.
+  Not started: full PSI parser, VS Code extension. Debugging in the IDE
+  goes through lldb-dap (see the plugin's README); the plugin has no
+  debugger integration of its own.
+
+
+PLATFORMS
+--------------------------------------------------------------------------------
+
+  ok     macOS arm64       developed and measured here
+  ok     Linux arm64       97 of 97 conformance programs on 2026-12-17 (Ubuntu,
+                           Clang 21, in a container), and the collector under
+                           NV_GC=stress with several tasks. The examples were
+                           last run there on 2026-12-16 (25 of 25).
+  ok     Linux x86_64      the same, emulated; also in CI
+  -      Windows           The runtime, nv_platform_win32.c included, compiles
+                           for x86_64 with the MinGW headers. No program has
+                           been linked or run there, and the collector's way
+                           of suspending threads there has never executed.
+
+
+UPDATING THIS FILE
+--------------------------------------------------------------------------------
+
+Run tests/conformance/run.sh, change the rows whose result changed, and
+update the three counts at the top. When adding a feature, add its
+conformance program first.

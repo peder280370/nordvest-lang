@@ -1,10 +1,5 @@
 package nv.tests
 
-import nv.compiler.typecheck.TypeCheckError
-import nv.compiler.typecheck.TypeChecker
-import nv.compiler.resolve.Resolver
-import nv.compiler.resolve.ResolveResult
-import nv.compiler.typecheck.TypeCheckResult
 import nv.compiler.lexer.Lexer
 import nv.compiler.parser.*
 import org.junit.jupiter.api.Assertions.*
@@ -26,24 +21,7 @@ class IteratorProtocolTest : NvCompilerTestBase() {
 
     // ── Helpers ────────────────────────────────────────────────────────────
 
-    private fun typeErrors(src: String): List<TypeCheckError> {
-        val tokens = Lexer(src.trimIndent()).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> return emptyList()
-        }
-        val module = when (val r = Resolver("<test>").resolve(file)) {
-            is ResolveResult.Success   -> r.module
-            is ResolveResult.Recovered -> r.module
-            is ResolveResult.Failure   -> return emptyList()
-        }
-        return when (val r = TypeChecker(module).check()) {
-            is TypeCheckResult.Success   -> emptyList()
-            is TypeCheckResult.Recovered -> r.module.errors
-            is TypeCheckResult.Failure   -> r.errors
-        }
-    }
+    private fun typeErrors(src: String): List<nv.compiler.CompileError> = checkErrors(src.trimIndent())
 
     private fun noErrors(src: String) {
         val errs = typeErrors(src)
@@ -128,7 +106,7 @@ class IteratorProtocolTest : NvCompilerTestBase() {
 
     @Nested inner class IrStructureIteratorTests {
 
-        @Test fun `for-in over Iterator calls next() in IR`() {
+        @Test fun `for-in over an Iterator calls next()`() {
             val ir = compileOk("""
                 class Counter(pub limit: int, pub var cur: int = 0)
                     fn next() → int?
@@ -136,16 +114,15 @@ class IteratorProtocolTest : NvCompilerTestBase() {
                             → nil
                         cur = cur + 1
                         → cur
-
                 fn main()
                     let c = Counter(3)
                     for x in c
                         println(x)
-            """)
-            assertTrue(ir.contains("@nv_Counter_next"), "IR should call @nv_Counter_next, got:\n$ir")
+            """.trimIndent())
+            assertEquals("1\n2\n3", runProgramOrSkip(ir))
         }
 
-        @Test fun `for-in Iterator IR has nil check`() {
+        @Test fun `for-in over an Iterator stops at nil`() {
             val ir = compileOk("""
                 class Counter(pub limit: int, pub var cur: int = 0)
                     fn next() → int?
@@ -153,18 +130,16 @@ class IteratorProtocolTest : NvCompilerTestBase() {
                             → nil
                         cur = cur + 1
                         → cur
-
                 fn main()
                     let c = Counter(1)
                     for x in c
                         println(x)
-            """)
-            // nil check: icmp eq i64 <val>, 0  (int? null = 0)
-            assertTrue(ir.contains("icmp eq i64") || ir.contains("for.cond"),
-                "IR should have nil check for int? iterator, got:\n$ir")
+                    println("end")
+            """.trimIndent())
+            assertEquals("1\nend", runProgramOrSkip(ir))
         }
 
-        @Test fun `for-in str? Iterator has null pointer nil check`() {
+        @Test fun `for-in over a str? Iterator`() {
             val ir = compileOk("""
                 class StrGen(pub var done: bool = false)
                     fn next() → str?
@@ -172,15 +147,13 @@ class IteratorProtocolTest : NvCompilerTestBase() {
                             → nil
                         done = true
                         → "hello"
-
                 fn main()
                     let g = StrGen()
                     for s in g
                         println(s)
-            """)
-            assertTrue(ir.contains("@nv_StrGen_next"), "IR should call @nv_StrGen_next")
-            assertTrue(ir.contains("icmp eq i8* ") || ir.contains("for.cond"),
-                "IR should have null pointer nil check for str?")
+                    println("end")
+            """.trimIndent())
+            assertEquals("hello\nend", runProgramOrSkip(ir))
         }
     }
 
@@ -188,7 +161,7 @@ class IteratorProtocolTest : NvCompilerTestBase() {
 
     @Nested inner class IrStructureIterableTests {
 
-        @Test fun `for-in Iterable calls iter() then next() in IR`() {
+        @Test fun `for-in over an Iterable calls iter() then next()`() {
             val ir = compileOk("""
                 class CounterIter(pub limit: int, pub var cur: int = 0)
                     fn next() → int?
@@ -196,21 +169,20 @@ class IteratorProtocolTest : NvCompilerTestBase() {
                             → nil
                         cur = cur + 1
                         → cur
-
                 class Counter(pub limit: int)
                     fn iter() → CounterIter
                         → CounterIter(limit)
-
                 fn main()
                     let c = Counter(3)
                     for x in c
                         println(x)
-            """)
-            assertTrue(ir.contains("@nv_Counter_iter"),   "IR should call @nv_Counter_iter, got:\n$ir")
-            assertTrue(ir.contains("@nv_CounterIter_next"), "IR should call @nv_CounterIter_next, got:\n$ir")
+                    for x in c
+                        println(x * 10)
+            """.trimIndent())
+            assertEquals("1\n2\n3\n10\n20\n30", runProgramOrSkip(ir))
         }
 
-        @Test fun `for-in Iterable iter() result is used as receiver for next()`() {
+        @Test fun `for-in over an Iterable of str`() {
             val ir = compileOk("""
                 class StrIter(pub var i: int = 0)
                     fn next() → str?
@@ -218,17 +190,14 @@ class IteratorProtocolTest : NvCompilerTestBase() {
                             → nil
                         i = 1
                         → "done"
-
                 class StrSrc()
                     fn iter() → StrIter
                         → StrIter()
-
                 fn main()
                     for s in StrSrc()
                         println(s)
-            """)
-            assertTrue(ir.contains("@nv_StrSrc_iter"),  "IR should call iter()")
-            assertTrue(ir.contains("@nv_StrIter_next"), "IR should call next() on iterator result")
+            """.trimIndent())
+            assertEquals("done", runProgramOrSkip(ir))
         }
     }
 

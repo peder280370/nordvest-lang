@@ -1,0 +1,36 @@
+// std.regex and std.json as classes.
+
+import std.regex
+import std.json
+
+fn main()
+    match Regex.compile(r"(\w+)@(\w+)\.com")
+        Ok(re):
+            println(re.matches("ada@example.com"))
+            if let m = re.find("mail bob@site.com now")
+                println(m.value())
+                println(m.group(1) ?? "-")
+                println(m.group(2) ?? "-")
+                println(m.group(3) ?? "-")
+            println(re.replaceAll("a@b.com, c@d.com", "<$1>"))
+            println(re.split("x a@b.com y c@d.com z"))
+        Err(e):
+            println("bad pattern")
+
+    match Regex.compile("(unclosed")
+        Ok(re): → println("unexpected")
+        Err(e): → println("invalid pattern is an Err")
+
+    match Json.parse(r"""{"name": "Ada", "tags": [1, 2, 3], "ok": true}""")
+        Ok(j):
+            println(j.field("name")?.asStr() ?? "?")
+            println(j.field("tags")?.len() ?? -1)
+            println(j.field("tags")?.at(1)?.asInt() ?? -1)
+            println(j.field("ok")?.asBool() ?? false)
+            println(j.field("missing") == nil)
+            println(j.keys())
+        Err(e):
+            println("parse failed")
+
+    let built = Json.object(["n": Json.ofInt(3), "s": Json.ofStr("hi")])
+    println(built.toString())

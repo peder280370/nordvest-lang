@@ -1,40 +1,60 @@
+/**
+ * Messages to standard error, by level.
+ *
+ * A message is written as "[LEVEL] message". The levels are trace, debug, info,
+ * warn, error and fatal; the default threshold is info.
+ *
+ *     log             info(msg), warn(msg), error(msg), debug(msg)
+ *     with a cause    errorWith(msg, cause)
+ *     show more       setLevel("debug")
+ *     per component   Logger.named("db").info(msg)
+ */
 module std.log
 
-/** Log a debug message (suppressed unless level is "debug"). */
+// Messages go to standard error as "[LEVEL] message". The levels are trace,
+// debug, info, warn, error and fatal; the default threshold is info.
+
+/** Log at debug level. */
 @extern(fn: "nv_log_debug")     pub fn debug(msg: str)
-
-/** Log an info message (suppressed if level is "warn" or "error"). */
+/** Log at info level. */
 @extern(fn: "nv_log_info")      pub fn info(msg: str)
-
-/** Log a warning message (suppressed if level is "error"). */
+/** Log at warn level. */
 @extern(fn: "nv_log_warn")      pub fn warn(msg: str)
-
-/** Log an error message. */
+/** Log at error level. */
 @extern(fn: "nv_log_error")     pub fn error(msg: str)
-
-/** Log a fatal message and exit with code 1. Always prints regardless of level. */
+/** Log at fatal level and exit with status 1. */
 @extern(fn: "nv_log_fatal")     pub fn fatal(msg: str)
-
-/** Set the minimum log level: "debug", "info", "warn", or "error". Default is "info". */
+/** Set the threshold by name. Unknown names are ignored. */
 @extern(fn: "nv_log_set_level") pub fn setLevel(level: str)
-
-/** Flush all log output buffers. */
+/** Flush buffered output. */
 @extern(fn: "nv_log_flush")     pub fn flush()
-
-/** Log a warning with an attached cause string (printed as "msg: cause"). */
+/** Log "msg: cause" at warn level. */
 @extern(fn: "nv_log_warnWith")  pub fn warnWith(msg: str, cause: str)
-
-/** Log an error with an attached cause string (printed as "msg: cause"). */
+/** Log "msg: cause" at error level. */
 @extern(fn: "nv_log_errorWith") pub fn errorWith(msg: str, cause: str)
-
-/** Log a fatal message with an attached cause string and exit with code 1. Always prints + traces. */
+/** Log "msg: cause" at fatal level and exit with status 1. */
 @extern(fn: "nv_log_fatalWith") pub fn fatalWith(msg: str, cause: str)
-
-/** Enable or disable stack traces for warn/error (fatalWith always traces). Default is false. */
+/** Accepted for old programs; stack traces are not produced. */
 @extern(fn: "nv_log_set_trace_enabled") pub fn setTraceEnabled(enabled: bool)
 
-/** Set the log output to a file (no-op stub; file redirection not yet implemented). */
-pub fn setOutput(path: str)
+/** A logger that puts a name in front of every message. */
+pub class Logger(pub name: str)
+    /** A logger with that name. */
+    pub static fn named(name: str) → Logger
+        → Logger(name)
 
-/** Add a structured field to all subsequent log messages (no-op stub). */
-pub fn withField(key: str, value: str)
+    /** Log "name: msg" at debug level. */
+    pub fn debug(msg: str)
+        debug(name + ": " + msg)
+
+    /** Log "name: msg" at info level. */
+    pub fn info(msg: str)
+        info(name + ": " + msg)
+
+    /** Log "name: msg" at warn level. */
+    pub fn warn(msg: str)
+        warn(name + ": " + msg)
+
+    /** Log "name: msg" at error level. */
+    pub fn error(msg: str)
+        error(name + ": " + msg)

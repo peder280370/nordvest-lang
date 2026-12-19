@@ -1,0 +1,4 @@
+@newtype struct UserId(int)
+fn main()
+    let id = UserId(42)
+    print("{id.value}")

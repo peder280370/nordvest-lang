@@ -1,0 +1,8 @@
+enum Light
+    Red, Green
+fn act(l: Light) → str
+    match l
+        Red:   → "stop"
+        Green: → "go"
+fn main()
+    print(act(Green))

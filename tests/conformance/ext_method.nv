@@ -1,0 +1,6 @@
+extend int
+    fn double() → int
+        → self * 2
+fn main()
+    let n = 21
+    print("{n.double()}")

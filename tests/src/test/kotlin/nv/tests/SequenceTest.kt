@@ -3,8 +3,6 @@ package nv.tests
 import nv.compiler.Compiler
 import nv.compiler.lexer.Lexer
 import nv.compiler.parser.*
-import nv.compiler.resolve.*
-import nv.compiler.typecheck.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
@@ -23,31 +21,14 @@ class SequenceTest {
         }
     }
 
-    private fun typeErrors(src: String): List<TypeCheckError> {
-        val tokens = Lexer(src).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> return emptyList()
-        }
-        val module = when (val r = Resolver("<test>").resolve(file)) {
-            is ResolveResult.Success   -> r.module
-            is ResolveResult.Recovered -> r.module
-            is ResolveResult.Failure   -> return emptyList()
-        }
-        return when (val r = TypeChecker(module).check()) {
-            is TypeCheckResult.Success   -> emptyList()
-            is TypeCheckResult.Recovered -> r.module.errors
-            is TypeCheckResult.Failure   -> r.errors
-        }
-    }
+    private fun typeErrors(src: String): List<nv.compiler.CompileError> = checkErrors(src)
 
     private fun noErrors(src: String) {
         val errs = typeErrors(src)
         assertTrue(errs.isEmpty(), "Expected no type errors but got: ${errs.map { it.message }}")
     }
 
-    private fun hasError(src: String, check: (TypeCheckError) -> Boolean): Boolean {
+    private fun hasError(src: String, check: (nv.compiler.CompileError) -> Boolean): Boolean {
         return typeErrors(src).any(check)
     }
 
@@ -102,7 +83,7 @@ class SequenceTest {
                     fn notASeq() → int
                         yield 42
                         → 0
-                """.trimIndent()) { it is TypeCheckError.YieldOutsideSequence },
+                """.trimIndent()) { "yield is only allowed" in it.message },
                 "Expected YieldOutsideSequence error"
             )
         }
@@ -112,7 +93,7 @@ class SequenceTest {
                 hasError("""
                     fn noReturn()
                         yield 1
-                """.trimIndent()) { it is TypeCheckError.YieldOutsideSequence },
+                """.trimIndent()) { "yield is only allowed" in it.message },
                 "Expected YieldOutsideSequence error for unit function"
             )
         }
@@ -173,6 +154,22 @@ class SequenceTest {
                 fn firstFive(seq: Sequence<int>) → Sequence<int>
                     → seq.take(5)
             """.trimIndent())
+        }
+
+        @Test fun `drop skips the first values of a sequence`() {
+            val out = NvCompilerTestBase().run {
+                runProgramOrSkip(compileOk("""
+                    fn count() → Sequence<int>
+                        var i = 1
+                        while i <= 6
+                            yield i
+                            i = i + 1
+                    fn main()
+                        println(count().drop(4).toArray())
+                        println(count().drop(10).toArray())
+                """))
+            }
+            assertEquals(listOf("[5, 6]", "[]"), out.trim().lines())
         }
 
         @Test fun `Sequence drop returns Sequence`() {

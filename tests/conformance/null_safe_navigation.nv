@@ -1,0 +1,8 @@
+class U(name: str)
+fn find(id: int) → U?
+    if id == 1
+        → U("abc")
+    → nil
+fn main()
+    let n = find(1)?.name ?? "none"
+    print("{n.length}")

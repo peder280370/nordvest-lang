@@ -1,0 +1,52 @@
+// A class with a model. Clients see a list; the proof of each method sees the body, compaction rule
+// included, and needs the invariant. The body is the one in stdlib/std/collections.nv.
+
+pub class Queue<T>
+    var items: [T] = []
+    var head: int = 0
+
+    model → [T]
+        → items.drop(head)
+
+    invariant 0 ≤ head ∧ head ≤ len(items)
+
+    pub pure fn enqueue(item: T)
+        ensures model == old(model) + [item]
+        items.push(item)
+
+    pub pure fn dequeue() → T?
+        ensures result == old(model).first()
+        ensures model == old(model).drop(1)
+        if head >= len(items)
+            → nil
+        let x = items[head]
+        head = head + 1
+        if head > 32 && head * 2 > len(items)
+            items = items.drop(head)
+            head = 0
+        → x
+
+    pub pure fn peek() → T?
+        ensures model == old(model)
+        ensures result == model.first()
+        if head >= len(items)
+            → nil
+        → items[head]
+
+    pub pure fn size() → int
+        ensures result == len(model)
+        → len(items) - head
+
+    pub pure fn isEmpty() → bool
+        ensures result == (len(model) == 0)
+        → head >= len(items)
+
+// Where the class is used, an object is its model and a method is what its contract says.
+pure fn secondOut(a: int, b: int) → int
+    ensures result == b
+    let q = Queue<int>()
+    q.enqueue(a)
+    q.enqueue(b)
+    q.dequeue()
+    let x = q.dequeue()
+    → x ?? -1

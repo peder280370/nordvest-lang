@@ -1,0 +1,11 @@
+class Base(n: int)
+    fn who() → str
+        → "base"
+    fn num() → int
+        → self.n
+class Derived(n: int) : Base
+    override fn who() → str
+        → "derived"
+fn main()
+    let d = Derived(1)
+    print("{d.who()} {d.num()}")

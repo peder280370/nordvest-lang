@@ -1,0 +1,47 @@
+// ptr<T> and unsafe: raw addresses outside the managed heap.
+
+@extern(fn: "malloc")
+fn alloc(n: int) → ptr<byte>
+
+@extern(fn: "free")
+fn release(p: ptr<byte>)
+
+fn fill(dst: ptr<byte>, value: int, n: int)
+    unsafe
+        for i in [0, n[
+            dst[i] = value
+
+fn total(src: ptr<byte>, n: int) → int
+    var sum = 0
+    unsafe
+        for i in [0, n[
+            sum += src[i]
+    → sum
+
+fn main()
+    let buf = alloc(64)
+    println(buf.isNull)
+    fill(buf, 3, 16)
+    println(total(buf, 16))
+    unsafe
+        buf[0] = 300                  // a byte keeps the low 8 bits
+        println(buf[0])
+        let words = buf as! ptr<int>
+        words[1] = 123456789012
+        println(words[1])
+        let second = words + 1
+        println(second[0])
+        let floats = buf as! ptr<float>
+        floats[2] = 2.5
+        println(floats[2])
+        let narrow = buf as! ptr<int32>
+        narrow[5] = -7
+        println(narrow[5])
+    release(buf)
+
+    let xs = [1.5, 2.5, 3.5]
+    unsafe
+        let p = xs.ptr
+        p[1] = 10.0
+        println(p[2])
+    println(xs)

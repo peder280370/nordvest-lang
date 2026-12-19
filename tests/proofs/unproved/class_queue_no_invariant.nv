@@ -1,0 +1,22 @@
+// The body of a queue without its invariant. Nothing says that head is inside items, so what
+// dequeue does to the fields is not what its contract says of the model, and the proof must fail.
+
+pub class Queue<T>
+    var items: [T] = []
+    var head: int = 0
+
+    model → [T]
+        → items.drop(head)
+
+    pub pure fn enqueue(item: T)
+        ensures model == old(model) + [item]
+        items.push(item)
+
+    pub pure fn dequeue() → T?
+        ensures result == old(model).first()
+        ensures model == old(model).drop(1)
+        if head >= len(items)
+            → nil
+        let x = items[head]
+        head = head + 1
+        → x

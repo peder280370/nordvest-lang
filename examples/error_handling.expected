@@ -1,0 +1,21 @@
+10/3 = 3.3333333333333335
+error: division by zero
+2^10 = 1024.0
+pow error: power of negative base
+
+compute = parsed: hello and world
+compute error: not a valid integer: 'bad'
+compute error: empty input
+
+user 1: Alice
+user 99: Not found: '99'
+score 85 valid
+Math error: score 150 not in [0,100]
+
+Alice: score 92 valid
+Not found: '99'
+Math error: score 110 not in [0,100]
+
+5.0 is positive
+-3.0 is not positive
+Error handling demo complete.

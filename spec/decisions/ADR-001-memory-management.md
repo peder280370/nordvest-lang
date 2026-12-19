@@ -1,6 +1,6 @@
 # ADR-001 — Memory Management Strategy
 
-**Status**: Accepted
+**Status**: Superseded by ADR-004 (2026-12-17). Reference counting was never implemented.
 **Date**: 2026-03-30
 **Deciders**: Nordvest core team
 

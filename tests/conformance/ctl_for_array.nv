@@ -1,0 +1,5 @@
+fn main()
+    var t = 0
+    for y in [3, 4, 5]
+        t = t + y
+    print("{t}")

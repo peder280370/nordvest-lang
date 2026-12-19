@@ -99,7 +99,7 @@ class LazyAndDelegationTest : NvCompilerTestBase() {
 
     // ── @lazy — IR structure tests ────────────────────────────────────────────
 
-    @Test fun `@lazy field generates init flag and value in struct type`() {
+    @Test fun `@lazy field with a constant initialiser`() {
         val ir = compileOk("""
             module test
             class Parser(source: str)
@@ -108,15 +108,11 @@ class LazyAndDelegationTest : NvCompilerTestBase() {
                 let p = Parser("hello")
                 let t = p.tokens
                 println(t)
-        """)
-        // The struct type should have 3 fields for the class body:
-        // (source: i8*), (_lazy_tokens_init: i1), (tokens: i64)
-        assertTrue(ir.contains("%struct.Parser = type { i64, i8*,"),
-            "struct.Parser should have RC header (i64, i8*)")
-        assertTrue(ir.contains("i1"), "struct type should include i1 init flag")
+        """.trimIndent())
+        assertEquals("42", runProgramOrSkip(ir))
     }
 
-    @Test fun `@lazy field generates getter method in IR`() {
+    @Test fun `@lazy field is computed from constructor parameters`() {
         val ir = compileOk("""
             module test
             class Box(value: int)
@@ -124,41 +120,37 @@ class LazyAndDelegationTest : NvCompilerTestBase() {
             fn main()
                 let b = Box(21)
                 println(b.doubled)
-        """)
-        assertTrue(ir.contains("@nv_Box_get_doubled"),
-            "Should emit @nv_Box_get_doubled getter method")
-        // The getter should check the init flag
-        assertTrue(ir.contains("lz.flag") || ir.contains("lz.hit") || ir.contains("lz.miss"),
-            "Getter should have lazy branching logic")
+        """.trimIndent())
+        assertEquals("42", runProgramOrSkip(ir))
     }
 
-    @Test fun `@lazy field access calls getter not GEP`() {
+    @Test fun `@lazy initialiser runs once, on first access`() {
         val ir = compileOk("""
             module test
+            fn compute(n: int) → int
+                println("computing")
+                → n * 2
             class Box(value: int)
-                @lazy let doubled: int = value + value
+                @lazy let doubled: int = compute(value)
             fn main()
                 let b = Box(21)
-                let d = b.doubled
-                println(d)
-        """)
-        // The main function should call the getter, not do a raw GEP
-        assertTrue(ir.contains("call i64 @nv_Box_get_doubled"),
-            "Member access on lazy field should call the getter")
-    }
-
-    @Test fun `@lazy constructor does not include lazy fields in parameters`() {
-        val ir = compileOk("""
-            module test
-            class Box(value: int)
-                @lazy let doubled: int = value + value
-            fn main()
-                let b = Box(21)
+                println("made")
                 println(b.doubled)
-        """)
-        // Constructor @nv_Box should only take 'value' as parameter
-        assertTrue(ir.contains("define i8* @nv_Box(i64 %ctor.value)"),
-            "Constructor should only have ctor params, not lazy fields")
+                println(b.doubled)
+        """.trimIndent())
+        assertEquals("made\ncomputing\n42\n42", runProgramOrSkip(ir))
+    }
+
+    @Test fun `@lazy field is not a constructor parameter`() {
+        val errors = compileErrors("""
+            module test
+            class Box(value: int)
+                @lazy let doubled: int = value + value
+            fn main()
+                let b = Box(21, 5)
+                println(b.doubled)
+        """.trimIndent())
+        assertTrue(errors.any { it.contains("argument") }, "expected an error mentioning 'argument', got: $errors")
     }
 
     // ── @lazy — integration tests ─────────────────────────────────────────────
@@ -224,7 +216,7 @@ class LazyAndDelegationTest : NvCompilerTestBase() {
 
     // ── `by` delegation — IR structure tests ─────────────────────────────────
 
-    @Test fun `by delegation generates forwarding method in IR`() {
+    @Test fun `by delegation forwards to the delegate`() {
         val ir = compileOk("""
             module test
             interface Greeter
@@ -236,12 +228,11 @@ class LazyAndDelegationTest : NvCompilerTestBase() {
             fn main()
                 let d = Delegator(FrenchGreeter())
                 println(d.greet())
-        """)
-        assertTrue(ir.contains("@nv_Delegator_greet"),
-            "Should emit @nv_Delegator_greet forwarding method")
+        """.trimIndent())
+        assertEquals("Bonjour!", runProgramOrSkip(ir))
     }
 
-    @Test fun `by delegation forwarder loads delegate and calls method`() {
+    @Test fun `by delegation works through the interface type`() {
         val ir = compileOk("""
             module test
             interface Counter
@@ -250,15 +241,14 @@ class LazyAndDelegationTest : NvCompilerTestBase() {
                 fn count() → int
                     → 42
             class WrappedCounter(c: SimpleCounter) : Counter by c
+            fn total(c: Counter) → int
+                → c.count() + 1
             fn main()
                 let w = WrappedCounter(SimpleCounter())
                 println(w.count())
-        """)
-        // Forwarding method should load the delegate field and call SimpleCounter.count
-        assertTrue(ir.contains("@nv_WrappedCounter_count"),
-            "Should emit forwarding method")
-        assertTrue(ir.contains("@nv_SimpleCounter_count"),
-            "Forwarding method should call the concrete delegate method")
+                println(total(w))
+        """.trimIndent())
+        assertEquals("42\n43", runProgramOrSkip(ir))
     }
 
     @Test fun `by delegation override takes precedence`() {
@@ -275,11 +265,10 @@ class LazyAndDelegationTest : NvCompilerTestBase() {
             fn main()
                 let o = Overriding(Base())
                 println(o.greet())
-        """)
-        // Should call the overriding method, not the delegate
-        // The override is present as a user-defined method, not a forwarder
-        assertTrue(ir.contains("define i8* @nv_Overriding_greet"),
-            "Override should be a real method, not a forwarder")
+                let g: Greeter = o
+                println(g.greet())
+        """.trimIndent())
+        assertEquals("Hello from Override\nHello from Override", runProgramOrSkip(ir))
     }
 
     // ── `by` delegation — integration tests ──────────────────────────────────

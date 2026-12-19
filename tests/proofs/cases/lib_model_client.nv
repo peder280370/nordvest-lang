@@ -1,0 +1,44 @@
+// A program that uses the library's Queue, Stack and Set. In Lean an object of a class that states
+// a `model` is that model, and a method is what its contract says: `std.collections` is not read
+// past its `model` and `ensures` lines.
+
+import std.collections
+
+pure fn firstIn(a: int, b: int) → int
+    ensures result == a
+    let q = Queue<int>()
+    q.enqueue(a)
+    q.enqueue(b)
+    let x = q.dequeue()
+    → x ?? -1
+
+pure fn lastIn(a: int, b: int) → int
+    ensures result == b
+    let s = Stack<int>()
+    s.push(a)
+    s.push(b)
+    let x = s.pop()
+    → x ?? -1
+
+pure fn queued(n: int) → int
+    requires n ≥ 0
+    ensures result == n
+    let q = Queue<int>()
+    for i ∈ [0, n[
+        invariant q.size() == len(seen)
+        q.enqueue(i)
+    → q.size()
+
+pure fn addedTwice(x: int) → int
+    ensures result == 1
+    let s = Set<int>()
+    s.add(x)
+    s.add(x)
+    → s.size()
+
+pure fn drained(a: int) → bool
+    ensures result
+    let q = Queue<int>()
+    q.enqueue(a)
+    q.dequeue()
+    → q.isEmpty()

@@ -98,9 +98,9 @@ class StdTestTest : NvCompilerTestBase() {
             val ir = (result as CompileResult.IrSuccess).llvmIr
             assertTrue(ir.contains("@main"), "expected @main in test-runner IR")
             assertTrue(ir.contains("nv_test_begin"), "expected nv_test_begin call")
-            assertTrue(ir.contains("nv_test_report"), "expected nv_test_report call")
-            assertTrue(ir.contains("nv_test_exit"), "expected nv_test_exit call")
-            assertTrue(ir.contains("nv_testOne"), "expected @nv_testOne call")
+            assertTrue(ir.contains("nv_test_run"), "expected nv_test_run call")
+            assertTrue(ir.contains("nv_test_finish"), "expected nv_test_finish call")
+            assertTrue(ir.contains("testOne"), "expected testOne in the runner")
         }
 
         @Test fun `testMode with multiple test functions includes all in runner`() {
@@ -116,9 +116,9 @@ class StdTestTest : NvCompilerTestBase() {
             """.trimIndent(), "<test>", testMode = true)
             assertInstanceOf(CompileResult.IrSuccess::class.java, result)
             val ir = (result as CompileResult.IrSuccess).llvmIr
-            assertTrue(ir.contains("nv_testA"), "expected nv_testA")
-            assertTrue(ir.contains("nv_testB"), "expected nv_testB")
-            assertTrue(ir.contains("nv_testC"), "expected nv_testC")
+            assertTrue(ir.contains("testA"), "expected testA")
+            assertTrue(ir.contains("testB"), "expected testB")
+            assertTrue(ir.contains("testC"), "expected testC")
         }
 
         @Test fun `testMode skips user main function`() {
@@ -376,11 +376,8 @@ class StdTestTest : NvCompilerTestBase() {
         return try {
             val ll  = java.io.File(tmp, "out.ll"); ll.writeText(ir)
             val bin = java.io.File(tmp, "out")
-            val cc  = ProcessBuilder("clang", "-o", bin.absolutePath, ll.absolutePath)
-                .redirectErrorStream(true).start()
-            val ccOut = cc.inputStream.bufferedReader().readText()
-            assertTrue(cc.waitFor(60, java.util.concurrent.TimeUnit.SECONDS) && cc.exitValue() == 0,
-                "clang failed:\n$ccOut")
+            val linked = nv.compiler.backend.Toolchain.link(ll, bin)
+            assertTrue(linked.ok, "clang failed:\n${linked.output}")
             val proc = ProcessBuilder(bin.absolutePath)
                 .redirectErrorStream(false)
                 .start()

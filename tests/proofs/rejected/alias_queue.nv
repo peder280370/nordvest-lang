@@ -1,0 +1,8 @@
+// Two names for one mutable queue. A model treats the queue as a value, which is sound only
+// while one name refers to it, so `nv prove` must refuse this function.
+
+pure fn drain() → int
+    let a = Queue<int>()
+    let b = a                  // a second name for the same object
+    a.enqueue(1)
+    → b.size()                 // 1 at run time; 0 if `b` were a copy of the model

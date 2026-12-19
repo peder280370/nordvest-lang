@@ -15,14 +15,22 @@ fun main(args: Array<String>) {
     }
 
     when (args[0]) {
-        "run"     -> cmdRun(args.drop(1))
-        "build"   -> cmdBuild(args.drop(1))
+        "run"     -> cmdRun(takeContracts(args.drop(1), beforeFile = true))
+        "build"   -> cmdBuild(takeContracts(args.drop(1)))
+        "debug"   -> cmdDebug(takeContracts(args.drop(1), beforeFile = true))
         "fmt"     -> cmdFmt(args.drop(1))
-        "test"    -> cmdTest(args.drop(1))
+        "test"    -> cmdTest(takeContracts(args.drop(1)))
         "doc"     -> cmdDoc(args.drop(1))
         "pkg"     -> cmdPkg(args.drop(1))
         "lsp"     -> cmdLsp(args.drop(1))
         "clean"   -> cmdClean(args.drop(1))
+        "check"   -> cmdCheck(args.drop(1))
+        "prove"   -> cmdProve(args.drop(1))
+        "explain" -> cmdExplain(args.drop(1))
+        "guide"   -> cmdGuide()
+        "outline" -> cmdOutline(args.drop(1))
+        "api"     -> cmdApi(args.drop(1))
+        "example" -> cmdExample(args.drop(1))
         "version", "--version", "-v" -> println("nv ${Compiler.VERSION}")
         "help", "--help", "-h" -> printUsage()
         else -> {
@@ -39,10 +47,23 @@ private fun printUsage() {
 
         Usage:
           nv run   <file.nv>              compile and run a Nordvest program
-          nv build <file.nv> [-o <output>] [--release] [--emit-llvm]  compile to a native binary
+          nv build <file.nv> [-o <output>] [--release] [-g] [--emit-llvm]  compile to a native binary
+                   --contracts own|all|none (also run, test): which requires/ensures/invariant clauses run.
+                   own, the default: all in your files, only `requires` in the library and packages
+                   --checked (also run, test): + - * ^ and negation on int panic on overflow instead of wrapping
+          nv debug <file.nv> [args]       build with debug information and open it in lldb
+          nv debug --script               print the path of the lldb script that shows Nordvest values
+          nv check <path>… [--json]       report errors without building; a directory means every .nv file in it
+          nv prove <file.nv> [--emit] [--assumptions] [--json]  prove the contracts of the pure functions with Lean
+          nv explain [code]               describe an error code, or list them all
+          nv guide                        print a short reference to the language as it runs
+          nv outline <path>… [--pub] [--json]  the declarations of a file or directory without their bodies
+          nv api [module | symbol] [--search word] [--json]  the library: a module's declarations, or one in full
+          nv example [program | words]    a small program that is known to run, for a feature
           nv fmt   <file.nv> [--check] [--stdout] [--ascii]  format source
           nv test  [path]                 run .nv files, emit TAP output
           nv doc   [path] [--html]        generate documentation
+          nv doc --check <path>… | --std [module…]  what the doc comments of public declarations lack
           nv pkg   <cmd>                  package management (init, add, install, list, new)
           nv lsp                          start Language Server Protocol server (stdio)
           nv clean                        remove the .nv-cache directory
@@ -106,8 +127,9 @@ private fun cmdBuild(args: List<String>) {
     }
     val release = "--release" in args
     if (release) println("nv: building in release mode (-O2)")
+    val debug = "-g" in args
 
-    val llvmIr = compileToIr(sourceFile) ?: System.exit(1).let { return }
+    val llvmIr = compileToIr(sourceFile, debug, release) ?: System.exit(1).let { return }
 
     val tmpDir = Files.createTempDirectory("nv_build_").toFile()
     try {
@@ -122,8 +144,46 @@ private fun cmdBuild(args: List<String>) {
             return
         }
 
-        compileIr(irFile, binFile, optimize = release) ?: System.exit(1).let { return }
+        compileIr(irFile, binFile, optimize = release, debug = debug) ?: System.exit(1).let { return }
         println("nv: binary written to $outputPath")
+    } finally {
+        tmpDir.deleteRecursively()
+    }
+}
+
+// ── nv debug ──────────────────────────────────────────────────────────────────
+
+/**
+ * Builds the program with debug information and opens it in lldb with the script that shows
+ * Nordvest values loaded. `--script` prints where that script is, for an editor's debugger settings.
+ */
+private fun cmdDebug(args: List<String>) {
+    val script = nv.compiler.backend.Toolchain.debuggerScript()
+    if (args.firstOrNull() == "--script") { println(script.absolutePath); return }
+    if (args.isEmpty()) {
+        System.err.println("nv debug: expected <file.nv>")
+        System.exit(1)
+    }
+    val sourceFile = File(args[0])
+    if (!sourceFile.exists()) {
+        System.err.println("nv debug: file not found: ${args[0]}")
+        System.exit(1)
+    }
+    val llvmIr = compileToIr(sourceFile, debugInfo = true) ?: System.exit(1).let { return }
+    val tmpDir = Files.createTempDirectory("nv_debug_").toFile()
+    try {
+        val irFile = File(tmpDir, "out.ll")
+        val binFile = File(tmpDir, sourceFile.nameWithoutExtension)
+        irFile.writeText(llvmIr)
+        compileIr(irFile, binFile, optimize = false, debug = true) ?: System.exit(1).let { return }
+        val cmd = listOf("lldb", "-o", "command script import \"${script.absolutePath}\"", "--", binFile.absolutePath) + args.drop(1)
+        val exitCode = try {
+            ProcessBuilder(cmd).inheritIO().start().waitFor()
+        } catch (_: java.io.IOException) {
+            System.err.println("nv debug: lldb was not found on PATH")
+            1
+        }
+        System.exit(exitCode)
     } finally {
         tmpDir.deleteRecursively()
     }
@@ -151,8 +211,9 @@ private fun cmdFmt(args: List<String>) {
             System.exit(1)
         }
         val source = file.readText()
+        val lexer = nv.compiler.lexer.Lexer(source)
         val tokens = try {
-            nv.compiler.lexer.Lexer(source).tokenize()
+            lexer.tokenize()
         } catch (e: Exception) {
             System.err.println("nv fmt: lex error in $path: ${e.message}")
             System.exit(1)
@@ -161,7 +222,12 @@ private fun cmdFmt(args: List<String>) {
         val parseResult = nv.compiler.parser.Parser(tokens, path).parse()
         val parsedFile = when (parseResult) {
             is nv.compiler.parser.ParseResult.Success   -> parseResult.file
-            is nv.compiler.parser.ParseResult.Recovered -> parseResult.file
+            // A file with syntax errors is left alone: formatting what was recovered would drop the rest.
+            is nv.compiler.parser.ParseResult.Recovered -> {
+                System.err.println("nv fmt: parse error in $path: ${parseResult.errors.firstOrNull()?.message}")
+                System.exit(1)
+                return
+            }
             is nv.compiler.parser.ParseResult.Failure   -> {
                 System.err.println("nv fmt: parse error in $path: ${parseResult.errors.firstOrNull()?.message}")
                 System.exit(1)
@@ -169,7 +235,7 @@ private fun cmdFmt(args: List<String>) {
             }
         }
 
-        val formatted = Formatter(asciiMode = ascii).format(parsedFile)
+        val formatted = Formatter(asciiMode = ascii).format(parsedFile, lexer.comments)
 
         when {
             stdout -> print(formatted)
@@ -217,11 +283,12 @@ private fun cmdTest(args: List<String>) {
 
     val testFiles = nvFiles.map { file ->
         val source = try { file.readText() } catch (e: Exception) { "" }
-        val hasTests = source.contains("@test")
+        // What `nv test` runs: @test functions, `example` clauses and laws (claims at the top level).
+        val hasTests = source.contains("@test") || Regex("(?m)^[ \\t]+example\\b|^∀|^forall\\b").containsMatchIn(source)
         TestFile(file, source, hasTests)
     }
 
-    val canRunBinary = findCompiler() != null
+    val canRunBinary = nv.compiler.backend.Toolchain.clang != null
 
     var passed = 0
     var failed = 0
@@ -244,7 +311,7 @@ private fun cmdTest(args: List<String>) {
 
             if (hasTests && canRunBinary) {
                 // Compile in testMode to get a test-runner binary
-                when (val result = Compiler.compile(source, file.path, testMode = true)) {
+                when (val result = Compiler.compile(source, file.path, testMode = true, contracts = contractLevel, checked = checkedBuild)) {
                     is CompileResult.IrSuccess -> {
                         val irFile  = File(tmpDir, "test_$testNum.ll")
                         val binFile = File(tmpDir, "test_$testNum")
@@ -306,9 +373,51 @@ private fun cmdTest(args: List<String>) {
     if (failed > 0) System.exit(1)
 }
 
+// ── nv check, nv explain, nv guide ────────────────────────────────────────────
+
+private fun cmdCheck(args: List<String>) {
+    val json = "--json" in args
+    val paths = args.filter { !it.startsWith("--") }
+    if (paths.isEmpty()) {
+        System.err.println("nv check: expected a file or a directory")
+        System.exit(2)
+    }
+    paths.firstOrNull { !File(it).exists() }?.let {
+        System.err.println("nv check: not found: $it")
+        System.exit(2)
+    }
+    val report = CheckReport.of(paths)
+    if (json) println(report.toJson()) else print(report.toText())
+    if (report.errors.isNotEmpty()) System.exit(1)
+}
+
+private fun cmdExplain(args: List<String>) {
+    val code = args.firstOrNull { !it.startsWith("--") }
+    if (code == null) {
+        val width = nv.compiler.ErrorCodes.explanations.maxOf { it.code.length }
+        for (e in nv.compiler.ErrorCodes.explanations) println(e.code.padEnd(width + 2) + e.text.substringBefore(". ").removeSuffix(".") + ".")
+        return
+    }
+    val e = nv.compiler.ErrorCodes.explain(code.removePrefix("error[").removeSuffix("]"))
+    if (e == null) {
+        System.err.println("nv explain: there is no error code '$code'; `nv explain` lists them")
+        System.exit(1)
+        return
+    }
+    println("${e.code}\n")
+    println(e.text)
+    e.wrong?.let { println("\nWrong:\n\n" + it.trimEnd().prependIndent("    ")) }
+    e.right?.let { println("\nRight:\n\n" + it.trimEnd().prependIndent("    ")) }
+}
+
+private fun cmdGuide() {
+    print(Compiler.guide)
+}
+
 // ── nv doc ────────────────────────────────────────────────────────────────────
 
 private fun cmdDoc(args: List<String>) {
+    if ("--check" in args) return cmdDocCheck(args.filter { it != "--check" })
     val html = "--html" in args
     val paths = args.filter { !it.startsWith("--") }
     val searchPath = if (paths.isNotEmpty()) File(paths[0]) else File(".")
@@ -337,42 +446,16 @@ private fun cmdDoc(args: List<String>) {
             System.err.println("nv doc: could not read ${file.path}: ${e.message}")
             continue
         }
-        val tokens = try { nv.compiler.lexer.Lexer(source).tokenize() } catch (e: Exception) {
-            System.err.println("nv doc: lex error in ${file.path}: ${e.message}")
+        // The outline has each declaration with the doc comment above it, members included.
+        val outline = nv.compiler.doc.Outline.of(source, file.path)
+        if (outline == null) {
+            System.err.println("nv doc: ${file.path} could not be read as a program; `nv check` says why")
             continue
         }
-        val parseResult = nv.compiler.parser.Parser(tokens, file.path).parse()
-        val parsedFile = when (parseResult) {
-            is nv.compiler.parser.ParseResult.Success   -> parseResult.file
-            is nv.compiler.parser.ParseResult.Recovered -> parseResult.file
-            is nv.compiler.parser.ParseResult.Failure   -> {
-                System.err.println("nv doc: parse error in ${file.path}: ${parseResult.errors.firstOrNull()?.message}")
-                continue
-            }
-        }
-
-        val moduleName = parsedFile.module?.name?.text ?: file.nameWithoutExtension
-        val items = mutableListOf<Pair<String, String>>()
-
-        for (decl in parsedFile.declarations) {
-            when (decl) {
-                is nv.compiler.parser.FunctionDecl -> decl.docComment?.let {
-                    items += Pair("fn ${decl.name}", it.trimIndent().trim())
-                }
-                is nv.compiler.parser.ClassDecl -> decl.docComment?.let {
-                    items += Pair("class ${decl.name}", it.trimIndent().trim())
-                }
-                is nv.compiler.parser.StructDecl -> decl.docComment?.let {
-                    items += Pair("struct ${decl.name}", it.trimIndent().trim())
-                }
-                is nv.compiler.parser.RecordDecl -> decl.docComment?.let {
-                    items += Pair("record ${decl.name}", it.trimIndent().trim())
-                }
-                is nv.compiler.parser.InterfaceDecl -> decl.docComment?.let {
-                    items += Pair("interface ${decl.name}", it.trimIndent().trim())
-                }
-                else -> {}
-            }
+        val moduleName = outline.module ?: file.nameWithoutExtension
+        val items = outline.entries.flatMap { it.flat() }.mapNotNull { (qualified, e) ->
+            e.rawDoc?.let { raw -> Pair(e.signature + (if (qualified == e.name) "" else "  (in ${qualified.substringBeforeLast('.')})"),
+                (listOf(nv.compiler.doc.DocComment.lines(raw).joinToString("\n")) + e.clauses.map { "    $it" }).joinToString("\n\n").trim()) }
         }
         modules += NvModuleDoc(moduleName, file.path, items)
     }
@@ -675,23 +758,60 @@ private fun cmdClean(@Suppress("UNUSED_PARAMETER") args: List<String>) {
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 /**
- * Compile [sourceFile] through lex → parse → resolve → typecheck → codegen.
+ * Compile [sourceFile] to LLVM IR.
  * Returns textual LLVM IR on success, or prints errors (with source context) and returns null.
- * Uses an incremental file-based cache keyed on the SHA-256 of the source.
+ * Results are cached in .nv-cache, keyed on the compiler build and the source.
  */
-private fun compileToIr(sourceFile: File): String? {
+/** Which clauses run: see `--contracts` in the usage text. */
+private var contractLevel = "own"
+
+/** `--checked`: integer overflow panics. */
+private var checkedBuild = false
+
+/**
+ * Takes `--contracts own|all|none` (or `--contracts=…`) out of [args] and remembers it. For a
+ * command that passes the rest on to the program, only what stands before the file is ours.
+ */
+private fun takeContracts(args: List<String>, beforeFile: Boolean = false): List<String> {
+    val out = mutableListOf<String>()
+    var i = 0
+    var ours = true
+    while (i < args.size) {
+        val a = args[i]
+        val level = when {
+            ours && a == "--contracts" && i + 1 < args.size -> { i++; args[i] }
+            ours && a.startsWith("--contracts=") -> a.substringAfter('=')
+            else -> null
+        }
+        if (level == null && ours && a == "--checked") { checkedBuild = true; i++; continue }
+        if (level == null) { out += a; if (beforeFile && a.endsWith(".nv")) ours = false }
+        else if (level in setOf("own", "all", "none")) contractLevel = level
+        else { System.err.println("nv: --contracts takes own, all or none, not '$level'"); System.exit(2) }
+        i++
+    }
+    return out
+}
+
+private fun compileToIr(sourceFile: File, debugInfo: Boolean = false, release: Boolean = false): String? {
     val source = sourceFile.readText()
-    val cacheKey = sha256Hex(source)
+    // The key covers the compiler build, so a new compiler never reuses old IR.
+    val cacheKey = sha256Hex(Compiler.fingerprint + "\u0000" + sourceFile.path + "\u0000" + (if (debugInfo) "g" else "") + (if (release) "r" else "") + contractLevel + (if (checkedBuild) "c" else "") + "\u0000" + source)
     val cacheFile = File(".nv-cache", "$cacheKey.ll")
     if (cacheFile.exists()) {
         return cacheFile.readText()
     }
 
-    return when (val result = Compiler.compile(source, sourceFile.path)) {
+    return when (val result = Compiler.compile(source, sourceFile.path, debugInfo = debugInfo, release = release, contracts = contractLevel, checked = checkedBuild)) {
         is CompileResult.IrSuccess -> {
-            // Cache the result
-            cacheFile.parentFile.mkdirs()
-            cacheFile.writeText(result.llvmIr)
+            if (!result.hasMain) {
+                System.err.println("${sourceFile.path}: error: the program has no main() function")
+                return null
+            }
+            // IR built from several files is not cached: the key only covers this one.
+            if (result.dependencies.isEmpty()) {
+                cacheFile.parentFile.mkdirs()
+                cacheFile.writeText(result.llvmIr)
+            }
             result.llvmIr
         }
         is CompileResult.Success -> {
@@ -699,67 +819,30 @@ private fun compileToIr(sourceFile: File): String? {
             null
         }
         is CompileResult.Failure -> {
-            val sourceLines = source.lines()
-            for (err in result.errors) {
-                val loc = if (err.line > 0) "${err.sourcePath}:${err.line}:${err.column}" else err.sourcePath
-                System.err.println("$loc: error: ${err.message}")
-                if (err.line > 0 && err.line <= sourceLines.size) {
-                    val srcLine = sourceLines[err.line - 1]
-                    System.err.println("    $srcLine")
-                    val col = (err.column - 1).coerceAtLeast(0)
-                    System.err.println("    ${" ".repeat(col)}^")
-                }
-            }
+            val sources = HashMap<String, List<String>>()
+            sources[sourceFile.path] = source.lines()
+            for (err in result.errors)
+                System.err.print(CheckReport.describe(err, sources.getOrPut(err.sourcePath) { try { File(err.sourcePath).readLines() } catch (_: Exception) { emptyList() } }))
             null
         }
     }
 }
 
 /**
- * Invoke clang to compile [irFile] → [binFile].
- * Passes -O2 when [optimize] is true.
+ * Link [irFile] with the runtime into [binFile]. Passes -O2 when [optimize] is true.
  * Returns [binFile] on success, or null on failure.
  */
-private fun compileIr(irFile: File, binFile: File, optimize: Boolean = false): File? {
-    val compiler = findCompiler() ?: run {
-        System.err.println(
-            "nv: no C compiler found. Install clang or gcc and ensure it is on PATH.\n" +
+private fun compileIr(irFile: File, binFile: File, optimize: Boolean = false, debug: Boolean = false): File? {
+    val r = nv.compiler.backend.Toolchain.link(irFile, binFile, optimize, debug = debug)
+    if (!r.ok) {
+        System.err.println("nv: linking failed:\n${r.output}")
+        if (nv.compiler.backend.Toolchain.clang == null) System.err.println(
             "    On macOS:  xcode-select --install\n" +
             "    On Ubuntu: sudo apt install clang"
         )
         return null
     }
-
-    val cmd = buildList {
-        add(compiler)
-        if (optimize) add("-O2")
-        add("-o"); add(binFile.absolutePath)
-        add(irFile.absolutePath)
-    }
-
-    val proc = ProcessBuilder(cmd)
-        .redirectErrorStream(true)
-        .start()
-    val output = proc.inputStream.bufferedReader().readText()
-    val ok = proc.waitFor(60, TimeUnit.SECONDS) && proc.exitValue() == 0
-    if (!ok) {
-        System.err.println("nv: compilation failed:\n$output")
-        return null
-    }
     return binFile
-}
-
-/** Find clang or cc on PATH. */
-private fun findCompiler(): String? {
-    for (cmd in listOf("clang", "cc", "gcc")) {
-        try {
-            val probe = ProcessBuilder(cmd, "--version")
-                .redirectErrorStream(true)
-                .start()
-            if (probe.waitFor(5, TimeUnit.SECONDS) && probe.exitValue() == 0) return cmd
-        } catch (_: Exception) { /* not found */ }
-    }
-    return null
 }
 
 /** Compute SHA-256 hex digest of [input]. */

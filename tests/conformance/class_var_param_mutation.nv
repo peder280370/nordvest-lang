@@ -1,0 +1,8 @@
+class Counter(var count: int)
+    fn inc() → int
+        count = count + 1
+        → count
+fn main()
+    let c = Counter(0)
+    c.inc()
+    print("{c.inc()}")

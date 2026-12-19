@@ -1,134 +1,94 @@
-// concurrency.nv — async/await, channels, goroutines, structured concurrency
+// concurrency.nv — tasks, parallel scopes, par, channels and select
 //
-// Demonstrates: async fn, await, spawn, go (goroutines), Channel<T>,
-// select, WaitGroup, Mutex, and common concurrent patterns.
+// There is one kind of function. Anything can be run as a task with `spawn`,
+// and a call that waits (wait, receive, lock) blocks only its own task.
 //
-// STATUS: Compiles and runs (Phase 1 sync portion only).
-//   async/await codegen and the channel runtime are Phase 2.
-//   All async declarations are commented out below.
-//   The runnable demo at the bottom shows sync patterns that work today.
 //   nv run examples/concurrency.nv
 
 module examples.concurrency
 
-// ─── async/await — Phase 2 ────────────────────────────────────────────────────
-//
-// async fn fetchData(url: str) → str
-//     → "{ status: 200, url: " + url + " }"
-//
-// async fn processData(raw: str) → int
-//     → raw.length
-//
-// async fn pipeline(url: str) → Result<int>
-//     let raw  = await fetchData(url)
-//     let size = await processData(raw)
-//     → Ok(size)
+import std.concurrent
 
-// ─── Goroutines with go — Phase 2 ────────────────────────────────────────────
-//
-// go launches a coroutine. Closure captures by reference by default;
-// use [copy name] to snapshot at launch time.
-//
-// async fn launchWorkers()
-//     let ch = Channel<int>(capacity: 10)
-//     go
-//         for i in [0, 5[
-//             await ch.send(i * i)
-//         ch.close()
-//     for val in ch
-//         println("received: {val}")
+fn fib(n: int) → int
+    → if n < 2 then n else fib(n - 1) + fib(n - 2)
 
-// ─── select — wait on multiple channels — Phase 2 ────────────────────────────
-//
-// async fn fanIn<T>(left: Channel<T>, right: Channel<T>) → Channel<T>
-//     let out = Channel<T>()
-//     go
-//         var done = false
-//         while ¬done
-//             select
-//                 let v = await left.receive():
-//                     await out.send(v!)
-//                 let v = await right.receive():
-//                     await out.send(v!)
-//                 else:
-//                     done = true
-//         out.close()
-//     → out
+// ─── par: the same loop, on every core ───────────────────────────────────────
 
-// ─── WaitGroup and Mutex — Phase 2 ───────────────────────────────────────────
-//
-// class SafeCounter(mu: Mutex, count: int)
-//     async fn increment()
-//         await self.mu.lock()
-//         defer self.mu.unlock()
-//         self.count = self.count + 1
-//     fn value() → int → self.count
+fn sumOfSquares(n: int) → int
+    → ∑ x ∈ [1, n] par: x * x
 
-// ─── Timeout pattern — Phase 2 ───────────────────────────────────────────────
-//
-// async fn withTimeout<T>(ms: int, op: async fn() → T) → T?
-//     let resultCh  = Channel<T>(capacity: 1)
-//     let timeoutCh = Channel<unit>(capacity: 1)
-//     go
-//         let v = await op()
-//         await resultCh.send(v)
-//     go
-//         await sleep(ms)
-//         await timeoutCh.send(())
-//     select
-//         let v = await resultCh.receive(): → v
-//         await timeoutCh.receive():         → nil
+// ─── Channels: a producer and a consumer ─────────────────────────────────────
 
-// ─── Sync demos that run today ────────────────────────────────────────────────
-//
-// These show the pattern of work distribution that async/await will replace:
-// sequential versions of fan-out/fan-in, accumulation, and error propagation.
+fn produce(out: Channel<int>, n: int)
+    for i in [1, n]
+        out.send(i * i)
+    out.close()
 
-fn sumRange(lo: int, hi: int) → int
+fn consume(inbox: Channel<int>) → int
     var total = 0
-    var i = lo
-    while i <= hi
-        total = total + i
-        i = i + 1
+    for v in inbox                    // ends when the channel is closed and empty
+        total += v
     → total
 
-fn workerResult(id: int, n: int) → int
-    // Simulates "worker id computes n^2"
-    → n * n
+// ─── Shared state behind a Mutex ─────────────────────────────────────────────
 
-fn fanOutSum(n: int) → int
-    // Simulates collecting results from n workers
-    var total = 0
-    var i = 0
-    while i < n
-        total = total + workerResult(i, i)
-        i = i + 1
-    → total
+class Counter(var n: int)
 
-fn retryCompute(x: int, maxTries: int) → Result<str>
-    // Simulates retry logic — succeeds when x > 0
-    var tries = 0
-    while tries < maxTries
-        if x > 0
-            → Ok("result: {x * x}")
-        tries = tries + 1
-    → Err("failed after {maxTries} tries")
+fn bump(c: Counter, m: Mutex, times: int)
+    for i in [1, times]
+        m.lock()
+        c.n += 1
+        m.unlock()
+
+// ─── select: whichever channel is ready first ────────────────────────────────
+
+fn firstOf(fast: Channel<str>, slow: Channel<str>) → str
+    select
+        v from fast:
+            → "fast: {v}"
+        v from slow:
+            → "slow: {v}"
+        after 500ms:
+            → "nobody answered"
 
 fn main()
-    println("sum 1..100     = {sumRange(1, 100)}")
-    println("sum 1..10      = {sumRange(1, 10)}")
+    // spawn gives a Task<T>; wait() blocks until its value is there.
+    let a = spawn fib(22)
+    let b = spawn fib(20)
+    println("fib(22) + fib(20) = {a.wait() + b.wait()}")
 
-    println("")
-    println("fanOutSum(5) = {fanOutSum(5)}")   // 0+1+4+9+16 = 30
+    // The block form computes a value from several statements.
+    let c = spawn
+        let x = fib(15)
+        → x * 2
+    println("2 × fib(15)       = {c.wait()}")
 
-    println("")
-    match retryCompute(7, 3)
-        Ok(res1): → println("compute(7)  = {res1}")
-        Err(e1):  → println("compute(7)  failed: {e1}")
+    // par on a quantifier, a comprehension and a loop.
+    println("∑ x² for 1..100   = {sumOfSquares(100)}")
+    let squares = [x * x for x in [1, 2, 3, 4, 5] par]
+    println("squares           = {squares}")
+    let allPositive = ∀ x ∈ [3, 1, 4, 1, 5] par: fib(x) > 0
+    println("all positive      = {allPositive}")
 
-    match retryCompute(-1, 3)
-        Ok(res2): → println("compute(-1) = {res2}")
-        Err(e2):  → println("compute(-1) failed: {e2}")
+    // A parallel block returns when every task spawned in it is done.
+    let numbers = Channel<int>(4)
+    let total = Channel<int>(1)
+    parallel
+        spawn produce(numbers, 10)
+        spawn
+            total.send(consume(numbers))
+    println("channel total     = {total.receive() ?? 0}")
 
-    println("")
-    println("Concurrency demo complete (async features pending Phase 2).")
+    let counter = Counter(0)
+    let lock = Mutex()
+    parallel
+        spawn bump(counter, lock, 1000)
+        spawn bump(counter, lock, 1000)
+        spawn bump(counter, lock, 1000)
+    println("counter           = {counter.n}")
+
+    let fast = Channel<str>(1)
+    let slow = Channel<str>(1)
+    fast.send("ready")
+    println(firstOf(fast, slow))
+    println(firstOf(fast, slow))

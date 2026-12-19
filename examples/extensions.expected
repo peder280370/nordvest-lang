@@ -1,0 +1,28 @@
+isPrime(17) = true
+isPrime(15) = false
+isPrime(2)  = true
+factorial(5)  = 120
+factorial(10) = 3628800
+clamp(42, 0, 10) = 10
+clamp(-5, 0, 10) = 0
+
+pi/2 -> degrees = 90.0
+90 -> radians   = 1.5707963267948966
+lerp(0, 1, 0.25) = 0.25
+lerp(10, 20, 0.5) = 15.0
+
+repeated(ha, 4) = hahahaha
+repeated(abc, 3) = abcabcabc
+repeated(x, 0) = 
+
+Primes up to 30:
+  2
+  3
+  5
+  7
+  11
+  13
+  17
+  19
+  23
+  29

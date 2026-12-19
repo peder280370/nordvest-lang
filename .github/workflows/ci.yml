@@ -37,3 +37,10 @@ jobs:
 
       - name: Smoke-test nv CLI
         run: java -jar tools/build/libs/nv.jar version
+
+      # The measure of what the compiler can run: every program must print its expected output.
+      - name: Conformance programs
+        run: tests/conformance/run.sh
+
+      - name: Examples
+        run: examples/run.sh

@@ -1,0 +1,38 @@
+// In `ensures`, `old(e)` is the value e had when the function was entered.
+
+class Counter(var count: int)
+    fn add(n: int)
+        requires n ≥ 0
+        ensures count == old(count) + n
+        count = count + n
+
+    fn brokenReset()
+        ensures count == old(count) - old(count)
+        count = 1
+
+fn push2(xs: [int], v: int)
+    ensures len(xs) == old(len(xs)) + 2
+    ensures xs == old(xs) + [v, v]
+    xs.push(v)
+    xs.push(v)
+
+fn bump(n: int) → int
+    ensures result > old(n)
+    var m = n
+    m = m + 1
+    → m
+
+fn forgetful(xs: [int])
+    ensures xs == old(xs) + [0]
+    xs.push(1)
+
+fn main()
+    let c = Counter(1)
+    c.add(4)
+    print(c.count)
+    print(panicMessage(() → c.brokenReset()) ?? "no panic")
+    let xs = [1]
+    push2(xs, 7)
+    print(xs)
+    print(bump(41))
+    print(panicMessage(() → forgetful(xs)) ?? "no panic")

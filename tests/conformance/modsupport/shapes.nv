@@ -1,0 +1,14 @@
+// Imported by ../mod_import_file.nv.
+
+module modsupport.shapes
+
+pub struct Vec2(pub x: float, pub y: float)
+    pub fn +(o: Vec2) → Vec2
+        → Vec2(x + o.x, y + o.y)
+
+pub fn dot(a: Vec2, b: Vec2) → float
+    → square(a.x * b.x + a.y * b.y) / (a.x * b.x + a.y * b.y)
+
+// Not pub: usable only inside this file.
+fn square(v: float) → float
+    → v * v

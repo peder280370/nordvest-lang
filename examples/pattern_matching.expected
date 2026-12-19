@@ -1,0 +1,38 @@
+classify(0) = zero
+classify(1) = small
+classify(5) = medium
+classify(42) = large
+classify(150) = huge
+
+grade(100) = A+
+grade(95) = A
+grade(85) = B
+grade(72) = C
+grade(63) = D
+grade(45) = F
+
+json: null
+json: true
+json: false
+json: 42
+json: 3.14
+json: "hello"
+
+Just(10)
+Nothing
+Just(10)
+Nothing
+
+unwrap(Wrap(Wrap(Val(42)))) = 42
+depth = 3
+unwrap(Empty) = 0
+
+Lit(5)           = 5.0
+Neg(Lit(3))      = -3.0
+Twice(Lit(7))    = 14.0
+Neg(Twice(Lit(4))) = -8.0
+
+10/3 = 3.3333333333333335
+error: division by zero
+1/4 = 0.25
+error: cannot invert zero

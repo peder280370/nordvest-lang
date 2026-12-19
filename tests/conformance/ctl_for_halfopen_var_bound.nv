@@ -1,0 +1,6 @@
+fn main()
+    let n = 4
+    var s = 0
+    for i in [0, n[
+        s = s + i
+    print("{s}")

@@ -1,0 +1,11 @@
+// A library class is loaded when a program first names it: no import needed
+// to construct one or to call one of its static functions.
+fn main()
+    let s = Stack<int>()
+    s.push(4)
+    s.push(5)
+    println(s.pop() ?? 0)
+    let bits = BitSet(8)
+    bits.add(3)
+    println(bits.toArray())
+    println(Path.of("notes/todo.txt").name())

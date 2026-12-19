@@ -1,0 +1,6 @@
+class C(x: int)
+    fn plus(n: int) → int
+        → self.x + n
+fn main()
+    let c = C(40)
+    print("{c.plus(2)}")

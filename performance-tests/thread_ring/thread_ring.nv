@@ -1,0 +1,21 @@
+// Thread ring: RING tasks in a circle pass a token HOPS times. Prints which task holds
+// it at the end. Every hop wakes one task and puts another to sleep.
+let RING = 503
+let HOPS = 200000
+
+fn member(id: int, inbox: Channel<int>, next: Channel<int>, done: Channel<int>)
+    for token in inbox
+        if token == 0
+            done.send(id)
+        else
+            next.send(token - 1)
+
+fn main()
+    let inboxes = [Channel<int>(1) for i in [0, RING[]
+    let done = Channel<int>(1)
+    for i in [0, RING[
+        spawn member(i + 1, inboxes[i], inboxes[(i + 1) % RING], done)
+    inboxes[0].send(HOPS)
+    println(done.receive() ?? 0)
+    for inbox in inboxes
+        inbox.close()

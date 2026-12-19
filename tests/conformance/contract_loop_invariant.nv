@@ -1,0 +1,69 @@
+// `invariant` and `decreases` lines open a loop body.
+// On a `while`, the invariant holds each time the condition is tested, and the
+// measure is an int that is not negative when the body runs and smaller each time round.
+// On a `for`, the invariant holds before each iteration and after the last;
+// `seen` is the elements already visited and `rest` those still to come.
+
+fn isqrt(n: int) → int
+    requires n ≥ 0
+    var r = 0
+    while (r + 1)^2 ≤ n
+        invariant r ≥ 0 ∧ r^2 ≤ n
+        decreases n - r^2
+        r = r + 1
+    → r
+
+fn total(xs: [int]) → int
+    var s = 0
+    for x in xs
+        invariant s == ∑ y ∈ seen: y
+        invariant len(seen) + len(rest) == len(xs)
+        s = s + x
+    → s
+
+fn countdown(start: int, step: int) → int
+    var n = start
+    var turns = 0
+    while n > 0
+        decreases n
+        n = n - step
+        turns = turns + 1
+    → turns
+
+fn brokenSum(xs: [int]) → int
+    var s = 0
+    for i ∈ [0, len(xs)[
+        invariant s ≥ 0
+        s = s + xs[i]
+    → s
+
+fn drift(limit: int) → int
+    var a = 0
+    while a < limit
+        invariant a % 2 == 0
+        a = a + 3
+    → a
+
+fn firstNegative(xs: [int]) → int
+    for i ∈ [0, len(xs)[
+        invariant ∀ y ∈ seen: xs[y] ≥ 0
+        if xs[i] < 0
+            → i
+    → -1
+
+fn main()
+    print(isqrt(17))
+    print(total([1, 2, 3, 4]))
+    print(countdown(10, 3))
+    print(panicMessage(() → countdown(10, 0)) ?? "no panic")
+    print(brokenSum([1, 2, 3]))
+    print(panicMessage(() → brokenSum([1, -5, 3])) ?? "no panic")
+    print(panicMessage(() → drift(10)) ?? "no panic")
+    print(firstNegative([3, 1, -4, 1]))
+    let invariant = 1
+    let decreases = 2
+    var k = 0
+    while k < 1
+        invariant.toString()
+        k = k + decreases
+    print(k)

@@ -1,305 +1,166 @@
 package nv.tests
 
-import nv.compiler.lexer.Lexer
+import nv.compiler.Compiler
 import nv.compiler.parser.*
-import nv.compiler.resolve.*
-import nv.compiler.typecheck.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 
-/** Phase 2.1: concurrency feature tests — async/await, spawn, go, select, channels. */
-class ConcurrencyTest {
+/** `spawn`, `parallel`, `par`, channels and `select`: how they parse, what types they have, what they print. */
+class ConcurrencyTest : NvCompilerTestBase() {
 
-    // ── Helpers ────────────────────────────────────────────────────────────
-
-    private fun parseOk(src: String): SourceFile {
-        val tokens = Lexer(src).tokenize()
-        return when (val result = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> result.file
-            is ParseResult.Recovered -> result.file
-            is ParseResult.Failure   -> fail("Parse failed: ${result.errors.first().message}")
-        }
-    }
-
-    private fun parseDecl(src: String): Decl {
-        val file = parseOk(src)
-        return file.declarations.first()
-    }
-
-    private fun parseStmt(src: String): Stmt {
-        val wrapped = "fn _t()\n    $src\n"
-        val file = parseOk(wrapped)
-        val fn = file.declarations.first() as FunctionDecl
-        return fn.body.first()
-    }
-
-    private fun parseExpr(src: String): Expr {
-        val wrapped = "fn _t()\n    → $src\n"
-        val file = parseOk(wrapped)
-        val fn = file.declarations.first() as FunctionDecl
-        val ret = fn.body.first() as ReturnStmt
-        return ret.value!!
-    }
-
-    private fun typeCheck(src: String): TypeCheckedModule {
-        val tokens = Lexer(src).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> fail("Parse failed: ${r.errors.first().message}")
-        }
-        val module = when (val r = Resolver("<test>").resolve(file)) {
-            is ResolveResult.Success   -> r.module
-            is ResolveResult.Recovered -> r.module
-            is ResolveResult.Failure   -> fail("Resolve failed: ${r.errors.first().message}")
-        }
-        return when (val r = TypeChecker(module).check()) {
-            is TypeCheckResult.Success   -> r.module
-            is TypeCheckResult.Recovered -> r.module
-            is TypeCheckResult.Failure   -> fail("TypeChecker hard failure: ${r.errors.first().message}")
-        }
-    }
-
-    private fun typeErrors(src: String): List<TypeCheckError> {
-        val tokens = Lexer(src).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> return emptyList()
-        }
-        val module = when (val r = Resolver("<test>").resolve(file)) {
-            is ResolveResult.Success   -> r.module
-            is ResolveResult.Recovered -> r.module
-            is ResolveResult.Failure   -> return emptyList()
-        }
-        return when (val r = TypeChecker(module).check()) {
-            is TypeCheckResult.Success   -> emptyList()
-            is TypeCheckResult.Recovered -> r.module.errors
-            is TypeCheckResult.Failure   -> r.errors
-        }
-    }
-
-    private fun noErrors(src: String) {
-        val errs = typeErrors(src)
-        assertTrue(errs.isEmpty(), "Expected no type errors but got: ${errs.map { it.message }}")
-    }
-
-    // ── Parser: async fn ───────────────────────────────────────────────────
+    private fun firstStmt(body: String): Stmt =
+        (parse("fn t()\n" + body.trimEnd().lines().joinToString("\n") { "    $it" } + "\n").declarations.first() as FunctionDecl).body.first()
 
     @Nested
-    inner class AsyncFnParsing {
-
-        @Test fun `async fn declaration is parsed`() {
-            val decl = parseDecl("async fn fetchData(url: str) → str\n    → url\n")
-            assertTrue(decl is FunctionDecl, "Expected FunctionDecl")
-            val fn = decl as FunctionDecl
-            assertEquals("fetchData", fn.name)
-            assertTrue(fn.isAsync, "Expected isAsync = true")
+    inner class Parsing {
+        @Test fun `spawn of a call is an expression`() {
+            val s = firstStmt("let f = spawn compute(42)") as LetStmt
+            assertTrue(s.initializer is SpawnExpr)
         }
 
-        @Test fun `regular fn has isAsync = false`() {
-            val decl = parseDecl("fn regularFn() → int\n    → 42\n")
-            assertTrue(decl is FunctionDecl)
-            assertFalse((decl as FunctionDecl).isAsync)
+        @Test fun `spawn of a call as a statement`() {
+            assertTrue(firstStmt("spawn compute()") is SpawnStmt)
         }
 
-        @Test fun `async fn with no return type`() {
-            val decl = parseDecl("async fn doWork()\n    → 0\n")
-            assertTrue(decl is FunctionDecl)
-            assertTrue((decl as FunctionDecl).isAsync)
+        @Test fun `spawn with an indented block as a statement`() {
+            val s = firstStmt("spawn [copy n]\n    println(n)") as SpawnBlockStmt
+            assertEquals(listOf("n"), s.captureList.map { it.name })
+            assertTrue(s.captureList.single().isCopy)
+            assertEquals(1, s.body.size)
         }
 
-        @Test fun `pub async fn declaration`() {
-            val decl = parseDecl("pub async fn getData() → int\n    → 1\n")
-            assertTrue(decl is FunctionDecl)
-            val fn = decl as FunctionDecl
-            assertTrue(fn.isAsync)
-            assertEquals(Visibility.PUBLIC, fn.visibility)
-        }
-    }
-
-    // ── Parser: await expression ───────────────────────────────────────────
-
-    @Nested
-    inner class AwaitParsing {
-
-        @Test fun `await expr in return`() {
-            val expr = parseExpr("await fetchData()")
-            assertTrue(expr is AwaitExpr, "Expected AwaitExpr but got ${expr::class.simpleName}")
-            val ae = expr as AwaitExpr
-            assertTrue(ae.operand is CallExpr)
+        @Test fun `parallel block holds its statements`() {
+            val s = firstStmt("parallel\n    spawn a()\n    spawn b()") as ParallelStmt
+            assertEquals(2, s.body.size)
         }
 
-        @Test fun `await expr wrapping identifier`() {
-            val expr = parseExpr("await future")
-            assertTrue(expr is AwaitExpr)
-            val ae = expr as AwaitExpr
-            assertTrue(ae.operand is IdentExpr)
-            assertEquals("future", (ae.operand as IdentExpr).name)
+        @Test fun `select with a default arm`() {
+            val s = firstStmt("select\n    default:\n        println(\"hi\")") as SelectStmt
+            assertTrue(s.arms.any { it is DefaultSelectArm })
+        }
+
+        @Test fun `spawn prints as SpawnExpr in the syntax tree`() {
+            val s = firstStmt("let f = spawn compute()") as LetStmt
+            assertTrue(AstPrinter.printInline(s.initializer!!).startsWith("(SpawnExpr"))
         }
     }
 
-    // ── Parser: spawn expression ───────────────────────────────────────────
-
+    /** `async`, `await` and `go` were replaced by `spawn` and `Task.wait()`; they are ordinary names now. */
     @Nested
-    inner class SpawnParsing {
-
-        @Test fun `spawn expr in let binding`() {
-            val stmt = parseStmt("let f = spawn compute(42)\n")
-            assertTrue(stmt is LetStmt)
-            val ls = stmt as LetStmt
-            assertTrue(ls.initializer is SpawnExpr, "Expected SpawnExpr but got ${ls.initializer?.let { it::class.simpleName }}")
+    inner class RetiredSyntax {
+        @Test fun `async fn is rejected`() {
+            assertTrue(compileErrors("async fn work() → int\n    → 1\n").isNotEmpty())
         }
 
-        @Test fun `spawn stmt at statement level`() {
-            val stmt = parseStmt("spawn compute()\n")
-            // Statement-level spawn is still a SpawnStmt
-            assertTrue(stmt is SpawnStmt || stmt is ExprStmt,
-                "Expected SpawnStmt or ExprStmt but got ${stmt::class.simpleName}")
+        @Test fun `await of a task is rejected`() {
+            assertTrue(compileErrors("fn one() → int\n    → 1\nfn main()\n    let t = spawn one()\n    println(await t)\n").isNotEmpty())
+        }
+
+        @Test fun `go statement is rejected`() {
+            assertTrue(compileErrors("fn work()\n    println(1)\nfn main()\n    go work()\n").isNotEmpty())
+        }
+
+        @Test fun `await and async can be used as names`() {
+            val out = runProgramOrSkip(compileOk("fn main()\n    let await = 2\n    let async = 3\n    let go = 4\n    println(await * async * go)\n"))
+            assertEquals("24", out.trim())
         }
     }
 
-    // ── Parser: go statement ───────────────────────────────────────────────
-
     @Nested
-    inner class GoParsing {
+    inner class Types {
+        private fun typesOf(src: String) = Compiler.analyze(src, "<test>").also { assertEquals(emptyList<Any>(), it.errors) }.types.map { it.type }
 
-        @Test fun `go expr statement`() {
-            val stmt = parseStmt("go worker()\n")
-            assertTrue(stmt is GoStmt, "Expected GoStmt but got ${stmt::class.simpleName}")
+        @Test fun `spawn of a function returning int is a Task of int`() {
+            val types = typesOf("fn compute() → int\n    → 42\nfn main()\n    let f = spawn compute()\n    println(f.wait())\n")
+            assertTrue("Task<int>" in types, types.toString())
         }
 
-        @Test fun `go block statement`() {
-            // go block syntax uses braces: go { ... }
-            val wrapped = "fn _t()\n    go {\n        println(\"hello\")\n    }\n"
-            val file = parseOk(wrapped)
-            val fn = file.declarations.first() as FunctionDecl
-            val stmt = fn.body.first()
-            assertTrue(stmt is GoStmt, "Expected GoStmt but got ${stmt::class.simpleName}")
-            val gs = stmt as GoStmt
-            assertTrue(gs.body is GoBlockBody, "Expected GoBlockBody but got ${gs.body::class.simpleName}")
+        @Test fun `receive gives a nullable element`() {
+            val types = typesOf("fn main()\n    let ch = Channel<str>(1)\n    ch.send(\"a\")\n    let v = ch.receive()\n    println(v ?? \"none\")\n")
+            assertTrue("Channel<str>" in types, types.toString())
+            assertTrue("str?" in types, types.toString())
+        }
+
+        @Test fun `waiting on something that is not a task is an error`() {
+            assertTrue(compileErrors("fn main()\n    let n = 3\n    println(n.wait())\n").isNotEmpty())
         }
     }
 
-    // ── Parser: select statement ───────────────────────────────────────────
-
     @Nested
-    inner class SelectParsing {
-
-        @Test fun `select with default arm`() {
-            val wrapped = "fn _t()\n    select\n        default:\n            println(\"hi\")\n"
-            val file = parseOk(wrapped)
-            val fn = file.declarations.first() as FunctionDecl
-            val stmt = fn.body.first()
-            assertTrue(stmt is SelectStmt)
-            val ss = stmt as SelectStmt
-            assertTrue(ss.arms.any { it is DefaultSelectArm })
-        }
-    }
-
-    // ── AstPrinter: async fn marker ────────────────────────────────────────
-
-    @Nested
-    inner class AstPrinterAsync {
-
-        @Test fun `async fn prints with async marker`() {
-            val decl = parseDecl("async fn doThing() → int\n    → 0\n")
-            val printed = AstPrinter.print(decl)
-            assertTrue(printed.contains("(async)"), "Expected '(async)' in printed AST: $printed")
+    inner class Behaviour {
+        @Test fun `tasks return their results`() {
+            val out = runProgramOrSkip(compileOk("""
+                fn square(n: int) → int
+                    → n * n
+                fn main()
+                    let a = spawn square(6)
+                    let b = spawn square(7)
+                    println(a.wait() + b.wait())
+            """.trimIndent()))
+            assertEquals("85", out.trim())
         }
 
-        @Test fun `non-async fn has no async marker`() {
-            val decl = parseDecl("fn doThing() → int\n    → 0\n")
-            val printed = AstPrinter.print(decl)
-            assertFalse(printed.contains("(async)"), "Did not expect '(async)' in: $printed")
+        @Test fun `a spawned block cannot capture a var without copy`() {
+            val errs = compileErrors("fn main()\n    var n = 1\n    let t = spawn\n        → n + 1\n    println(t.wait())\n")
+            assertTrue(errs.any { "copy n" in it }, errs.toString())
         }
 
-        @Test fun `await expr prints as Await node`() {
-            val expr = parseExpr("await myFuture")
-            val printed = AstPrinter.printInline(expr)
-            assertTrue(printed.startsWith("(Await"), "Expected '(Await ...' but got: $printed")
+        @Test fun `parallel waits for every task spawned inside it`() {
+            val out = runProgramOrSkip(compileOk("""
+                fn work(ch: Channel<int>, n: int)
+                    ch.send(n * 10)
+                fn main()
+                    let ch = Channel<int>(4)
+                    parallel
+                        spawn work(ch, 1)
+                        spawn work(ch, 2)
+                        spawn work(ch, 3)
+                    var sum = 0
+                    for i in [1, 3]
+                        sum += ch.receive() ?? 0
+                    println(sum)
+            """.trimIndent()))
+            assertEquals("60", out.trim())
         }
 
-        @Test fun `spawn expr prints as SpawnExpr node`() {
-            val stmt = parseStmt("let f = spawn compute()\n")
-            val ls = stmt as LetStmt
-            val printed = AstPrinter.printInline(ls.initializer!!)
-            assertTrue(printed.startsWith("(SpawnExpr"), "Expected '(SpawnExpr ...' but got: $printed")
-        }
-    }
-
-    // ── Type checker: await/async rules ────────────────────────────────────
-
-    @Nested
-    inner class TypeCheckerAsync {
-
-        @Test fun `await inside async fn does not produce AwaitOutsideAsync error`() {
-            // We only check that AwaitOutsideAsync is NOT raised; TypeMismatch from
-            // awaiting a non-Future return type is a stricter check not enforced in 2.1 bootstrap.
-            val errs = typeErrors("""
-async fn doWork() → int
-    let f = spawn doWork()
-    → await f
-""".trimIndent())
-            assertFalse(errs.any { it is TypeCheckError.AwaitOutsideAsync },
-                "Expected no AwaitOutsideAsync error inside async fn")
+        @Test fun `par sums the same as the sequential form`() {
+            val out = runProgramOrSkip(compileOk("""
+                fn main()
+                    let xs = [i for i in [1, 200]]
+                    println(∑ x ∈ xs par: x * x)
+                    println(∑ x ∈ xs: x * x)
+            """.trimIndent()))
+            assertEquals(listOf("2686700", "2686700"), out.trim().lines())
         }
 
-        @Test fun `await outside async fn produces error`() {
-            val errs = typeErrors("""
-fn notAsync() → int
-    → await someCall()
-""".trimIndent())
-            assertTrue(errs.any { it is TypeCheckError.AwaitOutsideAsync },
-                "Expected AwaitOutsideAsync error but got: ${errs.map { it::class.simpleName }}")
+        @Test fun `a for loop over a channel ends when it is closed`() {
+            val out = runProgramOrSkip(compileOk("""
+                fn producer(ch: Channel<int>)
+                    for i in [1, 3]
+                        ch.send(i)
+                    ch.close()
+                fn main()
+                    let ch = Channel<int>(1)
+                    spawn producer(ch)
+                    for v in ch
+                        println(v)
+                    println("done")
+            """.trimIndent()))
+            assertEquals(listOf("1", "2", "3", "done"), out.trim().lines())
         }
 
-        @Test fun `spawn expr produces Future type`() {
-            val m = typeCheck("""
-fn compute() → int
-    → 42
-
-fn main()
-    let f = spawn compute()
-""".trimIndent())
-            // The type of the SpawnExpr should be Future<int> or Future<unknown>
-            val futureTypes = m.typeMap.values.filterIsInstance<Type.TFuture>()
-            assertTrue(futureTypes.isNotEmpty(), "Expected at least one TFuture in type map, got: ${m.typeMap.values.map { it::class.simpleName }}")
-        }
-
-        @Test fun `async fn with explicit return type is clean`() {
-            noErrors("""
-async fn doNothing() → int
-    → 0
-""".trimIndent())
-        }
-    }
-
-    // ── Type system: TFuture and TChannel ─────────────────────────────────
-
-    @Nested
-    inner class TypeSystem {
-
-        @Test fun `TFuture display`() {
-            assertEquals("Future<int>", Type.TFuture(Type.TInt).display())
-        }
-
-        @Test fun `TChannel display`() {
-            assertEquals("Channel<str>", Type.TChannel(Type.TStr).display())
-        }
-
-        @Test fun `TFuture is assignable to itself`() {
-            assertTrue(isAssignable(Type.TFuture(Type.TInt), Type.TFuture(Type.TInt)))
-        }
-
-        @Test fun `TChannel is assignable to itself`() {
-            assertTrue(isAssignable(Type.TChannel(Type.TStr), Type.TChannel(Type.TStr)))
-        }
-
-        @Test fun `TFuture with TUnknown is assignable`() {
-            // TUnknown suppresses errors
-            assertTrue(isAssignable(Type.TFuture(Type.TUnknown), Type.TFuture(Type.TInt)))
+        @Test fun `select takes the timeout when nothing arrives`() {
+            val out = runProgramOrSkip(compileOk("""
+                fn main()
+                    let ch = Channel<int>(1)
+                    select
+                        v from ch:
+                            println(v)
+                        after 20ms:
+                            println("timeout")
+            """.trimIndent()))
+            assertEquals("timeout", out.trim())
         }
     }
 }

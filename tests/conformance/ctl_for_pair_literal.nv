@@ -1,0 +1,15 @@
+// Where something is iterated, `[a, b]` is the closed interval from a to b. A literal whose
+// elements cannot be bounds (strings, floats, tuples, arrays) is the array of two elements.
+
+fn main()
+    for i in [1, 3]
+        print(i)
+    for s in ["a", "b"]
+        print(s)
+    for (a, b) in [(1, 2), (3, 4)]
+        print(a + b)
+    for row in [[1, 2], [3, 4]]
+        print(row)
+    print([s + "!" for s in ["x", "y"]])
+    print(∑ x ∈ [1.5, 2.5]: x)
+    print(∀ s ∈ ["a", "b"]: s.length == 1)

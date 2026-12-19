@@ -1,0 +1,6 @@
+class R(w: int, h: int)
+    fn area → int
+        → w * h + 1
+fn main()
+    let r = R(2, 3)
+    print("{r.area}")

@@ -1,0 +1,32 @@
+// spawn starts a task; wait() blocks until its value is ready.
+
+fn fib(n: int) → int
+    → if n < 2 then n else fib(n - 1) + fib(n - 2)
+
+fn main()
+    let a = spawn fib(20)
+    let b = spawn fib(15)
+    println(a.wait() + b.wait())
+
+    // Block form, as a value.
+    let c = spawn
+        let x = fib(10)
+        → x * 2
+    println(c.wait())
+
+    // A var is captured only as an explicit copy.
+    var count = 5
+    let d = spawn [copy count]
+        → count + 1
+    count = 100
+    println(d.wait())
+    println(count)
+
+    // The call form passes the values its arguments have at the spawn.
+    var tasks: [Task<int>] = []
+    var i = 0
+    while i < 3
+        tasks = tasks + [spawn fib(i + 10)]
+        i += 1
+    for t in tasks
+        println(t.wait())

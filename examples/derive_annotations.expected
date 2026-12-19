@@ -1,0 +1,33 @@
+Point(x: 1.0, y: 2.0)
+p1 == p2: true
+p1 == p3: false
+copy:     Point(x: 1.0, y: 2.0)
+
+Color(r: 255, g: 0, b: 0)
+Color(r: 0, g: 0, b: 255)
+red == red:  true
+red == blue: false
+
+iv  = Interval(lo: 0.0, hi: 1.0)
+iv2 = Interval(lo: 0.0, hi: 1.0)
+iv.compare(iv2) = 0
+
+UserId:   UserId(value: 42)
+uid == uid2: true
+uid == uid3: false
+Timeout:  30.0s
+Distance: 100.0m
+
+url:     https://api.example.com
+method:  POST
+timeout: 30s
+
+doubled: 20
+tripled: 30
+doubled: 20
+
+Bonjour!
+area:      25
+perimeter: 20
+
+Derive/newtype/builder/lazy/delegation demo complete.

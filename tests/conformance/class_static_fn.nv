@@ -1,0 +1,15 @@
+// static fn belongs to the type, not to an instance.
+
+class Temperature(pub celsius: float)
+    static fn ofFahrenheit(f: float) → Temperature
+        → Temperature((f - 32.0) * 5.0 / 9.0)
+
+    static fn freezing() → Temperature
+        → Temperature(0.0)
+
+    fn show() → str
+        → "{celsius} °C"
+
+fn main()
+    println(Temperature.ofFahrenheit(212.0).show())
+    println(Temperature.freezing().show())

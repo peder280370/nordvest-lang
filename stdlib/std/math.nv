@@ -1,39 +1,74 @@
+/**
+ * The less common mathematical functions.
+ *
+ * `π`, `e` and `∞` are constants of the language, and `sqrt`, `sin`, `cos`, `tan`,
+ * `exp`, `ln`, `log2`, `log10`, `floor`, `ceil`, `round`, `abs`, `min`, `max` and
+ * `pow` are built in: none of those needs an import.
+ *
+ *     limit to a range    clamp(x, lo, hi)
+ *     whole numbers       gcd(a, b), lcm(a, b)
+ *     angles              toRadians(degrees), toDegrees(radians)
+ *     between two values  lerp(a, b, t)
+ */
 module std.math
 
-pub let π: float = 3.141592653589793
-pub let e: float = 2.718281828459045
-pub let ∞: float = 1.0 / 0.0
+// π, e and ∞ are constants of the language. The common functions (sqrt, sin,
+// cos, tan, exp, ln, log2, log10, floor, ceil, round, abs, min, max, pow, …)
+// are built in; the declarations here bind the rest of the C math library.
 
-@extern pub fn sin(x: float) → float
-@extern pub fn cos(x: float) → float
-@extern pub fn tan(x: float) → float
-@extern pub fn asin(x: float) → float
-@extern pub fn acos(x: float) → float
-@extern pub fn atan(x: float) → float
-@extern pub fn atan2(y: float, x: float) → float
-@extern pub fn exp(x: float) → float
-@extern pub fn log(x: float) → float
-@extern pub fn log2(x: float) → float
-@extern pub fn log10(x: float) → float
-@extern pub fn ceil(x: float) → float
-@extern pub fn floor(x: float) → float
-@extern pub fn round(x: float) → float
-@extern pub fn sqrt(x: float) → float
-@extern pub fn hypot(x: float, y: float) → float
+/** Inverse sine, in radians. NaN outside [-1, 1]. */
+@extern(fn: "asin")  pub fn asin(x: float) → float
+/** Inverse cosine, in radians. NaN outside [-1, 1]. */
+@extern(fn: "acos")  pub fn acos(x: float) → float
+/** Inverse tangent, in radians. */
+@extern(fn: "atan")  pub fn atan(x: float) → float
+/** Hyperbolic sine. */
+@extern(fn: "sinh")  pub fn sinh(x: float) → float
+/** Hyperbolic cosine. */
+@extern(fn: "cosh")  pub fn cosh(x: float) → float
+/** Hyperbolic tangent. */
+@extern(fn: "tanh")  pub fn tanh(x: float) → float
+/** Cube root. */
+@extern(fn: "cbrt")  pub fn cbrt(x: float) → float
+/** e^x - 1, accurate for x near 0. */
+@extern(fn: "expm1") pub fn expm1(x: float) → float
+/** ln(1 + x), accurate for x near 0. */
+@extern(fn: "log1p") pub fn log1p(x: float) → float
+/** x without its fraction: rounded towards zero. */
+@extern(fn: "trunc") pub fn trunc(x: float) → float
 
-@extern(fn: "fabs") pub fn abs(x: float) → float
-
-pub fn pow(base: float, exp: float) → float
-    → base ^ exp
-
-pub fn min(a: float, b: float) → float
-    → if a < b then a else b
-
-pub fn max(a: float, b: float) → float
-    → if a > b then a else b
-
+/** x limited to the interval [lo, hi]. */
 pub fn clamp(x: float, lo: float, hi: float) → float
     → if x < lo then lo else if x > hi then hi else x
 
+/** -1.0, 0.0 or 1.0. */
 pub fn sign(x: float) → float
     → if x > 0.0 then 1.0 else if x < 0.0 then -1.0 else 0.0
+
+/** Linear interpolation from a (t = 0) to b (t = 1). */
+pub fn lerp(a: float, b: float, t: float) → float
+    → a + (b - a) * t
+
+/** Greatest common divisor. */
+pub fn gcd(a: int, b: int) → int
+    var x = abs(a)
+    var y = abs(b)
+    while y != 0
+        let t = x % y
+        x = y
+        y = t
+    → x
+
+/** Least common multiple. */
+pub fn lcm(a: int, b: int) → int
+    if a == 0 || b == 0
+        → 0
+    → abs(a ÷ gcd(a, b) * b)
+
+/** An angle in degrees as radians. */
+pub fn toRadians(degrees: float) → float
+    → degrees * π / 180.0
+
+/** An angle in radians as degrees. */
+pub fn toDegrees(radians: float) → float
+    → radians * 180.0 / π

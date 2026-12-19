@@ -1,26 +1,31 @@
 module examples.http
 
-/** Simple async HTTP/1.1 client example.
+/** Fetches several pages at once.
  *
- * Demonstrates async/await syntax and concurrent task spawning.
- * In production this would use std.net TCP sockets.
+ * std.net is not implemented yet, so `httpGet` builds its response instead of
+ * opening a socket. The shape of the program is the point: each request is a
+ * task, and the results are collected in the order the requests were made.
  */
 
-async fn httpGet(host: str, path: str) → str
-    // Placeholder: in production this would use std.net TCP socket
-    → "HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nHello, World!"
+fn httpGet(host: str, path: str) → str
+    let body = "Hello from {host}{path}"
+    → "HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n{body}"
 
-async fn processResponse(resp: str) → int
-    println("Processing response ({len(resp)} bytes)")
-    → 200
+fn statusOf(response: str) → int
+    → parseInt(response[9, 11])
 
-async fn main()
-    println("nv-http: async HTTP/1.1 client")
-    println("Connecting to example.com...")
+fn bodyOf(response: str) → str
+    let at = response.indexOf("\r\n\r\n")
+    → if at < 0 then "" else response[at + 4, len(response) - 1]
 
-    // Demonstrate async/await pattern
-    let resp = await httpGet("example.com", "/")
-    let code = await processResponse(resp)
+fn main()
+    let hosts = ["example.com", "example.org", "example.net"]
 
-    println("Status: {code}")
-    println("Done.")
+    // One request: a task and a wait.
+    let first = spawn httpGet(hosts[0], "/")
+    println("status {statusOf(first.wait())}")
+
+    // All of them at once; the comprehension keeps the order of `hosts`.
+    let responses = [httpGet(h, "/index.html") for h in hosts par]
+    for r in responses
+        println("{statusOf(r)}  {bodyOf(r)}")

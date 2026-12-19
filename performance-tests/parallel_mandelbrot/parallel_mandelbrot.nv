@@ -1,0 +1,23 @@
+// Parallel Mandelbrot: counts the bounded points of a SIZE x SIZE grid, rows on all cores.
+let SIZE = 6000
+let LIMIT = 100
+
+fn row(py: int) → int
+    var inside = 0
+    let ci = 2.0 * py.toFloat() / SIZE.toFloat() - 1.0
+    for px in [0, SIZE[
+        let cr = 2.0 * px.toFloat() / SIZE.toFloat() - 1.5
+        var zr = 0.0
+        var zi = 0.0
+        var i = 0
+        while i < LIMIT && zr * zr + zi * zi <= 4.0
+            let t = zr * zr - zi * zi + cr
+            zi = 2.0 * zr * zi + ci
+            zr = t
+            i += 1
+        if zr * zr + zi * zi <= 4.0
+            inside += 1
+    → inside
+
+fn main()
+    println(∑ py ∈ [0, SIZE[ par: row(py))

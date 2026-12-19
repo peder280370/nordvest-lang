@@ -1,15 +1,13 @@
-// fast_math.nv — ARM64-optimised integer utilities using @asm
+// fast_math.nv — integer utilities with inline assembly fast paths
 //
-// Demonstrates inline assembly blocks with architecture-specific fast paths
-// and pure Nordvest fallbacks for portability.
+// An @asm[arch] block is used when the program is compiled for that
+// architecture. Each instruction is a string. {name} names a local variable,
+// which the compiler places in a register, and {ret} names the register that
+// holds the function's result: a block that writes {ret} returns it. On any
+// other architecture the Nordvest code below the blocks runs instead.
 //
-// STATUS: Compiles and runs (Phase 5).
-//   Class codegen is fully supported.
-//   @asm blocks run as side effects; LLVM does not wire results back to
-//   return registers without output constraints (Phase 2 will add those).
-//   The Nordvest fallback bodies always compute the correct return value.
-//   Do NOT include "ret" in @asm method bodies — the method must let LLVM
-//   emit the epilog, otherwise the stack pointer is corrupted on return.
+// Registers that a block uses by name must be listed in `clobbers`.
+// x86_64 instructions are in AT&T syntax (source first, destination last).
 
 module examples.fast_math
 
@@ -35,20 +33,20 @@ class FastMath
     // The Nordvest fallback body runs on all other architectures.
     fn abs(x: int) → int
         @asm[arm64]
-            "cmp  x1, #0"
-            "cneg x1, x1, mi"
+            "cmp  {x}, #0"
+            "cneg {ret}, {x}, mi"
+            clobbers: ["cc"]
         @asm[x86_64]
-            "mov  rax, rsi"
-            "neg  rax"
-            "cmovns rax, rsi"
+            "mov  {x}, {ret}"
+            "neg  {ret}"
+            "cmovs {x}, {ret}"
+            clobbers: ["cc"]
         → if x < 0 then -x else x
 
     // Count leading zeros — useful for fast log2 and bit-width queries.
     fn clz(x: int) → int
         @asm[arm64]
-            "clz x1, x1"
-        @asm[x86_64]
-            "lzcnt rsi, rsi"
+            "clz {ret}, {x}"
         // fallback: shift until MSB is consumed
         var n = 64
         var v = x
@@ -60,7 +58,7 @@ class FastMath
     // Bit-reverse a 64-bit word.
     fn rbit(x: int) → int
         @asm[arm64]
-            "rbit x1, x1"
+            "rbit {ret}, {x}"
         // portable fallback
         var result = 0
         var v = x
@@ -72,12 +70,11 @@ class FastMath
     // Population count (number of set bits).
     fn popcount(x: int) → int
         @asm[arm64]
-            "fmov d0, x1"
+            "fmov d0, {x}"
             "cnt  v0.8b, v0.8b"
             "addv b0, v0.8b"
-            "fmov w1, s0"
-        @asm[x86_64]
-            "popcnt rsi, rsi"
+            "fmov {ret:w}, s0"
+            clobbers: ["v0"]
         // Kernighan's algorithm
         var count = 0
         var v = x

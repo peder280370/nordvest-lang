@@ -1,0 +1,6 @@
+fn work() → int
+    defer print("deferred")
+    print("body")
+    → 1
+fn main()
+    let r = work()

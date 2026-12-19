@@ -1,0 +1,24 @@
+// An interface with a model. Generic code is proved once, against the list.
+
+interface Collection<T>
+    model → [T]
+    fn size() → int
+        ensures result == len(model)
+
+pure fn isEmpty<T, C: Collection<T>>(c: C) → bool
+    ensures result == (len(c.model) == 0)
+    → c.size() == 0
+
+pure fn sumAll<C: Collection<int>>(c: C) → int
+    → ∑ x ∈ c: x
+
+class Stack<T> : Collection<T>
+    var newestFirst: [T] = []
+    model → newestFirst.reversed()
+
+    fn size() → int
+        → len(newestFirst)
+
+    fn push(item: T)
+        ensures model == old(model) + [item]
+        newestFirst.insert(0, item)

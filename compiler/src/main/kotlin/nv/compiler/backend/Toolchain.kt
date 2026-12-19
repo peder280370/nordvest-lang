@@ -1,0 +1,161 @@
+package nv.compiler.backend
+
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+/**
+ * Finds Clang, builds the C runtime once per runtime version, and links programs.
+ *
+ * The runtime sources travel inside the compiler as resources. They are
+ * compiled into a cache directory keyed by their content, so a compiler
+ * upgrade gets a fresh runtime and an unchanged one costs nothing.
+ */
+object Toolchain {
+    private val RUNTIME_FILES = listOf(
+        "nv_runtime.h", "nv_platform.h", "nv_gc.c", "nv_core.c", "nv_std.c", "nv_conc.c", "nv_lib.c", "nv_regex.c",
+        "nv_platform_posix.c", "nv_platform_win32.c",
+    )
+
+    class LinkResult(val ok: Boolean, val output: String)
+
+    private val isWindows = System.getProperty("os.name").lowercase().contains("win")
+
+    val clang: String? by lazy {
+        listOf("clang", "cc").firstOrNull { cmd ->
+            try {
+                val p = ProcessBuilder(cmd, "--version").redirectErrorStream(true).start()
+                val text = p.inputStream.bufferedReader().readText()
+                p.waitFor(10, TimeUnit.SECONDS) && p.exitValue() == 0 && text.contains("clang")
+            } catch (_: Exception) { false }
+        }
+    }
+
+    private fun resource(name: String): ByteArray =
+        Toolchain::class.java.getResourceAsStream("/nv/runtime/$name")?.readBytes() ?: error("missing runtime resource $name")
+
+    /** Changes whenever the runtime sources change. */
+    val runtimeFingerprint: String by lazy {
+        val md = MessageDigest.getInstance("SHA-256")
+        RUNTIME_FILES.forEach { md.update(it.toByteArray()); md.update(resource(it)) }
+        md.digest().joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    /** A directory of the per-user cache, made if it is not there. */
+    fun cacheDir(name: String): File = File(cacheRoot(), name).also { it.mkdirs() }
+
+    private fun cacheRoot(): File {
+        System.getenv("NV_CACHE_DIR")?.let { return File(it) }
+        val home = System.getProperty("user.home")
+        return when {
+            isWindows -> File(System.getenv("LOCALAPPDATA") ?: "$home\\AppData\\Local", "nordvest")
+            System.getProperty("os.name").lowercase().contains("mac") -> File(home, "Library/Caches/nordvest")
+            else -> File(System.getenv("XDG_CACHE_HOME") ?: "$home/.cache", "nordvest")
+        }
+    }
+
+    /**
+     * The lldb script that shows Nordvest values as the language writes them (`nv_lldb.py`), written to
+     * the cache directory on first use. lldb loads it with `command script import <path>`.
+     */
+    @Synchronized
+    fun debuggerScript(): File {
+        val bytes = resource("nv_lldb.py")
+        val key = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
+        // The file name is the Python module name the script registers its functions under.
+        val file = File(File(cacheRoot(), "lldb-$key"), "nv_lldb.py")
+        if (!file.exists() || file.length() != bytes.size.toLong()) { file.parentFile.mkdirs(); file.writeBytes(bytes) }
+        return file
+    }
+
+    private fun run(cmd: List<String>, dir: File? = null): LinkResult {
+        val p = ProcessBuilder(cmd).redirectErrorStream(true).also { if (dir != null) it.directory(dir) }.start()
+        val out = p.inputStream.bufferedReader().readText()
+        val ok = p.waitFor(180, TimeUnit.SECONDS) && p.exitValue() == 0
+        return LinkResult(ok, out)
+    }
+
+    /** Object files of the runtime, building them if this runtime version has not been built here. */
+    @Synchronized
+    fun runtimeObjects(): Pair<List<File>, String?> {
+        val cc = clang ?: return emptyList<File>() to "clang was not found on PATH"
+        val dir = File(cacheRoot(), "rt-$runtimeFingerprint")
+        val sources = RUNTIME_FILES.filter { it.endsWith(".c") }
+        val objects = sources.map { File(dir, it.removeSuffix(".c") + ".o") }
+        if (File(dir, "ok").exists() && objects.all { it.exists() }) return objects to null
+        // Build in a private directory and move it into place, so concurrent builds do not see half a runtime.
+        val tmp = File(cacheRoot(), "rt-$runtimeFingerprint.tmp-${ProcessHandle.current().pid()}-${System.nanoTime()}")
+        tmp.mkdirs()
+        try {
+            RUNTIME_FILES.forEach { File(tmp, it).writeBytes(resource(it)) }
+            for (s in sources) {
+                val r = run(listOf(cc, "-std=c11", "-O2", "-c", s, "-o", s.removeSuffix(".c") + ".o"), tmp)
+                if (!r.ok) return emptyList<File>() to "building the runtime failed ($s):\n${r.output}"
+            }
+            File(tmp, "ok").writeText("")
+            if (!dir.exists() && !tmp.renameTo(dir)) {
+                if (!File(dir, "ok").exists()) { dir.mkdirs(); tmp.listFiles()?.forEach { it.copyTo(File(dir, it.name), overwrite = true) } }
+            }
+        } finally { if (tmp.exists()) tmp.deleteRecursively() }
+        return objects to null
+    }
+
+    /** Link the LLVM IR in [irFile] with the runtime into [binFile]. */
+    fun link(irFile: File, binFile: File, optimize: Boolean = false, extra: List<String> = emptyList(), debug: Boolean = false): LinkResult {
+        val cc = clang ?: return LinkResult(false, "no clang found. Install clang and make sure it is on PATH.")
+        val (objects, problem) = runtimeObjects()
+        if (problem != null) return LinkResult(false, problem)
+        // The C the program carries (@include, @c and @cpp blocks) is compiled next to the binary.
+        val parts = CCompanion.read(irFile)
+        val companions = mutableListOf<File>()
+        fun companion(source: String, suffix: String, flags: List<String>): LinkResult? {
+            val srcFile = File(binFile.absolutePath + suffix)
+            val obj = File(binFile.absolutePath + suffix + ".o")
+            srcFile.writeText(source)
+            val r = run(buildList {
+                add(cc); addAll(flags); add(if (optimize) "-O2" else "-O0"); if (debug) add("-g")
+                parts.dir?.let { add("-I"); add(it) }
+                add("-c"); add(srcFile.absolutePath); add("-o"); add(obj.absolutePath)
+            })
+            srcFile.delete()
+            if (!r.ok) return LinkResult(false, "compiling the program's C code failed:\n${r.output}")
+            companions += obj
+            return null
+        }
+        parts.c?.let { src -> companion(src, ".nv.c", listOf("-std=c11"))?.let { return it } }
+        parts.cpp?.let { src -> companion(src, ".nv.cc", listOf("-x", "c++", "-std=c++17"))?.let { return it } }
+        try { return run(linkCommand(cc, irFile, binFile, optimize, extra, debug, objects, companions, parts)) }
+        finally { companions.forEach { it.delete() } }
+    }
+
+    private fun linkCommand(
+        cc: String, irFile: File, binFile: File, optimize: Boolean, extra: List<String>, debug: Boolean,
+        objects: List<File>, companions: List<File>, parts: CCompanion.Parts,
+    ): List<String> {
+        val cmd = buildList {
+            add(cc)
+            add(if (optimize) "-O2" else "-O0")
+            if (debug) add("-g")
+            add("-Wno-override-module")
+            add("-o"); add(binFile.absolutePath)
+            add(irFile.absolutePath)
+            objects.forEach { add(it.absolutePath) }
+            companions.forEach { add(it.absolutePath) }
+            addAll(extra)
+            parts.libs.forEach { add("-l$it") }
+            if (parts.cpp != null && !isWindows) add(if (System.getProperty("os.name").lowercase().contains("mac")) "-lc++" else "-lstdc++")
+            if (isWindows) { add("-lbcrypt") } else { add("-lm"); add("-lpthread") }
+        }
+        return cmd
+    }
+}
+
+/** The architecture this JVM runs on, in the names `@asm[...]` uses. */
+fun detectHostArch(): String {
+    val osArch = System.getProperty("os.arch") ?: ""
+    return when {
+        osArch == "aarch64" || osArch.contains("arm64") -> "arm64"
+        osArch == "amd64" || osArch.contains("x86_64") -> "x86_64"
+        else -> osArch
+    }
+}

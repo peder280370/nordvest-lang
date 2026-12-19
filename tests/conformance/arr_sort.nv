@@ -1,0 +1,66 @@
+// Sorting arrays: sort() in place, sorted() as a copy, for ints (radix sort in the
+// runtime) and for everything else (stable merge sort).
+enum Level
+    Low
+    Mid
+    High
+
+fn main()
+    let xs = [5, -3, 9, 0, -3, 4611686018427387904, -4611686018427387904, 7, 255, 256, -1]
+    let ys = xs.sorted()
+    println(ys)
+    println(xs)                          // sorted() leaves the original alone
+    xs.sort()
+    println(xs)
+
+    let none: [int] = []
+    none.sort()
+    println(none)
+    println([42].sorted())
+    println([2, 1].sorted())
+    println([7, 7, 7, 7].sorted())
+
+    // Large enough to take the radix path, with negative and wide values.
+    let n = 200000
+    let big = [0 for i in [0, n[]
+    var seed = 42
+    var sumBefore = 0
+    for i in [0, n[
+        seed = (seed * 1103515245 + 12345) & 2147483647
+        big[i] = (seed - 1073741824) * (if i % 3 == 0 then 4294967296 else 1)
+        sumBefore += big[i] % 1000003
+    let copy = big.sorted()
+    big.sort()
+    var outOfOrder = 0
+    var differ = 0
+    var sumAfter = 0
+    for i in [0, n[
+        if i > 0 && big[i - 1] > big[i]
+            outOfOrder += 1
+        if big[i] != copy[i]
+            differ += 1
+        sumAfter += big[i] % 1000003
+    println(outOfOrder)
+    println(differ)
+    println(sumBefore == sumAfter)
+    println(big[0] < 0 && big[n - 1] > 0)
+
+    // Few distinct values, many of each.
+    let few = [(i * 7919) % 5 - 2 for i in [0, 1000[]
+    few.sort()
+    println(few[0])
+    println(few[199])
+    println(few[200])
+    println(few[999])
+
+    let words = ["pear", "apple", "fig", "banana", "apple"]
+    words.sort()
+    println(words)
+    let fs = [2.5, -1.0, 3.25, 0.0, -7.5]
+    fs.sort()
+    println(fs)
+    let cs = ['d', 'a', 'c', 'b']
+    cs.sort()
+    println(cs)
+    let levels = [Level.High, Level.Low, Level.Mid, Level.Low]
+    println(levels.sorted())

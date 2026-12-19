@@ -1,13 +1,99 @@
+/**
+ * The clock, durations, and waiting.
+ *
+ *     the time now        Instant.now(), nowMs() (milliseconds since 1970)
+ *     how long it took    measure(() → work()) → Duration, or start.elapsed()
+ *     a length of time    Duration.seconds(1.5), Duration.millis(250)
+ *     wait                pause(Duration.millis(100)), sleepMs(100)
+ */
 module std.time
 
-/** Unix timestamp in milliseconds since epoch. */
+// ── The C surface ─────────────────────────────────────────────────────────────
+
+/** Milliseconds since the Unix epoch. */
 @extern(fn: "nv_time_now_ms")       pub fn nowMs() → int
-
-/** Unix timestamp in seconds since epoch. */
+/** Seconds since the Unix epoch. */
 @extern(fn: "nv_time_now_float")    pub fn now() → float
-
-/** Get the monotonic clock value in nanoseconds (for benchmarking). */
+/** A clock that never goes backwards, in nanoseconds. For measuring, not for dates. */
 @extern(fn: "nv_time_monotonic_ns") pub fn monotonicNs() → int
-
-/** Sleep for the given number of milliseconds. */
+/**
+ * Block the current task for that many milliseconds.
+ *
+ * aka: sleep, delay, wait
+ * see: pause
+ */
 @extern(fn: "nv_time_sleep_ms")     pub fn sleepMs(ms: int)
+
+// ── Duration and Instant ──────────────────────────────────────────────────────
+
+/** A length of time, to the millisecond. */
+pub struct Duration(pub ms: int)
+    /** A duration of n milliseconds. */
+    pub static fn millis(n: int) → Duration
+        → Duration(n)
+
+    /** A duration of n seconds, to the millisecond. */
+    pub static fn seconds(n: float) → Duration
+        → Duration((n * 1000.0).toInt())
+
+    /** A duration of n minutes, to the millisecond. */
+    pub static fn minutes(n: float) → Duration
+        → Duration((n * 60000.0).toInt())
+
+    /** The length in milliseconds. */
+    pub fn toMs() → int
+        → ms
+
+    /** The length in seconds. */
+    pub fn toSeconds() → float
+        → ms / 1000.0
+
+    /** The two lengths added. */
+    pub fn +(other: Duration) → Duration
+        → Duration(ms + other.ms)
+
+    /** This length less the other; negative when the other is longer. */
+    pub fn -(other: Duration) → Duration
+        → Duration(ms - other.ms)
+
+    /** Milliseconds as "250ms" below one second, seconds as "1.5s" from there. */
+    pub fn toString() → str
+        if ms < 1000
+            → "{ms}ms"
+        → "{ms / 1000.0}s"
+
+/** A point on the wall clock. */
+pub struct Instant(pub epochMs: int)
+    /** The present moment. */
+    pub static fn now() → Instant
+        → Instant(nowMs())
+
+    /** Time passed since this instant. */
+    pub fn elapsed() → Duration
+        → Duration(nowMs() - epochMs)
+
+    /** The instant that much later. */
+    pub fn +(d: Duration) → Instant
+        → Instant(epochMs + d.ms)
+
+    /** The time from an earlier instant to this one. */
+    pub fn since(earlier: Instant) → Duration
+        → Duration(epochMs - earlier.epochMs)
+
+    /** Milliseconds since the Unix epoch. */
+    pub fn toMs() → int
+        → epochMs
+
+/** Block the current task for a duration. */
+pub fn pause(d: Duration)
+    sleepMs(d.ms)
+
+/**
+ * Run a block and return how long it took, measured on the monotonic clock.
+ *
+ * aka: time it, benchmark, stopwatch
+ */
+pub fn measure(body: () → unit) → Duration
+    let start = monotonicNs()
+    body()
+    → Duration((monotonicNs() - start) ÷ 1000000)

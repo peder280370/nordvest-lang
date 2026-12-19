@@ -1,0 +1,6 @@
+fn main()
+    var hits = 0
+    for i in [0, 3[
+        for j in [0, 3[
+            hits = hits + 1
+    print("{hits}")

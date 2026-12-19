@@ -1,0 +1,27 @@
+// Population count: adds up the set bits of COUNT pseudo-random 64-bit integers.
+// The bits of a word are counted by the processor's own instruction where there is
+// one, and with arithmetic elsewhere.
+let COUNT = 500000000
+
+fn bits(x: int) → int
+    @asm[arm64]
+        "fmov d0, {x}"
+        "cnt  v0.8b, v0.8b"
+        "addv b0, v0.8b"
+        "fmov {ret:w}, s0"
+        clobbers: ["v0"]
+    @asm[x86_64]
+        "popcnt {x}, {ret}"
+        clobbers: ["cc"]
+    var v = x - ((x >> 1) & 0x5555555555555555)
+    v = (v & 0x3333333333333333) + ((v >> 2) & 0x3333333333333333)
+    v = (v + (v >> 4)) & 0x0f0f0f0f0f0f0f0f
+    → (v * 0x0101010101010101) >> 56
+
+fn main()
+    var x = 1
+    var total = 0
+    for i in [0, COUNT[
+        x = x * 6364136223846793005 + 1442695040888963407
+        total += bits(x)
+    println(total)

@@ -1,17 +1,159 @@
+/**
+ * Paths and whole files.
+ *
+ *     read a file         Path(p).readText()             → str?
+ *     write a file        Path(p).writeText(text), Path(p).appendText(text)
+ *     what is there       Path(p).exists(), .isFile(), .isDir(), .size(), .list()
+ *     change the disk     Path(p).mkdir(), .delete(), .rename(to)
+ *     take a path apart   Path(p).parent(), .name(), .ext(), .join(part)
+ */
 module std.fs
 
+// ── The C surface ─────────────────────────────────────────────────────────────
+
+/** True if the path exists. */
 @extern(fn: "nv_fs_exists")      pub fn exists(path: str) → bool
+/** True if the path is a regular file. */
 @extern(fn: "nv_fs_is_file")     pub fn isFile(path: str) → bool
+/** True if the path is a directory. */
 @extern(fn: "nv_fs_is_dir")      pub fn isDir(path: str) → bool
+/** Create a directory. 0 on success. */
 @extern(fn: "nv_fs_mkdir")       pub fn mkdir(path: str) → int
+/** Remove a file or an empty directory. 0 on success. */
 @extern(fn: "nv_fs_rm")          pub fn rm(path: str) → int
+/** Rename or move. 0 on success. */
 @extern(fn: "nv_fs_rename")      pub fn rename(src: str, dst: str) → int
+/**
+ * The contents of a file.
+ *
+ * nil: the file does not exist or cannot be opened for reading.
+ */
 @extern(fn: "nv_fs_read_text")   pub fn readText(path: str) → str?
+/** Replace the contents of a file, creating it if needed. Nothing is reported if it cannot be written. */
 @extern(fn: "nv_fs_write_text")  pub fn writeText(path: str, text: str)
+/** Add to the end of a file, creating it if needed. Nothing is reported if it cannot be written. */
 @extern(fn: "nv_fs_append_text") pub fn appendText(path: str, text: str)
+/** Join two path parts with a separator. An absolute second part wins. */
 @extern(fn: "nv_fs_join_path")   pub fn joinPath(base: str, part: str) → str
+/** The path without its last component. */
 @extern(fn: "nv_fs_parent_dir")  pub fn parentDir(path: str) → str
+/** The last component of the path. */
 @extern(fn: "nv_fs_file_name")   pub fn fileName(path: str) → str
+/** The extension without the dot, or "" if there is none. */
 @extern(fn: "nv_fs_file_ext")    pub fn fileExt(path: str) → str
+/** The working directory. */
 @extern(fn: "nv_fs_cwd")         pub fn cwd() → str
+/** Change the working directory. 0 on success. */
 @extern(fn: "nv_fs_chdir")       pub fn chdir(path: str) → int
+/** The names in a directory, sorted. Empty if it cannot be read. */
+@extern(fn: "nv_fs_list_dir")    pub fn listDir(path: str) → [str]
+/** Size in bytes, or -1 if unavailable. */
+@extern(fn: "nv_fs_size")        pub fn sizeOf(path: str) → int
+
+// The same bindings under private names: inside a class, a bare name means the method.
+@extern(fn: "nv_fs_exists") fn _exists(path: str) → bool
+@extern(fn: "nv_fs_is_file") fn _isFile(path: str) → bool
+@extern(fn: "nv_fs_is_dir") fn _isDir(path: str) → bool
+@extern(fn: "nv_fs_read_text") fn _readText(path: str) → str?
+@extern(fn: "nv_fs_write_text") fn _writeText(path: str, text: str)
+@extern(fn: "nv_fs_append_text") fn _appendText(path: str, text: str)
+@extern(fn: "nv_fs_mkdir") fn _mkdir(path: str) → int
+@extern(fn: "nv_fs_rename") fn _rename(src: str, dst: str) → int
+@extern(fn: "nv_fs_cwd") fn _cwd() → str
+
+// ── Path ──────────────────────────────────────────────────────────────────────
+
+/** A file system path. Building a Path touches nothing on disk. */
+pub class Path(pub value: str)
+    /** The path written as `s`. */
+    pub static fn of(s: str) → Path
+        → Path(s)
+
+    /** The working directory. */
+    pub static fn cwd() → Path
+        → Path(_cwd())
+
+    /**
+     * True if something exists at this path.
+     *
+     * aka: isPresent, fileExists
+     */
+    pub fn exists() → bool
+        → _exists(value)
+
+    /** True if this is a regular file. */
+    pub fn isFile() → bool
+        → _isFile(value)
+
+    /** True if this is a directory. */
+    pub fn isDir() → bool
+        → _isDir(value)
+
+    /**
+     * The contents of the file.
+     *
+     * nil: the file does not exist or cannot be opened for reading.
+     * aka: read, slurp, readAll, read_to_string, readFile
+     */
+    pub fn readText() → str?
+        → _readText(value)
+
+    /** Replace the contents of the file, creating it if needed. Nothing is reported if it cannot be written. */
+    pub fn writeText(content: str)
+        _writeText(value, content)
+
+    /** Add to the end of the file, creating it if needed. Nothing is reported if it cannot be written. */
+    pub fn appendText(content: str)
+        _appendText(value, content)
+
+    /** Create this directory. True on success. */
+    pub fn mkdir() → bool
+        → _mkdir(value) == 0
+
+    /**
+     * Remove this file or empty directory. True on success.
+     *
+     * aka: remove, unlink, rm
+     */
+    pub fn delete() → bool
+        → rm(value) == 0
+
+    /** Rename or move to `to`. True on success. */
+    pub fn rename(to: Path) → bool
+        → _rename(value, to.value) == 0
+
+    /**
+     * This path with `part` added. An absolute `part` replaces it.
+     *
+     * aka: resolve, child, append
+     */
+    pub fn join(part: str) → Path
+        → Path(joinPath(value, part))
+
+    /** The path without its last component. */
+    pub fn parent() → Path
+        → Path(parentDir(value))
+
+    /** The last component. */
+    pub fn name() → str
+        → fileName(value)
+
+    /** The extension without the dot. */
+    pub fn ext() → str
+        → fileExt(value)
+
+    /** Size in bytes, or -1 if unavailable. */
+    pub fn size() → int
+        → sizeOf(value)
+
+    /**
+     * The entries of this directory, sorted by name. Empty if it cannot be read.
+     *
+     * aka: ls, listdir, readdir, children
+     */
+    pub fn list() → [Path]
+        → listDir(value).map(n → Path(joinPath(value, n)))
+
+    /** The path as it was written. */
+    pub fn toString() → str
+        → value

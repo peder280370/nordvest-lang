@@ -1,0 +1,5 @@
+2 2
+ArrayStack.pop requires size() > 0 (line 8)
+LazyStack.push ensures size() == old(size()) + 1 (line 6)
+0.0
+Hole.area ensures result ≥ 0.0 (line 34): result = -1.0

@@ -1,76 +1,56 @@
+/**
+ * String operations as functions.
+ *
+ * Strings have methods for all of them (`s.trim()`, `s.split(",")`,
+ * `s.toUpper()`, `s.contains(t)`, …) and those need no import; reach for this
+ * module for `join`, `format` and `parseInt`.
+ *
+ *     a number from text    s.toInt() → int? (nil when it is not one), parseInt(s) → int (0 then)
+ *     join parts            join(parts, ", ")
+ *     fill a template       format("\{} of \{}", ["1", "2"])
+ */
 module std.string
 
-// ── Parsing ──────────────────────────────────────────────────────────────────
+// Strings have methods for all of this (s.trim(), s.split(","), s.toUpper(), …).
+// These functions are the same operations in function form.
 
-/** Parse a decimal integer string. Returns 0 on parse error. */
+/** The integer a string spells, or 0 if it does not spell one. Use s.toInt() to tell the two apart. */
 @extern(fn: "nv_str_parse_int")   pub fn parseInt(s: str) → int
-
-/** Parse a floating-point string. Returns 0.0 on parse error. */
+/** The number a string spells, or 0.0. */
 @extern(fn: "nv_str_parse_float") pub fn parseFloat(s: str) → float
-
-// ── Slicing and searching ─────────────────────────────────────────────────────
-
-/** Return the substring s[from..to) (indices clamped to valid range). */
-@extern(fn: "nv_str_slice")       pub fn slice(s: str, from: int, to: int) → str
-
-/** Return the byte offset of the first occurrence of needle, or -1. */
+/** Characters start up to, not including, end. */
+@extern(fn: "nv_str_slice")       pub fn slice(s: str, start: int, end: int) → str
+/** Index of the first occurrence, or -1. */
 @extern(fn: "nv_str_index_of")    pub fn indexOf(s: str, needle: str) → int
-
-/** Return true if s contains needle. */
+/** True if needle occurs in s. */
 @extern(fn: "nv_str_contains")    pub fn contains(s: str, needle: str) → bool
-
-/** Return true if s begins with prefix. */
+/** True if s begins with prefix. */
 @extern(fn: "nv_str_starts_with") pub fn startsWith(s: str, prefix: str) → bool
-
-/** Return true if s ends with suffix. */
+/** True if s ends with suffix. */
 @extern(fn: "nv_str_ends_with")   pub fn endsWith(s: str, suffix: str) → bool
-
-// ── Case conversion ──────────────────────────────────────────────────────────
-
-/** Return a new string with all ASCII letters uppercased. */
+/** With every letter in upper case. */
 @extern(fn: "nv_str_to_upper")    pub fn toUpper(s: str) → str
-
-/** Return a new string with all ASCII letters lowercased. */
+/** With every letter in lower case. */
 @extern(fn: "nv_str_to_lower")    pub fn toLower(s: str) → str
-
-// ── Whitespace ───────────────────────────────────────────────────────────────
-
-/** Return a new string with leading and trailing whitespace removed. */
+/** Without leading and trailing white space. */
 @extern(fn: "nv_str_trim")        pub fn trim(s: str) → str
-
-// ── Transformation ────────────────────────────────────────────────────────────
-
-/** Return s with every occurrence of from replaced by to. */
-@extern(fn: "nv_str_replace")     pub fn replace(s: str, from: str, to: str) → str
-
-/** Return s repeated n times. */
+/** Every occurrence of old replaced. */
+@extern(fn: "nv_str_replace")     pub fn replace(s: str, old: str, new: str) → str
+/** s written n times in a row. */
 @extern(fn: "nv_str_repeat")      pub fn repeat(s: str, n: int) → str
 
-// ── Conversion helpers ────────────────────────────────────────────────────────
-
-pub fn toString(x: int) → str
-    → "{x}"
-
-pub fn toString(x: float) → str
-    → "{x}"
-
-pub fn toString(x: bool) → str
-    → "{x}"
-
-// ── Joining ───────────────────────────────────────────────────────────────────
-
-/** Join a list of strings with sep between each element. */
+/** The parts joined with a separator between them. */
 pub fn join(parts: [str], sep: str) → str
-    var result = ""
-    var i = 0
-    for p ∈ parts
-        if i > 0
-            result = result + sep + p
-        else
-            result = p
-        i = i + 1
-    → result
+    → parts.join(sep)
 
-/** Interpolate positional "{}" placeholders in template with args. */
+/** The template with each `\{}` replaced by the next argument. Extra placeholders stay as they are. */
 pub fn format(template: str, args: [str]) → str
-    → template
+    let parts = template.split("\{}")
+    var out = ""
+    var i = 0
+    for p in parts
+        if i > 0
+            out = out + (if i - 1 < len(args) then args[i - 1] else "\{}")
+        out = out + p
+        i = i + 1
+    → out

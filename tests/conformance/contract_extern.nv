@@ -1,0 +1,23 @@
+// A declaration without a body can state its contract in an indented block.
+// The clauses are checked around the call of the C function.
+
+@extern(fn: "labs")
+fn magnitude(n: int) → int
+    ensures result ≥ 0
+    example magnitude(-4) == 4
+
+@extern(fn: "nv_str_len")
+fn length(s: str) → int
+    requires s ≠ ""
+    ensures result > 0
+
+@extern(fn: "labs")
+fn wrongSpec(n: int) → int
+    ensures result == n
+
+fn main()
+    print(magnitude(-12))
+    print(length("abc"))
+    print(panicMessage(() → length("")) ?? "no panic")
+    print(wrongSpec(5))
+    print(panicMessage(() → wrongSpec(-5)) ?? "no panic")

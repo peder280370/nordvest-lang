@@ -1,0 +1,32 @@
+// BitSet: a set of small integers, one bit each.
+
+import std.collections
+
+fn main()
+    let s = BitSet(200)
+    s.add(0)
+    s.add(63)
+    s.add(64)
+    s[199] = true
+    s[64] = false
+    println("{s[0]} {s[63]} {s[64]} {s.contains(199)} {s.contains(100)}")
+    println("{s.size()} of {s.capacity}")
+    println(s.toArray())
+
+    let evens = BitSet(10)
+    let small = BitSet(10)
+    for i in [0, 10[
+        if i % 2 == 0
+            evens.add(i)
+        if i < 5
+            small.add(i)
+    println(evens.union(small).toArray())
+    println(evens.intersect(small).toArray())
+    println(evens.minus(small).toArray())
+
+    small.fill(true)
+    println("{small.size()} {small.isEmpty()}")
+    small.fill(false)
+    println("{small.size()} {small.isEmpty()}")
+    small.remove(3)
+    println(small.toArray())

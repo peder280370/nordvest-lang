@@ -1,0 +1,6 @@
+fn size(n: int) → str
+    match n
+        [0, 9]: → "small"
+        _:      → "big"
+fn main()
+    print("{size(5)} {size(50)}")

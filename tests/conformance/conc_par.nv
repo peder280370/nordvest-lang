@@ -1,0 +1,24 @@
+// par runs the iterations of a loop, comprehension or quantifier on a thread pool.
+
+fn slow(x: int) → int
+    var acc = 0
+    for i in [1, 1000]
+        acc += x
+    → acc ÷ 1000
+
+fn main()
+    let xs = [1, 2, 3, 4, 5, 6, 7, 8]
+    println([slow(x) * 2 for x in xs par])          // order is kept
+    println(∑ x ∈ xs par: slow(x))
+    println(∑ x ∈ [1, 100] par: x * x)              // closed interval
+    println(∏ x ∈ [1, 5] par: x)
+    println(∀ x ∈ xs par: slow(x) > 0)
+    println(∃ x ∈ xs par: slow(x) > 8)
+
+    let ch = Channel<int>(16)
+    for x in xs par
+        ch.send(slow(x))
+    var total = 0
+    for i in [1, 8]
+        total += ch.receive() ?? 0
+    println(total)

@@ -1,0 +1,20 @@
+// class C : I by expr forwards the interface's methods to expr.
+
+interface Greeter
+    fn greet(name: str) → str
+    fn bye() → str
+
+class Polite : Greeter
+    fn greet(name: str) → str
+        → "Good day, {name}"
+    fn bye() → str
+        → "Farewell"
+
+class Loud(inner: Greeter) : Greeter by inner
+    override fn greet(name: str) → str
+        → inner.greet(name) + "!!!"
+
+fn main()
+    let g: Greeter = Loud(Polite())
+    println(g.greet("Ada"))
+    println(g.bye())

@@ -302,12 +302,12 @@ fn main()
 // ─── Structs (value types) ───────────────────────────────────────────────────
 // struct is a stack-allocated value type with copy semantics.
 // Prefer struct for small, performance-sensitive data (Vec2, Color, Rect).
-// No inheritance; no reference counting; copied on assignment.
+// No inheritance; copied on assignment.
 //
 // struct vs record vs class:
 //   struct   value type — stack-allocated, copied on assignment, mutable fields
 //   record   immutable reference type — heap-allocated, auto ==/str()/hash()
-//   class    mutable reference type — heap-allocated, reference counted
+//   class    mutable reference type — heap-allocated
 
 struct Vec2(x: float, y: float)
     fn length() → (self.x^2 + self.y^2).sqrt()
@@ -321,30 +321,21 @@ fn main()
     print(a.x)            // 1.0 — a is unchanged
 
 
-// ─── Weak and unowned references ─────────────────────────────────────────────
-// Reference cycles between classes cause memory leaks under reference counting.
-// Break cycles with weak or unowned references.
+// ─── Memory ──────────────────────────────────────────────────────────────────
+// Objects are reclaimed by a garbage collector some time after the last
+// reference to them is gone. Cycles are reclaimed too. Nothing runs when an
+// object is reclaimed: release files and locks with defer.
 //
-// weak var x: T?     — does not keep the referent alive; becomes nil when freed
-// unowned let x: T   — non-nil; crashes if accessed after the referent is freed
-//
-// Rule of thumb: parent holds strong references to children; children hold
-// weak references back to their parent.
+// `weak var` and `unowned let` are accepted on fields and are ordinary
+// references; they are left from a design based on reference counting.
 
 class TreeNode(value: int)
     var children: [TreeNode] = []
-    weak var parent: TreeNode? = nil    // weak — breaks parent↔child cycle
+    var parent: TreeNode? = nil         // a cycle with the parent: no leak
 
     fn addChild(child: TreeNode)
         child.parent = self
         self.children.append(child)
-
-// unowned — when the referenced object is guaranteed to outlive the reference
-class Account(name: str)
-    unowned let bank: Bank          // account cannot outlive its bank
-
-class Bank(name: str)
-    var accounts: [Account] = []
 
 
 ────────────────────────────────────────────────────────────────────────────────
@@ -790,18 +781,20 @@ fn main()
     // or use getOrElse / getOrThrow
     let val = compute("10", "2").getOrElse(0.0)
 
-// Checked exceptions for I/O and system errors (Java-style, explicit)
+// `throws E` is a shorter way to write the same thing: the caller gets a
+// Result<str, IOError>. Inside, `→ value` is Ok(value) and `throw e` is Err(e).
 fn readConfig(path: str) → str throws IOError
-    → File.read(path)
+    if !Path(path).exists()
+        throw IOError("no such file: {path}")
+    → File.read(path)?
 
+// There is no try / catch. The caller looks at what it got, and what must
+// run on the way out goes in `defer`.
 fn main()
-    try
-        let config = readConfig("app.conf")
-        print(config)
-    catch e: IOError
-        print("Could not read config: {e.message}")
-    finally
-        print("Done")
+    defer print("Done")
+    match readConfig("app.conf")
+        Ok(config): print(config)
+        Err(e):     print("Could not read config: {e.message}")
 
 
 ────────────────────────────────────────────────────────────────────────────────
@@ -942,52 +935,87 @@ pub class Vector2D(pub x: float, pub y: float)
 
 import std.concurrent
 
-// The runtime is an M:N green-thread scheduler (one OS thread per CPU core,
-// work-stealing). Every goroutine is a lightweight coroutine — channel sends
-// and I/O suspend the coroutine, not the OS thread.
+// Every function is an ordinary function. A call that waits (I/O, a channel,
+// a lock) blocks the thread it runs on; functions are not split into two
+// kinds. Concurrency comes from four constructs:
 //
-// async fn — compile-time rule: await is only valid inside an async fn.
-// Calling an async fn from a non-async context requires:
-//   spawn asyncFn(...)   → returns Future<T>, which can be awaited later
-//   go asyncFn(...)      → fire-and-forget; result discarded
-// Any fn (async or not) can be launched with go or spawn.
+//   par        run a quantifier, comprehension or for loop across all cores
+//   spawn      run a call or block on another thread; returns a Task<T>
+//   parallel   a scope that waits for every task spawned inside it
+//   Channel    typed message passing between tasks, multiplexed with select
+//
+// The runtime schedules tasks on a pool of OS threads.
 
-// Async/await — clean, no callback hell
-async fn fetchData(url: str) → Result<str>
-    let response = await http.get(url)?
+// ─── par — data parallelism ──────────────────────────────────────────────────
+// Add par after the collection. The body must not depend on iteration order.
+// Nothing else changes: no threads, tasks or channels in sight.
+
+fn norm(values: [float]) → float
+    → (∑ x ∈ values par: x^2)^0.5
+
+fn allValid(items: [Item]) → bool
+    → ∀ item ∈ items par: validate(item)
+
+fn renderAll(pages: [Page]) → [str]
+    → [render(p) for p ∈ pages par]
+
+fn process(files: [str])
+    for f ∈ files par
+        convert(f)
+
+// ─── spawn — run something on another thread ─────────────────────────────────
+fn fetchData(url: str) → Result<str>
+    let response = http.get(url)?      // blocks this task, not the program
     → Ok(response.body)
 
-async fn processAll(urls: [str]) → [str]
-    // Launch all concurrently, await all results
-    let futures = [fetchData(url) for url ∈ urls]
-    let results = await Future.all(futures)
-    → [r.getOrElse("") for r ∈ results]
+// spawn returns a Task<T> immediately; wait() blocks until the result is ready.
+fn fetchTwo(a: str, b: str) → (str, str)
+    let ta = spawn fetchData(a)        // Task<Result<str>>, already running
+    let tb = spawn fetchData(b)
+    → (ta.wait() getOrElse "", tb.wait() getOrElse "")
 
-// Channels (Go-inspired) for explicit message passing
+// A task whose result is not kept is fire-and-forget.
+fn logLater(msg: str)
+    spawn writeLog(msg)
+
+// Block form
+fn background()
+    spawn
+        let data = loadCache()
+        warm(data)
+
+// ─── parallel — structured concurrency ───────────────────────────────────────
+// The scope ends when every task spawned inside it has finished, so no task
+// outlives the block. If a task panics, the others are asked to stop and the
+// panic continues from the end of the scope.
+fn loadDashboard(id: int) → Dashboard
+    parallel
+        let user   = spawn loadUser(id)
+        let orders = spawn loadOrders(id)
+        let news   = spawn loadNews()
+    → Dashboard(user.wait(), orders.wait(), news.wait())   // none of these block
+
+fn fetchAll(urls: [str]) → [Result<str>]
+    → [fetchData(url) for url ∈ urls par]
+
+// ─── Channels — explicit message passing ─────────────────────────────────────
 fn producer(ch: Channel<int>)
     for i in [1, 10]
-        ch.send(i)
+        ch.send(i)                // blocks while the channel is full
     ch.close()
 
 fn consumer(ch: Channel<int>)
-    for value in ch           // iterates until channel closed
+    for value in ch               // iterates until the channel is closed
         print("Got: {value}")
 
 fn main()
     let ch = Channel<int>(capacity: 5)
-    go producer(ch)           // fire-and-forget goroutine
+    spawn producer(ch)
     consumer(ch)
-
-// spawn — like go, but returns a Future<T> you can await.
-// Works with any function, async or not.
-async fn fetchTwo(a: str, b: str) → (str, str)
-    let fa = spawn fetchData(a)     // goroutine started immediately
-    let fb = spawn fetchData(b)
-    → (await fa getOrElse "", await fb getOrElse "")
 
 // select — multiplex across channels; the first ready branch runs.
 // Mirrors match syntax. An after clause provides a timeout.
-async fn relay(src: Channel<str>, dst: Channel<str>, quit: Channel<bool>)
+fn relay(src: Channel<str>, dst: Channel<str>, quit: Channel<bool>)
     @loop while true
         select
             msg from src:   dst.send(msg)
@@ -1003,16 +1031,11 @@ fn tryDrain(ch: Channel<int>) → [int]
             default:    break
     → out
 
-// TaskGroup — structured concurrency: all spawned tasks complete before the
-// group exits. A failure in any task cancels the rest and propagates the error.
-async fn fetchAll(urls: [str]) → Result<[str]>
-    var results: [str] = []
-    await TaskGroup
-        for url in urls
-            spawn
-                let r = fetchData(url)?
-                results.append(r)
-    → Ok(results)
+// ─── Sharing data ────────────────────────────────────────────────────────────
+// Objects may be shared between tasks.
+// Immutable data (let, record) needs no care. For mutable data, prefer sending
+// it over a channel; otherwise guard it with a Mutex from std.concurrent.
+// Capturing a var in a spawn block needs an explicit [copy name]; see §27.
 
 
 ────────────────────────────────────────────────────────────────────────────────
@@ -1319,14 +1342,14 @@ fn isSafeWithDampener(report: [int]) → bool
     → ∃ i ∈ [0, report.length[: isSafe(report.withoutIndex(i))
 
 fn main()
-    try
-        let reports  = parseInput("input.txt")
-        let part1    = reports.count(isSafe)
-        let part2    = reports.count(isSafeWithDampener)
-        print("Part 1 — safe reports:                {part1}")
-        print("Part 2 — safe with dampener:          {part2}")
-    catch e: IOError
-        print("Error reading input: {e.message}")
+    match parseInput("input.txt")
+        Ok(reports):
+            let part1 = reports.count(isSafe)
+            let part2 = reports.count(isSafeWithDampener)
+            print("Part 1 — safe reports:                {part1}")
+            print("Part 2 — safe with dampener:          {part2}")
+        Err(e):
+            print("Error reading input: {e.message}")
 
 
 ────────────────────────────────────────────────────────────────────────────────
@@ -1621,16 +1644,16 @@ let isAbove = x → x > threshold       // 'threshold' captured by reference
 var limit = 100
 let check = [limit] x → x < limit     // 'limit' frozen at 100
 
-// go-spawned coroutines: the compiler warns if a mutable var is captured
-// implicitly. Use [copy name] to take a value snapshot, or a Channel<T>
-// to transfer values explicitly.
+// Spawned tasks: capturing a mutable var implicitly is a compile error.
+// Use [copy name] to take a value snapshot, or a Channel<T> to transfer
+// values explicitly.
 var count = 0
-go [copy count]
+spawn [copy count]
     count += 1          // operates on the copy; original is unaffected
 
 // Immutable captures need no annotation
 let base = 100
-go
+spawn
     print(base + 42)    // fine — base cannot change
 
 // Raw strings — r"..." (no escape processing, no interpolation)
@@ -1826,14 +1849,14 @@ fn main()
 ────────────────────────────────────────────────────────────────────────────────
 
 // std.sql — driver-independent SQL; std.sql.sqlite provides a bundled driver.
-// All DB calls are async because I/O is non-blocking.
+// DB calls block the calling task; run them under spawn to keep working meanwhile.
 
 import std.sql
 import std.sql.sqlite    // registers the "sqlite" driver
 
 record User(id: int, name: str, email: str)
 
-async fn createSchema(db: Connection)
+fn createSchema(db: Connection)
     db.execute(r"""
         CREATE TABLE IF NOT EXISTS users (
             id    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1842,12 +1865,12 @@ async fn createSchema(db: Connection)
         )
     """)?
 
-async fn insertUser(db: Connection, name: str, email: str) → int64
+fn insertUser(db: Connection, name: str, email: str) → int64
     let result = db.execute("INSERT INTO users (name, email) VALUES (?, ?)",
                              name, email)?
     → result.lastInsertId ?? -1
 
-async fn listUsers(db: Connection) → [User]
+fn listUsers(db: Connection) → [User]
     let rows = db.query("SELECT id, name, email FROM users ORDER BY id")?
     defer rows.close()
     var users: [User] = []
@@ -1858,7 +1881,7 @@ async fn listUsers(db: Connection) → [User]
         users.append(User(id, name, email))
     → users
 
-async fn main()
+fn main()
     let db = sql.open("sqlite", ":memory:")?
     defer db.close()
 
@@ -2267,6 +2290,56 @@ fn main() throws
     // Each struct binds independently from the same merged Config tree.
 
 
+────────────────────────────────────────────────────────────────────────────────
+  35. CONTRACTS & CLAIMS
+────────────────────────────────────────────────────────────────────────────────
+
+// A function body may open with what it requires of its caller and what it
+// ensures in return. Both are checked while the program runs; a release build
+// (nv build --release) leaves the checks out.
+
+fn isqrt(n: int) → int
+    requires n ≥ 0
+    ensures result^2 ≤ n ∧ n < (result + 1)^2      // result: the value returned
+    var r = 0
+    while (r + 1)^2 ≤ n
+        r = r + 1
+    → r
+
+// isqrt(-1) panics: isqrt requires n ≥ 0 (line 2)
+
+class Account(var balance: int)
+    fn withdraw(amount: int)
+        requires amount > 0
+        requires amount ≤ balance
+        ensures balance ≥ 0                         // no result: nothing is returned
+        balance = balance - amount
+
+// ∀ on a line of its own is a claim. A false one panics with a counterexample:
+//   ∀ x ∈ readings: x ≥ 0.0 fails for x = -4.5
+
+fn check(readings: [float])
+    ∀ x ∈ readings: x ≥ 0.0
+
+// arbitrary<T>() is a hundred values of T, small ones first. A claim over it
+// is a property test: a counterexample is made as simple as possible before
+// it is reported. T is int, float, bool, char, str, an enum, or an array,
+// tuple or nullable of those.
+
+@test fn sortingTwiceChangesNothing()
+    ∀ xs ∈ arbitrary<[int]>(): xs.sorted().sorted() == xs.sorted()
+
+@test fn additionCommutes()
+    ∀ (a, b) ∈ arbitrary<(int, int)>(count: 1000): a + b == b + a
+
+@test fn isqrtRejectsNegatives()
+    assertPanics(() → isqrt(-1))
+
+// As the last line of a function declared to return bool, ∀ is still the value:
+fn allPositive(xs: [float]) → bool
+    ∀ x ∈ xs: x > 0.0
+
+
 ================================================================================
   SYNTAX QUICK REFERENCE
 ================================================================================
@@ -2274,7 +2347,7 @@ fn main() throws
 KEYWORDS
     let var fn struct class record enum sealed interface extends implements
     init self super return if then else match for while
-    break continue go spawn select async await try catch finally throws
+    break continue spawn parallel par select throws
     import module pub type guard in is as as? as! nil true false
     throw extend where defer yield xor weak unowned unsafe from by
 
@@ -2363,18 +2436,21 @@ LABELED LOOPS & DEFER
 CLOSURES
     x → expr            lambda; captures enclosing vars by reference (RC)
     [name] x → expr     explicit capture list — snapshots 'name' by value
-    go [copy name] { }  value capture for goroutines (avoids data races)
+    spawn [copy name]   value capture for spawned tasks (avoids data races)
 
 CONCURRENCY
-    go expr             fire-and-forget goroutine (result discarded)
-    spawn expr          goroutine returning Future<T>; use with await
-    await expr          suspend current coroutine until Future<T> resolves
+    ∑ x ∈ xs par: e     quantifier evaluated across all cores (also ∏ ∀ ∃)
+    [e for x ∈ xs par]  parallel comprehension
+    for x ∈ xs par      parallel loop; iterations must be independent
+    spawn expr          run on another thread; returns Task<T>
+    spawn               block form; [copy name] captures by value
+    task.wait()         block until the task finishes; yields its result
+    parallel            scope that waits for every task spawned inside it
     select              multiplex channels; first ready branch runs
         v from ch:          receive v from ch
         _ from ch:          receive and discard
         after 100ms:        timeout branch
         default:            non-blocking poll (runs immediately if no ch ready)
-    await TaskGroup         structured concurrency scope; all tasks join on exit
 
 RAW STRINGS
     r"..."              raw string — no escape processing, no interpolation

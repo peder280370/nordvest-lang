@@ -62,8 +62,6 @@ class LexerTest {
         @Test fun `try keyword`() = assertEquals(TokenKind.TRY, kinds("try").single())
         @Test fun `catch keyword`() = assertEquals(TokenKind.CATCH, kinds("catch").single())
         @Test fun `defer keyword`() = assertEquals(TokenKind.DEFER, kinds("defer").single())
-        @Test fun `async keyword`() = assertEquals(TokenKind.ASYNC, kinds("async").single())
-        @Test fun `await keyword`() = assertEquals(TokenKind.AWAIT, kinds("await").single())
         @Test fun `yield keyword`() = assertEquals(TokenKind.YIELD, kinds("yield").single())
         @Test fun `weak keyword`() = assertEquals(TokenKind.WEAK, kinds("weak").single())
         @Test fun `unsafe keyword`() = assertEquals(TokenKind.UNSAFE, kinds("unsafe").single())

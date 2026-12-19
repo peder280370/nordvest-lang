@@ -15,8 +15,10 @@ enum class TokenKind {
     IN, IS, AS,
     THROWS, THROW, TRY, CATCH, FINALLY,
     DEFER,
-    GO, SPAWN, SELECT, FROM, AFTER, DEFAULT,
-    ASYNC, AWAIT, YIELD,
+    SPAWN, SELECT, FROM, AFTER, DEFAULT,
+    YIELD,
+    /** The raw text of an `@c` or `@cpp` block, indentation removed. */
+    C_SOURCE,
     WEAK, UNOWNED, UNSAFE,
     WHERE, GET, SET, BY,
     XOR,    // keyword alias for ⊕
@@ -36,6 +38,8 @@ enum class TokenKind {
     SUM,        // ∑
     PRODUCT,    // ∏
     ELEM_OF,    // ∈
+    NOT_ELEM_OF,// ∉
+    IMPLIES,    // ⇒  or  ==>
     AND,        // ∧  or  &&
     OR,         // ∨  or  ||
     NOT,        // ¬  or  !
@@ -195,21 +199,16 @@ val KEYWORDS: Map<String, TokenKind> = mapOf(
     "catch"     to TokenKind.CATCH,
     "finally"   to TokenKind.FINALLY,
     "defer"     to TokenKind.DEFER,
-    "go"        to TokenKind.GO,
     "spawn"     to TokenKind.SPAWN,
     "select"    to TokenKind.SELECT,
     "from"      to TokenKind.FROM,
     "after"     to TokenKind.AFTER,
     "default"   to TokenKind.DEFAULT,
-    "async"     to TokenKind.ASYNC,
-    "await"     to TokenKind.AWAIT,
     "yield"     to TokenKind.YIELD,
     "weak"      to TokenKind.WEAK,
     "unowned"   to TokenKind.UNOWNED,
     "unsafe"    to TokenKind.UNSAFE,
     "where"     to TokenKind.WHERE,
-    "get"       to TokenKind.GET,
-    "set"       to TokenKind.SET,
     "by"        to TokenKind.BY,
     "xor"       to TokenKind.XOR,
     "guard"     to TokenKind.GUARD,

@@ -1,0 +1,6 @@
+fn show(s: str?) → str
+    guard let v = s else
+        return "none"
+    → v
+fn main()
+    print(show(nil))

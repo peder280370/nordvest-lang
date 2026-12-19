@@ -1,0 +1,22 @@
+// @include compiles a C header into the program. With define: it builds a
+// single-header library; its functions are then declared with @extern.
+
+@include("modsupport/tiny_clamp.h", define: "TINY_CLAMP_IMPLEMENTATION")
+@extern(fn: "tiny_clamp")
+fn clamp(v: int, lo: int, hi: int) → int
+
+@extern(fn: "tiny_mix")
+fn mix(a: float, b: float, t: float) → float
+
+// A block can call what the header declares, too.
+fn clampedSum(xs: [int]) → int
+    var total = 0
+    @c
+        for (int64_t i = 0; i < xs.length; i++) total += tiny_clamp(xs.ptr[i], 0, 10);
+    → total
+
+fn main()
+    println(clamp(42, 0, 10))
+    println(clamp(-3, 0, 10))
+    println(mix(2.0, 4.0, 0.25))
+    println(clampedSum([5, 50, -5, 7]))

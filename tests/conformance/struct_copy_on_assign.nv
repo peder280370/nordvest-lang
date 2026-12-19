@@ -1,0 +1,6 @@
+struct V(x: float, y: float)
+fn main()
+    var a = V(1.5, 2.5)
+    var b = a
+    b.y = 9.5
+    print("{a.y}")

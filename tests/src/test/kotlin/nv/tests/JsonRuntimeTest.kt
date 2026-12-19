@@ -31,28 +31,23 @@ class JsonRuntimeTest : NvCompilerTestBase() {
         assertTrue(c.contains("nv_json_make_null"),    "missing nv_json_make_null @extern")
     }
 
-    @Test fun `json runtime functions are defined in IR`() {
+    @Test fun `json runtime functions are defined in the C runtime`() {
         val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
-        assertTrue(ir.contains("define i8* @nv_json_parse"),       "nv_json_parse missing")
-        assertTrue(ir.contains("define i1 @nv_json_is_null"),      "nv_json_is_null missing")
-        assertTrue(ir.contains("define i8* @nv_json_get_field"),   "nv_json_get_field missing")
-        assertTrue(ir.contains("define i8* @nv_json_get_index"),   "nv_json_get_index missing")
-        assertTrue(ir.contains("define i64 @nv_json_array_len"),   "nv_json_array_len missing")
-        assertTrue(ir.contains("define i8* @nv_json_str_value"),   "nv_json_str_value missing")
-        assertTrue(ir.contains("define i64 @nv_json_int_value"),   "nv_json_int_value missing")
-        assertTrue(ir.contains("define double @nv_json_float_value"), "nv_json_float_value missing")
-        assertTrue(ir.contains("define i1 @nv_json_bool_value"),   "nv_json_bool_value missing")
-        assertTrue(ir.contains("define i8* @nv_json_stringify"),   "nv_json_stringify missing")
-        assertTrue(ir.contains("define i8* @nv_json_make_string"), "nv_json_make_string missing")
-        assertTrue(ir.contains("define i8* @nv_json_make_int"),    "nv_json_make_int missing")
-        assertTrue(ir.contains("define i8* @nv_json_make_float"),  "nv_json_make_float missing")
-        assertTrue(ir.contains("define i8* @nv_json_make_bool"),   "nv_json_make_bool missing")
-        assertTrue(ir.contains("define i8* @nv_json_make_null"),   "nv_json_make_null missing")
-        // helpers
-        assertTrue(ir.contains("define i8* @nv_json_skip_ws"),      "nv_json_skip_ws missing")
-        assertTrue(ir.contains("define i8* @nv_json_skip_string"),  "nv_json_skip_string missing")
-        assertTrue(ir.contains("define i8* @nv_json_skip_value"),   "nv_json_skip_value missing")
-        assertTrue(ir.contains("define i8* @nv_json_substr"),       "nv_json_substr missing")
+        assertTrue(runtimeDefines("nv_json_parse"),       "nv_json_parse missing")
+        assertTrue(runtimeDefines("nv_json_is_null"),      "nv_json_is_null missing")
+        assertTrue(runtimeDefines("nv_json_get_field"),   "nv_json_get_field missing")
+        assertTrue(runtimeDefines("nv_json_get_index"),   "nv_json_get_index missing")
+        assertTrue(runtimeDefines("nv_json_array_len"),   "nv_json_array_len missing")
+        assertTrue(runtimeDefines("nv_json_str_value"),   "nv_json_str_value missing")
+        assertTrue(runtimeDefines("nv_json_int_value"),   "nv_json_int_value missing")
+        assertTrue(runtimeDefines("nv_json_float_value"), "nv_json_float_value missing")
+        assertTrue(runtimeDefines("nv_json_bool_value"),   "nv_json_bool_value missing")
+        assertTrue(runtimeDefines("nv_json_stringify"),   "nv_json_stringify missing")
+        assertTrue(runtimeDefines("nv_json_make_string"), "nv_json_make_string missing")
+        assertTrue(runtimeDefines("nv_json_make_int"),    "nv_json_make_int missing")
+        assertTrue(runtimeDefines("nv_json_make_float"),  "nv_json_make_float missing")
+        assertTrue(runtimeDefines("nv_json_make_bool"),   "nv_json_make_bool missing")
+        assertTrue(runtimeDefines("nv_json_make_null"),   "nv_json_make_null missing")
     }
 
     @Test fun `is_null returns true for JSON null`() {

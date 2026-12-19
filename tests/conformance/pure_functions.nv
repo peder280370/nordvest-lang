@@ -1,0 +1,77 @@
+// `pure fn`: no effect on the world outside what it is given. No input or output, no global that
+// can change, no tasks, and calls only to pure things. It may change what it made or was passed.
+
+pure fn square(x: int) → int
+    → x * x
+
+pure fn total(xs: [int]) → int
+    var s = 0
+    for x in xs
+        s = s + square(x)
+    → s
+
+// Changing an array it created.
+pure fn evens(n: int) → [int]
+    var out: [int] = []
+    for i ∈ [0, n[
+        if i % 2 == 0
+            out.push(i)
+    → out
+
+// Changing an array it was passed.
+pure fn fill(xs: [int], v: int)
+    for i ∈ [0, len(xs)[
+        xs[i] = v
+
+// A method may change `self`.
+class Counter(var n: int)
+    pure fn bump()
+        n = n + 1
+
+    pure fn doubled() → int
+        → n * 2
+
+// Pure on an interface method binds every implementation.
+interface Shape
+    pure fn area() → float
+
+class Sq(side: float) : Shape
+    pure fn area() → float
+        → side * side
+
+// A function passed in is pure by definition; a lambda written here is checked with the body.
+pure fn apply(f: (int) → int, x: int) → int
+    → f(x)
+
+pure fn twice(x: int) → int
+    → apply(y → y * 2, x)
+
+// A global that never changes is a constant.
+let LIMIT = 10
+
+pure fn capped(x: int) → int
+    → if x > LIMIT then LIMIT else x
+
+// Library functions that are declared pure, and builtin methods.
+pure fn shout(s: str) → str
+    → s.upper() + "!"
+
+pure fn largest(xs: [int]) → int
+    requires len(xs) > 0
+    → xs.sorted()[len(xs) - 1]
+
+fn main()
+    print(total([1, 2, 3]))
+    print(evens(7))
+    let xs = [1, 2, 3]
+    fill(xs, 9)
+    print(xs)
+    let c = Counter(4)
+    c.bump()
+    print(c.doubled())
+    let s: Shape = Sq(1.5)
+    print(s.area())
+    print(twice(21))
+    print(capped(50), capped(3))
+    print(shout("hi"))
+    print(largest([3, 8, 5]))

@@ -1,0 +1,996 @@
+package nv.compiler.nir
+
+import nv.compiler.lexer.SourceSpan
+import nv.compiler.parser.*
+import nv.compiler.parser.Annotation
+
+class ElabError(
+    message: String, val span: SourceSpan?, val file: String? = null,
+    /** The error's name, when the message alone does not decide it (nv.compiler.ErrorCodes). */
+    val code: String? = null,
+    /** For a type mismatch: the type the place requires and the type the expression has. */
+    val expected: String? = null, val found: String? = null,
+    val fix: nv.compiler.Suggestion? = null,
+) : RuntimeException(message)
+
+/**
+ * The message of an error that is only the consequence of one already reported, such as a use of
+ * a variable whose declaration failed. It stops the statement it is in and is never shown.
+ */
+const val FOLLOWS_FROM_AN_ERROR = "\u0000follows from an error"
+
+class Diagnostic(val message: String, val span: SourceSpan?, val file: String, val cause: ElabError? = null)
+
+
+/** State for the function being elaborated. A lambda's context points at its enclosing one. */
+class FnCtx(val info: FnInfo, val parent: FnCtx?) {
+    val scopes = ArrayDeque<HashMap<String, Var>>().apply { addLast(HashMap()) }
+    val narrowed = ArrayDeque<HashMap<Var, Ty>>().apply { addLast(HashMap()) }
+    /** Variables of enclosing functions used here: outer variable → local alias. */
+    val captures = LinkedHashMap<Var, Var>()
+    var retTy: Ty = TUnit
+    var throwsTy: Ty? = null
+    var selfClass: ClassInfo? = null
+    var typeParams: Set<String> = emptySet()
+    var seqElem: Ty? = null
+    var file: String = ""
+    /** Depth of enclosing `unsafe` blocks. */
+    var unsafeDepth = 0
+    /** The body of a `spawn` block: it may not capture a `var` of its surroundings by reference. */
+    var isTask = false
+}
+
+/**
+ * AST → NIR. Resolves names, infers and checks types, and removes every
+ * construct the back end does not know: patterns, comprehensions, quantifiers,
+ * `?`, `??`, `?.`, interpolation, methods, properties, lambdas, generics.
+ *
+ * The body is split across Elab*.kt as extension functions.
+ */
+class Elaborator(
+    private val files: List<SourceFile>,
+    internal val testMode: Boolean,
+    internal val targetArch: String,
+    private val loadModule: (String) -> SourceFile?,
+) {
+    /** Set to collect types and name uses of the main file. */
+    var analysis: Analysis? = null
+    /** For each file with syntax errors, the lines the parser reported on: statements there are not elaborated. */
+    var damaged: Map<String, Set<Int>> = emptyMap()
+    /** Names whose declaration failed. A use of one is not a second error. */
+    internal val poisoned = HashSet<String>()
+    /** Statements left out because the parser reported on them. */
+    internal var skipped = 0
+    /** The intervals that were written as a literal of two elements after `in` ([iterated]). */
+    internal val literalIntervals = java.util.IdentityHashMap<RangeExpr, Boolean>()
+    /** While the `ensures` clauses of a function are elaborated: where the statements that evaluate `old(…)` on entry go. */
+    internal var oldSink: MutableList<S>? = null
+    /** The kind of clause being elaborated (`requires`, `ensures`, `invariant`, …), or null in ordinary code. */
+    internal var clause: String? = null
+    internal fun <T> inClause(word: String, block: () -> T): T { val saved = clause; clause = word; try { return block() } finally { clause = saved } }
+    internal var oldCtx: FnCtx? = null
+    /** The functions made from `example` clauses and laws: checked in every build, part of the program only under `nv test`. */
+    private val checkedFns = HashSet<FnInfo>()
+    internal val mainFile: String get() = files.firstOrNull()?.sourcePath ?: ""
+    /** The statement or parameter being elaborated: where a variable declared now is declared. */
+    internal var declSite: SourceSpan? = null
+    /** Mark source lines in the tree so the back end can emit line tables. */
+    var debugInfo = false
+    /** A release build: `requires` and `ensures` are type-checked but not run, and `@if(release)` holds. */
+    var release = false
+    /** Which clauses run: `own` (all in the program's files, only `requires` in a dependency), `all` or `none`. */
+    var contracts = "own"
+    /** Built with `--checked`: see [Program.checked]. */
+    var checked = false
+    val errors = mutableListOf<Diagnostic>()
+    val program = Program()
+
+    internal val classes = LinkedHashMap<String, ClassInfo>()
+    internal val enums = LinkedHashMap<String, EnumInfo>()
+    internal val aliases = HashMap<String, TypeAliasDecl>()
+    internal val fns = LinkedHashMap<String, FnInfo>()
+    internal val globals = LinkedHashMap<String, Global>()
+    internal val globalDecls = mutableListOf<Triple<Global, Decl, String>>()
+    internal val ctors = HashMap<ClassInfo, FnInfo>()
+    internal val extMethods = HashMap<String, HashMap<String, FnInfo>>()
+    internal val extProps = HashMap<String, HashMap<String, FnInfo>>()
+    internal val enumCases = HashMap<String, MutableList<EnumInfo>>()
+    internal val modules = HashMap<String, HashMap<String, Any>>()     // module alias → name → FnInfo | Global | ClassInfo
+    internal val loadedModules = HashSet<String>()
+    internal val fileOf = HashMap<Any, String>()
+    internal val pending = ArrayDeque<FnInfo>()
+    internal val initBlocks = HashMap<ClassInfo, MutableList<InitBlock>>()
+    internal val delegations = HashMap<ClassInfo, List<Pair<TypeNode, Expr>>>()
+    internal val userFns = mutableListOf<FnInfo>()
+
+    internal lateinit var cur: FnCtx
+    internal var metaCount = 0
+    internal var uniq = 0
+    internal var currentFile = ""
+
+    internal fun meta() = TMeta(metaCount++)
+    internal fun fresh(base: String) = "$base${uniq++}"
+    internal fun err(msg: String, span: SourceSpan?): Nothing = throw ElabError(msg, span)
+
+    // ── driver ────────────────────────────────────────────────────────────
+
+    fun run(): Program {
+        program.testMode = testMode
+        program.targetArch = targetArch
+        program.debugInfo = debugInfo
+        program.trace = !release
+        program.checked = checked
+        guard(null) { loadLibrary("core") }
+        for (f in files) guard(f.span) { declareFile(f, library = false) }
+        checkOverrides()
+        // Declarations the parser already reported on do not stop the bodies from being checked.
+        if (errors.any { damaged[it.file]?.contains(it.span?.start?.line) != true }) return program
+        elabGlobals()
+        for (f in userFns.toList()) force(f)
+        fns["main"]?.let { m -> if (fileOf[m] != null && m in userFns) program.main = m }
+        if (testMode) program.tests += userFns.filter { it.isTest }
+        while (pending.isNotEmpty()) force(pending.removeFirst())
+        // A test binary runs the @test functions: main() is checked like any function but left out.
+        if (testMode) program.main?.let { m -> program.fns.removeAll { it.info === m }; program.main = null }
+        else program.fns.removeAll { it.info in checkedFns }
+        program.classes += classes.values.distinct()
+        program.enums += enums.values.distinct()
+        program.globals += globals.values.distinct()
+        Purity(this).check()
+        return program
+    }
+
+    /**
+     * `override fn` must replace something: a method of a superclass, or one an interface of the class
+     * declares. And a method that replaces a superclass method must say `override`.
+     */
+    private fun checkOverrides() {
+        for (f in userFns) {
+            val owner = f.owner ?: continue
+            val decl = f.decl as? FunctionDecl ?: continue
+            if (f.isStatic || owner.kind == ClassKind.INTERFACE) continue
+            val marked = decl.annotations.any { it.name == "override" }
+            var inherited: ClassInfo? = owner.parent
+            while (inherited != null && inherited.methods[f.name] == null) inherited = inherited.parent
+            val declaredByInterface = owner.allInterfaces().any { it.methods.containsKey(f.name) }
+            val file = fileOf[f] ?: ""
+            if (marked && inherited == null && !declaredByInterface)
+                errors += Diagnostic("'${f.name}' is marked override, but no superclass or interface of '${owner.name}' has a method of that name", decl.span, file)
+            if (!marked && inherited != null && inherited.kind != ClassKind.INTERFACE)
+                errors += Diagnostic("'${f.name}' replaces the method of '${inherited.name}'; write `override fn ${f.name}`", decl.span, file)
+        }
+    }
+
+    /** The visibility a type was declared with. A variant has that of its sealed class. */
+    internal fun visibilityOf(ci: ClassInfo): Visibility? = when (val d = (if (ci.kind == ClassKind.VARIANT) ci.parent?.decl ?: ci.decl else ci.decl)) {
+        is ClassDecl -> d.visibility
+        is StructDecl -> d.visibility
+        is RecordDecl -> d.visibility
+        is InterfaceDecl -> d.visibility
+        is SealedClassDecl -> d.visibility
+        is EnumDecl -> d.visibility
+        else -> null
+    }
+
+    /**
+     * Reports a use, from the file being checked, of something that another file keeps to itself
+     * (no `pub`) or to its package (`pub(pkg)`: the files of one directory). The library's own
+     * files are not checked: their helpers are reached only through the public names that use them.
+     */
+    internal fun checkVisible(name: String, home: String?, vis: Visibility?, span: SourceSpan?) {
+        if (home == null || vis == null || vis == Visibility.PUBLIC || home == currentFile) return
+        if (home.startsWith("<") || currentFile.startsWith("<") || home.isEmpty() || currentFile.isEmpty()) return
+        if (vis == Visibility.PACKAGE) {
+            if (java.io.File(home).absoluteFile.parent == java.io.File(currentFile).absoluteFile.parent) return
+            err("'$name' is visible only inside its package, the directory of ${java.io.File(home).name}; declare it `pub` to use it from here", span)
+        }
+        err("'$name' is private to ${java.io.File(home).name}; declare it `pub` to use it from another file", span)
+    }
+
+    internal inline fun guard(span: SourceSpan?, block: () -> Unit) {
+        try { block() } catch (e: ElabError) { errors += Diagnostic(e.message ?: "error", e.span ?: span, currentFile, e) }
+    }
+
+    /** Elaborate a function body if that has not happened yet. */
+    internal fun force(f: FnInfo) {
+        if (f.elaborated || f.inProgress || f.isAbstract || f.cSymbol != null) return
+        f.inProgress = true
+        val savedCtx = if (::cur.isInitialized) cur else null
+        val savedFile = currentFile
+        currentFile = fileOf[f] ?: currentFile
+        try { elabFn(f) } catch (e: ElabError) {
+            errors += Diagnostic(e.message ?: "error", e.span, currentFile, e)
+        } finally {
+            f.inProgress = false; f.elaborated = true
+            if (savedCtx != null) cur = savedCtx
+            currentFile = savedFile
+        }
+    }
+
+    /** Mark a function as needed. User functions are all elaborated; library ones only on demand. */
+    internal fun need(f: FnInfo) {
+        if (f.elaborated || f.inProgress) return
+        pending.addLast(f)
+        // Creating an object makes every method of its class reachable through the method table.
+        (f.decl as? Ctor)?.let { needClass(it.cls) }
+    }
+
+    private val neededClasses = HashSet<ClassInfo>()
+    private fun needClass(ci: ClassInfo) {
+        if (!neededClasses.add(ci)) return
+        ci.methods.values.forEach { it.forEach(::need) }
+        ci.properties.values.forEach(::need)
+        ci.setters.values.forEach(::need)
+        for (i in ci.allInterfaces()) {
+            i.methods.values.forEach { l -> l.filter { !it.isAbstract }.forEach(::need) }
+            i.properties.values.filter { !it.isAbstract }.forEach(::need)
+        }
+        ci.parent?.let(::needClass)
+    }
+
+    // ── library modules ───────────────────────────────────────────────────
+
+    internal fun loadLibrary(name: String): Boolean {
+        if (!loadedModules.add(name)) return true
+        val file = loadModule(name) ?: return false
+        val saved = currentFile
+        declareFile(file, library = true, moduleName = name)
+        currentFile = saved
+        return true
+    }
+
+    // ── declarations ──────────────────────────────────────────────────────
+
+    private fun flatten(decls: List<Decl>): List<Decl> = decls.flatMap { d ->
+        if (d is ConditionalCompilationBlock) flatten(if (ccHolds(d.predicate)) d.thenDecls else d.elseDecls) else listOf(d)
+    }
+
+    private fun ccHolds(p: CCPredicate): Boolean = when (p) {
+        is CCPlatform -> p.platform.lowercase() == hostPlatform()
+        is CCArch -> normArch(p.arch) == normArch(targetArch)
+        is CCDebug -> !release
+        is CCRelease -> release
+        is CCFeature -> false
+    }
+
+    internal fun normArch(a: String) = when (a.lowercase()) { "aarch64", "arm64" -> "arm64"; "x86_64", "amd64", "x64" -> "x86_64"; else -> a.lowercase() }
+    internal fun hostPlatform(): String {
+        val os = System.getProperty("os.name").lowercase()
+        return when { "mac" in os || "darwin" in os -> "macos"; "win" in os -> "windows"; else -> "linux" }
+    }
+
+    internal fun declareFile(file: SourceFile, library: Boolean, moduleName: String? = null) {
+        currentFile = file.sourcePath
+        val decls = flatten(file.declarations)
+        val table = HashMap<String, Any>()
+        val modName = moduleName ?: file.module?.name?.text
+        if (modName != null) {
+            modules[modName] = table
+            modules.putIfAbsent(modName.substringAfterLast('.'), table)
+        }
+        for (imp in file.imports) {
+            val n = imp.name.text
+            val short = n.removePrefix("std.")
+            if (n.startsWith("std.") && short in PARKED_MODULES) {
+                if (!library) errors += Diagnostic("std.$short is not available yet: its declarations exist, but nothing implements them (PLAN.txt, M5)", imp.span, file.sourcePath)
+                continue
+            }
+            if (n.startsWith("std.") || loadModule(short) != null) {
+                if (!loadLibrary(short)) loadLibrary(n)
+                currentFile = file.sourcePath
+                (modules[short] ?: modules[n])?.let { t -> modules[imp.alias ?: n.substringAfterLast('.')] = t; modules[n] = t }
+            } else if (!loadLibrary(n)) {
+                currentFile = file.sourcePath
+                if (!library) errors += Diagnostic("cannot find module '$n'", imp.span, currentFile)
+            } else {
+                currentFile = file.sourcePath
+                modules[n]?.let { t -> modules[imp.alias ?: n.substringAfterLast('.')] = t }
+            }
+        }
+        // 1. type names
+        val newClasses = mutableListOf<ClassInfo>()
+        fun cls(name: String, kind: ClassKind, tps: List<TypeParam>, d: Decl, anns: List<Annotation>): ClassInfo {
+            if (!library && classes[name]?.let { fileOf[it] == currentFile } == true) err("type '$name' is declared twice", d.span)
+            val ci = ClassInfo(name, kind, tps.map { it.name }, d)
+            ci.annotations = anns
+            for (a in anns) if (a.name == "derive") for (arg in a.args) {
+                val n = (arg.value as? AnnotationIdentValue)?.name?.text ?: (arg.value as? AnnotationStrValue)?.value ?: continue
+                if (n == "All") ci.derives += listOf("Show", "Eq", "Compare", "Hash", "Copy") else ci.derives += n
+            }
+            if (anns.any { it.name == "newtype" }) ci.isNewtype = true
+            classes[name] = ci; table[name] = ci; fileOf[ci] = currentFile; newClasses += ci
+            return ci
+        }
+        for (d in decls) guard(d.span) {
+            when (d) {
+                is ClassDecl -> cls(d.name, ClassKind.CLASS, d.typeParams, d, d.annotations)
+                is StructDecl -> cls(d.name, ClassKind.STRUCT, d.typeParams, d, d.annotations)
+                is RecordDecl -> cls(d.name, ClassKind.RECORD, d.typeParams, d, d.annotations)
+                is InterfaceDecl -> cls(d.name, ClassKind.INTERFACE, d.typeParams, d, d.annotations)
+                is SealedClassDecl -> {
+                    val base = cls(d.name, ClassKind.SEALED, d.typeParams, d, d.annotations)
+                    for (v in d.variants) {
+                        val vi = ClassInfo(v.name, ClassKind.VARIANT, base.typeParams, d)
+                        vi.parent = base; base.variants += vi; base.subclasses += vi
+                        classes[v.name] = vi; table[v.name] = vi; fileOf[vi] = currentFile
+                    }
+                }
+                is EnumDecl -> {
+                    if (d.cases.any { it.associatedParams.isNotEmpty() }) {
+                        val base = cls(d.name, ClassKind.SEALED, emptyList(), d, d.annotations)
+                        for (c in d.cases) {
+                            val vi = ClassInfo(c.name, ClassKind.VARIANT, emptyList(), d)
+                            vi.parent = base; base.variants += vi; base.subclasses += vi
+                            classes[c.name] = vi; table[c.name] = vi; fileOf[vi] = currentFile
+                        }
+                    } else {
+                        val ei = EnumInfo(d.name, d.cases.map { it.name }, null, d)
+                        d.cases.forEach { ei.rawValues += it.rawValue }
+                        enums[d.name] = ei; table[d.name] = ei
+                        for (c in d.cases) enumCases.getOrPut(c.name) { mutableListOf() } += ei
+                    }
+                }
+                is TypeAliasDecl -> aliases[d.name] = d
+                else -> {}
+            }
+        }
+        // 2. members and signatures
+        for (ci in newClasses) guard(ci.decl?.span) { fillClass(ci) }
+        for (d in decls) guard(d.span) {
+            when (d) {
+                is FunctionDecl -> {
+                    val f = declareFn(d.name, d.annotations, d.typeParams, d.params, d.returnType, d.throwsType, d, null, library)
+                    if (!library && fns[d.name]?.let { it in userFns } == true) err("function '${d.name}' is declared twice", d.span)
+                    if (library && fns[d.name]?.let { it in userFns } == true) { table[d.name] = f } else { fns[d.name] = f; table[d.name] = f }
+                    if (!library) { userFns += f; declareExamples(d.name, d.examples) }
+                }
+                is LawDecl -> if (!library) declareChecked("law", "law (line ${d.span.start.line})", Checked(d.span, "", null, d.claim))
+                is FunctionSignatureDecl -> {
+                    val f = declareFn(d.name, d.annotations, d.typeParams, d.params, d.returnType, d.throwsType, d, null, library)
+                    if (f.cSymbol == null) err("function '${d.name}' has no body and no @extern annotation", d.span)
+                    if ((d.requires.isNotEmpty() && checksOn("requires")) || (d.ensures.isNotEmpty() && checksOn("ensures"))) {
+                        // The declared function becomes the checks around a call of a twin that is the C function.
+                        if (f.typeParams.isNotEmpty()) err("a generic @extern function cannot have requires or ensures clauses yet", d.span)
+                        val twin = FnInfo(f.name, f.llvmName + ".unchecked", f.typeParams, f.params, f.ret, null, d)
+                        twin.cSymbol = f.cSymbol; twin.foreignAbi = f.foreignAbi; twin.throws = f.throws
+                        fileOf[twin] = currentFile
+                        f.cSymbol = null; f.unchecked = twin
+                    }
+                    if (!library) declareExamples(d.name, d.examples)
+                    if (!(library && fns[d.name]?.let { it in userFns } == true)) fns[d.name] = f
+                    table[d.name] = f
+                }
+                is LetDecl -> declareGlobal(d.name, d.typeAnnotation, d, table)
+                is VarDecl -> declareGlobal(d.name, d.typeAnnotation, d, table)
+                is ExtendDecl -> declareExtension(d, library)
+                else -> {}
+            }
+        }
+    }
+
+    private fun declareGlobal(name: String, ann: TypeNode?, d: Decl, table: HashMap<String, Any>) {
+        val g = Global(fresh("$name."), if (ann != null) resolveType(ann, emptySet()) else meta())
+        globals[name] = g; table[name] = g
+        globalDecls += Triple(g, d, currentFile)
+    }
+
+    private fun declareExamples(of: String, examples: List<Example>) {
+        for (x in examples) declareChecked("example of $of", "example of $of (line ${x.span.start.line})", Checked(x.span, of, x, null))
+    }
+
+    private fun declareChecked(name: String, shown: String, c: Checked) {
+        val f = FnInfo(name, fresh("nv.x."), emptyList(), emptyList(), TUnit, null, c)
+        f.isTest = true; f.testName = shown
+        fileOf[f] = currentFile
+        userFns += f; checkedFns += f
+    }
+
+    internal fun annStr(a: Annotation, key: String?): String? {
+        val arg = a.args.firstOrNull { it.name == key } ?: (if (key == null || a.args.size == 1) a.args.firstOrNull { it.name == null } else null) ?: return null
+        return when (val v = arg.value) { is AnnotationStrValue -> v.value; is AnnotationIdentValue -> v.name.text; is AnnotationIntValue -> v.text; is AnnotationBoolValue -> v.value.toString() }
+    }
+
+    internal fun declareFn(
+        name: String, anns: List<Annotation>, tps: List<TypeParam>, params: List<Param>, ret: TypeNode?, throws: TypeNode?,
+        decl: Any, owner: ClassInfo?, library: Boolean,
+    ): FnInfo {
+        val tpNames = tps.map { it.name }
+        val scope = tpNames.toSet() + (owner?.typeParams ?: emptyList())
+        params.groupBy { it.name }.values.firstOrNull { it.size > 1 }?.let { err("'$name' has two parameters named '${it[0].name}'", it[1].span) }
+        val ps = params.map { ParamInfo(it.name, resolveType(it.type, scope), it.default, it.isVariadic) }
+        var rt: Ty = if (ret != null) resolveType(ret, scope) else if (decl is FunctionSignatureDecl || owner?.kind == ClassKind.INTERFACE) TUnit else meta()
+        val th = throws?.let { resolveType(it, scope) }
+        if (th != null) rt = TResult(if (ret == null) TUnit else rt, th)
+        val llvm = when {
+            owner != null && anns.any { it.name == "static" } -> "nv.s.${owner.name}.$name"
+            owner != null -> "nv.m.${owner.name}.$name"
+            name == "main" && !library -> "nv.user.main"
+            else -> fresh("nv.f.$name.")
+        }
+        val f = FnInfo(name, llvm, tpNames, ps, rt, owner, decl)
+        f.throws = th
+        f.isSequence = rt.head() is TSeq
+        for (a in anns) when (a.name) {
+            "extern" -> {
+                val sym = annStr(a, "fn") ?: annStr(a, null) ?: name
+                f.cSymbol = sym
+                f.foreignAbi = !sym.startsWith("nv_")
+                annStr(a, "lib")?.let { if (it !in setOf("c", "m", "pthread")) program.linkLibs += it }
+            }
+            // A C header for the program's companion C file: `@include("x.h")`, or
+            // `@include("x.h", define: "X_IMPLEMENTATION")` for a single-header library.
+            "include" -> {
+                val header = a.args.firstOrNull { it.name == null }?.let { (it.value as? AnnotationStrValue)?.value }
+                    ?: err("@include takes the header's name as a string", a.span)
+                val define = annStr(a, "define")?.let { "#define $it\n" } ?: ""
+                program.cIncludes += define + "#include " + (if (header.startsWith("<")) header else "\"$header\"")
+                if (program.cDir == null && !currentFile.startsWith("<")) program.cDir = java.io.File(currentFile).absoluteFile.parent
+            }
+            "test" -> { f.isTest = true; f.testName = annStr(a, "description") ?: annStr(a, null) ?: name }
+            "static" -> f.isStatic = true
+            "pure" -> f.isPure = true
+        }
+        fileOf[f] = currentFile
+        return f
+    }
+
+    private fun typeKey(t: NamedTypeNode): String = when (val n = t.name.text) {
+        "int", "int64", "i64" -> "int"; "float", "float64", "f64" -> "float"; "str", "string" -> "str"
+        "bool" -> "bool"; "char" -> "char"; "Array", "List" -> "array"; "Map" -> "map"; else -> n
+    }
+
+    private fun declareExtension(d: ExtendDecl, library: Boolean) {
+        val key = typeKey(d.target)
+        val ci = classes[key]
+        for (m in flatten(d.members)) when (m) {
+            is FunctionDecl -> {
+                if (ci != null) {
+                    val f = declareFn(m.name, m.annotations, m.typeParams, m.params, m.returnType, m.throwsType, m, ci, library)
+                    ci.methods.getOrPut(m.name) { mutableListOf() }.add(0, f)
+                    if (!library) userFns += f
+                } else {
+                    val f = declareFn(m.name, m.annotations, m.typeParams, m.params, m.returnType, m.throwsType, ExtFn(m, key), null, library)
+                    extMethods.getOrPut(key) { HashMap() }[m.name] = f
+                    if (!library) userFns += f
+                }
+            }
+            is ComputedPropertyDecl -> {
+                if (ci != null) {
+                    val f = FnInfo("get:${m.name}", "nv.m.${ci.name}.get.${m.name}", emptyList(), emptyList(), resolveType(m.returnType, ci.typeParams.toSet()), ci, m)
+                    fileOf[f] = currentFile; ci.properties[m.name] = f
+                    if (isModel(f)) f.isPure = true
+                    if (!library) userFns += f
+                } else {
+                    val f = FnInfo(m.name, fresh("nv.f.${m.name}."), emptyList(), emptyList(), resolveType(m.returnType, emptySet()), null, ExtFn(m, key))
+                    fileOf[f] = currentFile
+                    extProps.getOrPut(key) { HashMap() }[m.name] = f
+                    if (!library) userFns += f
+                }
+            }
+            else -> {}
+        }
+        if (ci != null) for (c in d.conformances) (resolveType(c, ci.typeParams.toSet()).head() as? TClass)?.let { if (it.info !in ci.interfaces) ci.interfaces += it.info }
+    }
+
+    /** An extension member on a type that is not a class: `self` has the type named by [key]. */
+    internal class ExtFn(val decl: Decl, val key: String)
+
+    internal fun selfTypeOfKey(key: String): Ty = when (key) {
+        "int" -> TInt; "float" -> TFloat; "str" -> TStr; "bool" -> TBool; "char" -> TChar
+        "array" -> TArray(meta()); "map" -> TMap(meta(), meta())
+        else -> enums[key]?.let { TEnum(it) } ?: TAny
+    }
+
+    private val filled = HashSet<ClassInfo>()
+
+    private fun fillClass(ci: ClassInfo) {
+        if (!filled.add(ci)) return
+        val d = ci.decl
+        val scope = ci.typeParams.toSet()
+        val supers: List<TypeNode>; val ctorParams: List<ConstructorParam>; val members: List<Decl>
+        when (d) {
+            is ClassDecl -> { supers = d.superTypes; ctorParams = d.constructorParams; members = flatten(d.members); if (d.delegations.isNotEmpty()) delegations[ci] = d.delegations }
+            is StructDecl -> { supers = d.superTypes; ctorParams = d.constructorParams; members = flatten(d.members) }
+            is RecordDecl -> { supers = d.superTypes; ctorParams = d.constructorParams; members = flatten(d.members) }
+            is InterfaceDecl -> { supers = d.superTypes; ctorParams = emptyList(); members = flatten(d.members) }
+            is SealedClassDecl -> { supers = d.superTypes; ctorParams = emptyList(); members = emptyList() }
+            else -> { supers = emptyList(); ctorParams = emptyList(); members = emptyList() }
+        }
+        val superNodes = supers + (delegations[ci]?.map { it.first } ?: emptyList())
+        for (s in superNodes) {
+            if (s is NamedTypeNode && s.name.text in setOf("Error", "Any", "Printable", "Equatable", "Hashable", "Comparable", "Copyable")) continue
+            val st = resolveType(s, scope).head() as? TClass ?: continue
+            fillClass(st.info)
+            if (st.info.kind == ClassKind.INTERFACE) ci.interfaces += st.info
+            else { if (ci.parent != null) err("'${ci.name}' has more than one superclass", s.span); ci.parent = st.info; st.info.subclasses += ci }
+        }
+        val parent = ci.parent
+        if (parent != null) ci.fields += parent.fields
+        else for (tp in ci.typeParams) ci.fields += FieldInfo("$$tp", TRaw, false, null, false).also { it.hidden = true }
+        delegations[ci]?.forEachIndexed { i, _ -> ci.fields += FieldInfo("\$by.$i", TAny, false, null, false).also { it.hidden = true } }
+        val ctorPs = mutableListOf<ParamInfo>()
+        fun addCtorParam(p: ConstructorParam, mutable: Boolean) {
+            val ty = resolveType(p.type, scope)
+            if (ctorPs.any { it.name == p.name }) err("'${ci.name}' has two parameters named '${p.name}'", p.span)
+            ctorPs += ParamInfo(p.name, ty, p.default)
+            if (ci.fields.none { it.name == p.name })
+                ci.fields += FieldInfo(p.name, ty, mutable, p.default, true).also { if (ci.kind != ClassKind.VARIANT) it.visibility = p.visibility }
+        }
+        if (ci.isNewtype && ctorParams.isEmpty() && d is StructDecl) { /* handled by the parser as a parameter named value */ }
+        ctorParams.forEach { addCtorParam(it, true) }
+        if (ci.kind == ClassKind.VARIANT) {
+            val vp = when (d) {
+                is SealedClassDecl -> d.variants.first { it.name == ci.name }.params
+                is EnumDecl -> d.cases.first { it.name == ci.name }.associatedParams
+                else -> emptyList()
+            }
+            vp.forEach { addCtorParam(it, false) }
+        }
+        if (d is SealedClassDecl || (d is EnumDecl && ci.kind == ClassKind.SEALED)) for (v in ci.variants) fillClass(v)
+        ci.ctorParamCount = ctorPs.size
+        val inits = mutableListOf<InitBlock>()
+        val bodyFields = HashSet<String>()
+        for (m in members) when (m) {
+            is FieldDecl -> {
+                if (ctorPs.any { it.name == m.name } || !bodyFields.add(m.name))
+                    err("'${ci.name}' already has a field named '${m.name}'", m.span)
+                val f = FieldInfo(m.name, resolveType(m.typeAnnotation, scope), m.isMutable, m.initializer, false).also { it.visibility = m.visibility }
+                if (m.annotations.any { it.name == "lazy" }) {
+                    // The value lives in a hidden slot; a generated getter fills it on first use.
+                    val slot = FieldInfo("$" + "lazy." + m.name, f.ty, true, null, false).also { it.hidden = true; it.lazyInit = m.initializer }
+                    val flag = FieldInfo("$" + "set." + m.name, TBool, true, null, false).also { it.hidden = true }
+                    ci.fields += slot; ci.fields += flag
+                    val g = FnInfo("get:${m.name}", "nv.m.${ci.name}.get.${m.name}", emptyList(), emptyList(), f.ty, ci, LazyGetter(slot, flag))
+                    fileOf[g] = currentFile; ci.properties[m.name] = g; pendingOrUser(g)
+                } else ci.fields += f
+            }
+            is FunctionDecl -> {
+                val f = declareFn(m.name, m.annotations, m.typeParams, m.params, m.returnType, m.throwsType, m, ci, declaringLibraryNow())
+                if (f.isStatic) {
+                    if (ci.typeParams.isNotEmpty()) err("a generic class cannot have static functions yet", m.span)
+                    ci.statics.getOrPut(m.name) { mutableListOf() } += f
+                } else ci.methods.getOrPut(m.name) { mutableListOf() } += f
+                pendingOrUser(f)
+                if (!declaringLibraryNow()) declareExamples("${ci.name}.${m.name}", m.examples)
+            }
+            is FunctionSignatureDecl -> {
+                val f = declareFn(m.name, m.annotations, m.typeParams, m.params, m.returnType, m.throwsType, m, ci, declaringLibraryNow())
+                f.isAbstract = f.cSymbol == null
+                ci.methods.getOrPut(m.name) { mutableListOf() } += f
+            }
+            is ComputedPropertyDecl -> {
+                val ty = resolveType(m.returnType, scope)
+                val g = FnInfo("get:${m.name}", "nv.m.${ci.name}.get.${m.name}", emptyList(), emptyList(), ty, ci, m)
+                fileOf[g] = currentFile; ci.properties[m.name] = g
+                if (ci.kind == ClassKind.INTERFACE && m.getter.isEmpty()) g.isAbstract = true else pendingOrUser(g)
+                m.setter?.let { sb ->
+                    val s = FnInfo("set:${m.name}", "nv.m.${ci.name}.set.${m.name}", emptyList(), listOf(ParamInfo(sb.paramName, ty, null)), TUnit, ci, sb)
+                    fileOf[s] = currentFile; ci.setters[m.name] = s; pendingOrUser(s)
+                }
+            }
+            is SubscriptDecl -> {
+                val name = if (m.isSetter) "[]=" else "[]"
+                val ps = m.params.map { ParamInfo(it.name, resolveType(it.type, scope), it.default) } +
+                    (m.setterValueParam?.let { listOf(ParamInfo(it.name, resolveType(it.type, scope), null)) } ?: emptyList())
+                val f = FnInfo(name, "nv.m.${ci.name}.$name", emptyList(), ps, m.returnType?.let { resolveType(it, scope) } ?: TUnit, ci, m)
+                fileOf[f] = currentFile
+                ci.methods.getOrPut(name) { mutableListOf() } += f
+                pendingOrUser(f)
+            }
+            is InitBlock -> inits += m
+            is InvariantDecl -> if (ci.kind !in setOf(ClassKind.CLASS, ClassKind.STRUCT, ClassKind.RECORD))
+                err("an invariant belongs in the body of a class, a struct or a record", m.span)
+            else -> {}
+        }
+        if (inits.isNotEmpty()) initBlocks[ci] = inits
+        // `: I by expr` — every member of I that the class does not define itself is forwarded to the delegate.
+        delegations[ci]?.forEachIndexed { i, (node, _) ->
+            val st = resolveType(node, scope).head() as? TClass ?: return@forEachIndexed
+            val slot = ci.fields.first { it.name == "\$by.$i" }
+            val seen = HashSet<ClassInfo>()
+            fun forward(iface: ClassInfo, args: Map<String, Ty>) {
+                if (!seen.add(iface)) return
+                for ((name, overloads) in iface.methods) {
+                    if (ci.methods.containsKey(name)) continue
+                    for (m in overloads) {
+                        if (m.typeParams.isNotEmpty()) continue
+                        val ps = m.params.map { ParamInfo(it.name, it.ty.subst(args), null, it.variadic) }
+                        val f = FnInfo(name, "nv.m.${ci.name}.$name", emptyList(), ps, m.ret.subst(args), ci, Forwarder(slot, m, name))
+                        fileOf[f] = currentFile
+                        ci.methods.getOrPut(name) { mutableListOf() } += f
+                        pendingOrUser(f)
+                    }
+                }
+                for ((name, g) in iface.properties) {
+                    if (ci.properties.containsKey(name) || ci.fields.any { it.name == name }) continue
+                    val f = FnInfo("get:$name", "nv.m.${ci.name}.get.$name", emptyList(), emptyList(), g.ret.subst(args), ci, Forwarder(slot, g, "get:$name"))
+                    fileOf[f] = currentFile; ci.properties[name] = f; pendingOrUser(f)
+                }
+                iface.interfaces.forEach { forward(it, emptyMap()) }
+            }
+            forward(st.info, st.info.typeParams.zip(st.args).toMap())
+        }
+        if (ci.kind != ClassKind.INTERFACE && ci.kind != ClassKind.SEALED) {
+            val ctor = FnInfo("new", "nv.new.${ci.name}", ci.typeParams, ctorPs, TClass(ci, ci.typeParams.map { TParam(it) }), null, Ctor(ci))
+            fileOf[ctor] = currentFile
+            ctors[ci] = ctor
+            // @config("prefix"): a generated `T.configLoad() → Result<T, str>` that reads the environment.
+            ci.annotations.firstOrNull { it.name == "config" }?.let { a ->
+                val f = FnInfo("configLoad", "nv.s.${ci.name}.configLoad", emptyList(), emptyList(), TResult(TClass(ci, emptyList()), TStr), ci,
+                    ConfigLoader(ci, annStr(a, null) ?: ci.name, ctorParams))
+                f.isStatic = true
+                fileOf[f] = currentFile
+                ci.statics.getOrPut("configLoad") { mutableListOf() } += f
+                pendingOrUser(f)
+            }
+        }
+    }
+
+    internal class ConfigLoader(val cls: ClassInfo, val prefix: String, val params: List<ConstructorParam>)
+    internal class Ctor(val cls: ClassInfo)
+    internal class LazyGetter(val slot: FieldInfo, val flag: FieldInfo)
+    internal class Forwarder(val field: FieldInfo, val target: FnInfo, val selector: String)
+
+    private fun pendingOrUser(f: FnInfo) { if (!declaringLibraryNow()) userFns += f }
+    private fun declaringLibraryNow() = currentFile.startsWith("<std>")
+
+    // ── types ─────────────────────────────────────────────────────────────
+
+    internal fun resolveType(node: TypeNode, tps: Set<String>): Ty = when (node) {
+        is NullableTypeNode -> TNullable(resolveType(node.inner, tps))
+        is ArrayTypeNode -> TArray(resolveType(node.element, tps))
+        is MatrixTypeNode -> TArray(TArray(resolveType(node.element, tps)))
+        is MapTypeNode -> TMap(resolveType(node.key, tps), resolveType(node.value, tps))
+        is TupleTypeNode -> when {
+            node.fields.isEmpty() -> TUnit
+            node.fields.size == 1 && node.fields[0].name == null -> resolveType(node.fields[0].type, tps)
+            else -> TTuple(node.fields.map { resolveType(it.type, tps) }, node.fields.map { it.name })
+        }
+        is FnTypeNode -> TFn(node.paramTypes.map { resolveType(it, tps) }, resolveType(node.returnType, tps))
+        is PtrTypeNode -> TPtr(when ((node.inner as? NamedTypeNode)?.name?.text) {
+            "byte", "uint8", "u8", "char" -> "u8"; "int8", "i8" -> "i8"; "int16", "i16" -> "i16"
+            "int32", "i32" -> "i32"; "uint32", "u32" -> "u32"; "float32", "f32" -> "f32"
+            "float", "float64", "f64", "double" -> "f64"; "int", "int64", "i64", "uint", "uint64", "usize" -> "i64"
+            else -> err("ptr<…> points at byte, int8, int16, int32, uint32, int, float32 or float", node.span)
+        })
+        is NamedTypeNode -> {
+            val name = node.name.text
+            val args = node.typeArgs.map { resolveType(it, tps) }
+            fun arg(i: Int) = args.getOrNull(i) ?: err("type '$name' needs ${i + 1} type argument(s)", node.span)
+            when {
+                name in tps -> TParam(name)
+                // A class of the program or the library wins over a built-in type of the same name.
+                classes[name] != null -> classType(name, args, node)
+                vecType(name) != null -> vecType(name)!!
+                else -> when (name) {
+                    "int", "int64", "int32", "int16", "int8", "i64", "i32", "uint", "uint64", "uint32", "uint8", "byte", "usize" -> TInt
+                    "float", "float64", "float32", "f64", "f32", "double" -> TFloat
+                    "bool" -> TBool
+                    "str", "string", "String" -> TStr
+                    "char" -> TChar
+                    "unit", "void", "Unit" -> TUnit
+                    "never", "Never" -> TNever
+                    "Error", "Any", "any" -> TAny
+                    "Self" -> cur.selfClass?.let { c -> TClass(c, c.typeParams.map { TParam(it) }) } ?: TAny
+                    "Result" -> TResult(arg(0), args.getOrNull(1) ?: TAny)
+                    "Sequence", "Iterator", "Seq", "Iterable" -> TSeq(arg(0))
+                    "Channel" -> TChan(arg(0))
+                    "Task", "Future" -> TTask(args.getOrNull(0) ?: TUnit)
+                    "Array", "List", "MutableList", "Set" -> if (classes[name] != null) classType(name, args, node) else TArray(arg(0))
+                    "Map", "Dict", "MutableMap" -> if (classes[name] != null) classType(name, args, node) else TMap(arg(0), arg(1))
+                    "Option", "Optional" -> if (classes[name] != null) classType(name, args, node) else TNullable(arg(0))
+                    else -> {
+                        val short = name.substringAfterLast('.')
+                        aliases[short]?.let { a -> resolveType(a.aliasedType, a.typeParams.map { it.name }.toSet()).subst(a.typeParams.map { it.name }.zip(args).toMap()) }
+                            ?: enums[short]?.let { TEnum(it) }
+                            ?: if (classes[short] != null) classType(short, args, node)
+                            else if (libraryType(short)) resolveType(node, tps)
+                            else err("unknown type '$name'" + didYouMean(name, types = true), node.span)
+                    }
+                }
+            }
+        }
+    }
+
+    /** `f64x2`, `f64x4`, `f64x8`, `i64x2`, `i64x4`, `i64x8`. */
+    internal fun vecType(name: String): TVec? {
+        val m = Regex("([fi])64x([248])").matchEntire(name) ?: return null
+        return TVec(m.groupValues[1] == "f", m.groupValues[2].toInt())
+    }
+
+    internal fun requireUnsafe(what: String, span: SourceSpan?) {
+        var c: FnCtx? = cur
+        while (c != null) { if (c.unsafeDepth > 0) return; c = c.parent }
+        err("$what is only allowed inside an unsafe block", span)
+    }
+
+    /** Library types are loaded when a program first names one. */
+    private fun libraryType(name: String): Boolean {
+        val mod = LIBRARY_TYPES[name] ?: return false
+        if (mod in loadedModules) return false
+        val saved = currentFile
+        val ok = loadLibrary(mod)
+        currentFile = saved
+        return ok && (classes[name] != null || enums[name] != null || aliases[name] != null)
+    }
+
+    private fun classType(name: String, args: List<Ty>, node: TypeNode): Ty {
+        val ci = classes.getValue(name)
+        checkVisible(ci.name, fileOf[ci], visibilityOf(ci), node.span)
+        if (args.size != ci.typeParams.size) {
+            if (args.isEmpty()) return TClass(ci, ci.typeParams.map { meta() })
+            err("type '$name' takes ${ci.typeParams.size} type argument(s), not ${args.size}", node.span)
+        }
+        return TClass(ci, args)
+    }
+
+    internal fun classSubst(t: TClass): Map<String, Ty> = t.info.typeParams.zip(t.args).toMap()
+
+    // ── descriptors and conversions ───────────────────────────────────────
+
+    internal fun rt(name: String, ty: Ty, vararg args: X) = XRt(name, args.toList(), ty)
+    internal fun word(x: X): X = if (x.ty.head() == TWord) x else XConv(Conv.TO_WORD, x, TWord)
+    internal fun unword(x: X, ty: Ty): X = XConv(Conv.FROM_WORD, x, ty)
+    internal fun retype(x: X, ty: Ty): X = XConv(Conv.RETYPE, x, ty)
+    internal fun unresolved(t: Ty) = t.head() is TMeta
+
+    /** Descriptors of the type parameters in scope, for nodes that are built later. */
+    internal fun descEnv(): Map<String, X> {
+        val out = HashMap<String, X>()
+        var c: FnCtx? = cur
+        val names = LinkedHashSet<String>()
+        while (c != null) { names += c.typeParams; c = c.parent }
+        for (n in names) out[n] = paramDesc(n)
+        return out
+    }
+
+    private fun paramDesc(name: String): X {
+        lookupVar("\$d.$name")?.let { return XLocal(it) }
+        val sc = cur.selfClass
+        if (sc != null) {
+            val idx = sc.fields.indexOfFirst { it.name == "$$name" }
+            val self = lookupVar("self")
+            if (idx >= 0 && self != null) return unword(XLoad(XLocal(self), idx + 2), TRaw)
+        }
+        return XSym("nv_desc_int")
+    }
+
+    internal fun descOf(ty: Ty, env: Map<String, X>? = null): X = when (val h = ty.head()) {
+        TInt, TWord -> XSym("nv_desc_int")
+        TFloat -> XSym("nv_desc_float")
+        TBool -> XSym("nv_desc_bool")
+        TChar -> XSym("nv_desc_char")
+        TUnit, TNever -> XSym("nv_desc_unit")
+        is TEnum -> XEnumDesc(h.info)
+        is TClass -> XSym(if (h.info.isValueType) "nv_desc_struct" else "nv_desc_ref")
+        is TParam -> if (env != null) env[h.name] ?: XSym("nv_desc_int") else paramDesc(h.name)
+        is TNullable -> XSym("nv_desc_opt")
+        is TMeta -> { val e = env ?: descEnv(); XLazy(TRaw) { if (unresolved(h)) XSym("nv_desc_int") else descOf(h.zonk(), e) } }
+        else -> XSym("nv_desc_ref")
+    }
+
+    /** Build now if the type is known, otherwise when the emitter asks. */
+    internal fun whenKnown(t: Ty, result: Ty, build: (Map<String, X>?) -> X): X {
+        if (!unresolved(t)) return build(null)
+        val env = descEnv()
+        return XLazy(result) { build(env) }
+    }
+
+    /**
+     * How a `T?` holds a value of type [inner]. A reference that is never nil is its own `T?`, with NULL for
+     * nil. A number, bool, char or enum, or another nullable, goes in an NvBox so that nil stays distinct from
+     * every value. For a type parameter the descriptor decides at run time. nv_some and nv_opt_value in the
+     * runtime follow the same rule, and [descOf] must give `nv_desc_opt` for exactly the types boxed here that
+     * are pointers.
+     */
+    internal enum class Opt { BARE, BOXED, BY_DESC }
+    internal fun optKind(inner: Ty): Opt {
+        val h = inner.head()
+        return when {
+            h is TParam -> Opt.BY_DESC
+            h is TNullable || h is TMeta -> Opt.BOXED
+            inner.repr() == "ptr" -> Opt.BARE
+            else -> Opt.BOXED
+        }
+    }
+
+    /** A value as a `T?` of its own type. */
+    internal fun box(x: X): X = whenKnown(x.ty, TNullable(x.ty)) { env ->
+        when (optKind(x.ty)) {
+            Opt.BARE -> retype(x, TNullable(x.ty))
+            Opt.BY_DESC -> rt("nv_some", TNullable(x.ty), word(x), descOf(x.ty, env))
+            Opt.BOXED -> rt("nv_box", TNullable(x.ty), word(x), descOf(x.ty, env))
+        }
+    }
+    /** The value in a `T?` that is known not to be nil; [ty] is T. */
+    internal fun unbox(x: X, ty: Ty): X = whenKnown(ty, ty) { env ->
+        when (optKind(ty)) {
+            Opt.BARE -> retype(x, ty)
+            Opt.BY_DESC -> unword(rt("nv_opt_value", TWord, x, descOf(ty, env)), ty)
+            Opt.BOXED -> unword(XLoad(x, 2), ty)
+        }
+    }
+
+    /** A `T?` taken apart without a box: what to run first, whether there is a value, and the value. */
+    internal class Taken(val pre: List<S>, val present: X, val value: X)
+
+    /**
+     * Where [x] is a runtime call whose `T?` would be an NvBox, and the caller is about to take it apart, the
+     * call is made to the function's `_into` twin, which writes the value into a local variable. Null when
+     * that does not apply; the caller then goes the ordinary way.
+     */
+    internal fun taken(x: X): Taken? {
+        val call = x as? XRt ?: return null
+        val inner = (call.ty.head() as? TNullable)?.inner ?: return null
+        if (call.name !in INTO || unresolved(inner) || optKind(inner) != Opt.BOXED || inner.head() is TNullable) return null
+        val slot = Var(fresh("\$slot"), TWord, true)
+        val has = Var(fresh("\$has"), TBool, false)
+        val pre = listOf<S>(SLet(slot, XInt(0, TWord)), SLet(has, XRt(call.name + "_into", call.args + XAddr(slot), TBool)))
+        return Taken(pre, XLocal(has), unword(XLocal(slot), inner))
+    }
+
+    /** Any value as a self-describing object. */
+    internal fun toAny(x: X): X = whenKnown(x.ty, TAny) { env ->
+        if (x.ty.repr() == "ptr") retype(x, TAny) else rt("nv_box", TAny, word(x), descOf(x.ty, env))
+    }
+    internal fun fromAny(x: X, ty: Ty): X = whenKnown(ty, ty) { _ -> if (ty.repr() == "ptr") retype(x, ty) else unword(XLoad(x, 2), ty) }
+
+    internal fun toStr(x: X): X = whenKnown(x.ty, TStr) { env ->
+        when (x.ty.head()) {
+            TStr -> x
+            TInt -> rt("nv_int_to_str", TStr, x)
+            TFloat -> rt("nv_float_to_str", TStr, x)
+            TBool -> rt("nv_bool_to_str", TStr, x)
+            TChar -> rt("nv_char_to_str", TStr, x)
+            TUnit, TNever -> XBlock(listOf(SExpr(x)), XStr("()"))
+            else -> rt("nv_to_str", TStr, word(x), descOf(x.ty, env))
+        }
+    }
+
+    internal fun isFresh(x: X): Boolean = when (x) {
+        is XCall, is XRt, is XCallDyn, is XCallClosure -> true
+        is XConv -> x.kind != Conv.FROM_WORD && isFresh(x.x) || (x.kind == Conv.FROM_WORD && x.x !is XLoad && isFresh(x.x))
+        is XBlock -> isFresh(x.result)
+        else -> false
+    }
+
+    /** Value semantics for structs: binding or storing an existing struct copies it. */
+    internal fun copyIfStruct(x: X): X = if (x.ty.isStruct() && !isFresh(x)) rt("nv_clone", x.ty, x) else x
+
+    internal fun temp(x: X, name: String = "t"): Pair<S, XLocal> {
+        val v = Var(fresh("$$name"), x.ty, false)
+        return SLet(v, x) to XLocal(v)
+    }
+
+    // ── coercion ──────────────────────────────────────────────────────────
+
+    internal fun coerce(x: X, to: Ty, span: SourceSpan?): X {
+        val from = x.ty.head(); val t = to.head()
+        if (from === t || from == TNever) return x
+        if (t is TMeta) { if (!unify(t, from)) mismatch(to, x.ty, span); return x }
+        if (from is TMeta) {
+            if (t is TNullable && x !is XNull) {
+                // An undetermined value flowing into T? is taken to be a T.
+                if (!unify(from, t.inner)) mismatch(to, x.ty, span)
+                return box(x)
+            }
+            if (!unify(from, t)) mismatch(to, x.ty, span); return x
+        }
+        if (t is TNullable) {
+            if (x is XNull) return XNull(to)
+            if (from is TNullable) {
+                if (!unify(from.inner, t.inner)) {
+                    val fi = from.inner.head(); val ti = t.inner.head()
+                    if (fi is TClass && ti is TClass && fi.info.isSubclassOf(ti.info)) return retype(x, to)
+                    if (ti == TAny) return retype(x, to)
+                    mismatch(to, x.ty, span)
+                }
+                return x
+            }
+            return box(coerce(x, t.inner, span)).let { retype(it, to) }
+        }
+        if (t == TAny) return toAny(x)
+        if (t == TFloat && from == TInt) return if (x is XInt) XFloat(x.v.toDouble()) else XConv(Conv.INT_TO_FLOAT, x, TFloat)
+        if (t == TInt && from == TChar || t == TChar && from == TInt) return retype(x, to)
+        if (t is TClass && from is TClass && from.info !== t.info && from.info.isSubclassOf(t.info)) {
+            // Bind the target's type arguments from the source where the hierarchy shares parameters.
+            if (from.info.parent === t.info && from.args.size == t.args.size) from.args.zip(t.args).forEach { (a, b) -> unify(a, b) }
+            return retype(x, to)
+        }
+        if (t is TResult && from is TResult) {
+            if (!unify(from.ok, t.ok)) mismatch(to, x.ty, span)
+            unify(from.err, t.err)
+            return retype(x, to)
+        }
+        if (t is TSeq && from is TArray && unify(t.elem, from.elem)) return rt("nv_gen_from_array", to, x)
+        if (t is TFn && from is TFn && t.params.size == from.params.size) {
+            for ((a, b) in t.params.zip(from.params)) if (!unify(a, b)) mismatch(to, x.ty, span)
+            if (!unify(t.ret, from.ret) && t.ret.head() != TUnit) mismatch(to, x.ty, span)
+            return retype(x, to)
+        }
+        if (!unify(from, t)) mismatch(to, x.ty, span)
+        return x
+    }
+
+    internal fun mismatch(expected: Ty, found: Ty, span: SourceSpan?): Nothing {
+        val e = expected.zonk().show(); val f = found.zonk().show()
+        throw ElabError("type mismatch: expected $e, found $f", span, expected = e, found = f)
+    }
+
+    /** Common type of two branches. */
+    internal fun join(a: X, b: X, span: SourceSpan?): Ty {
+        val ta = a.ty.head(); val tb = b.ty.head()
+        if (ta == TNever) return b.ty
+        if (tb == TNever) return a.ty
+        if (a is XNull && b is XNull) return a.ty
+        if (a is XNull) return if (tb is TNullable) tb else TNullable(tb)
+        if (b is XNull) return if (ta is TNullable) ta else TNullable(ta)
+        if (ta is TNullable && tb !is TNullable && tb !is TMeta) return ta
+        if (tb is TNullable && ta !is TNullable && ta !is TMeta) return tb
+        if (ta == TFloat && tb == TInt || ta == TInt && tb == TFloat) return TFloat
+        if (ta is TClass && tb is TClass && ta.info !== tb.info) {
+            var c: ClassInfo? = ta.info
+            while (c != null) { if (tb.info.isSubclassOf(c)) return TClass(c, if (c === ta.info) ta.args else if (c.typeParams.size == ta.args.size) ta.args else c.typeParams.map { meta() }); c = c.parent }
+            for (i in ta.info.allInterfaces()) if (tb.info.isSubclassOf(i)) return TClass(i, i.typeParams.map { meta() })
+        }
+        if (ta == TUnit || tb == TUnit) return TUnit
+        if (!unify(ta, tb)) mismatch(a.ty, b.ty, span)
+        return a.ty
+    }
+
+    // ── scopes ────────────────────────────────────────────────────────────
+
+    internal fun lookupVar(name: String, c: FnCtx = cur): Var? {
+        for (i in c.scopes.indices.reversed()) c.scopes[i][name]?.let { return it }
+        val p = c.parent ?: return null
+        val outer = lookupVar(name, p) ?: return null
+        c.captures[outer]?.let { return it }
+        if (c.isTask && outer in userVars)
+            err("a spawned block cannot capture the variable '$name'; write `spawn [copy $name]` to work on a copy, or pass values through a Channel", null)
+        outer.boxed = true
+        val inner = Var(name, outer.ty, outer.mutable).also { it.boxed = true }
+        if (outer in userVars) userVars += inner
+        c.captures[outer] = inner
+        return inner
+    }
+
+    /** Variables declared with `var`, as opposed to parameters, loop variables and `let`. */
+    internal val userVars = HashSet<Var>()
+    internal var declaringVar = false
+
+    internal fun declare(name: String, ty: Ty, mutable: Boolean): Var {
+        val v = Var(name, ty, mutable)
+        v.span = declSite; v.file = currentFile
+        if (declaringVar && mutable) userVars += v
+        if (name != "_") cur.scopes.last()[name] = v
+        return v
+    }
+
+    internal inline fun <T> scoped(block: () -> T): T {
+        cur.scopes.addLast(HashMap()); cur.narrowed.addLast(HashMap())
+        try { return block() } finally { cur.scopes.removeLast(); cur.narrowed.removeLast() }
+    }
+
+    internal fun narrowedType(v: Var): Ty? {
+        for (i in cur.narrowed.indices.reversed()) cur.narrowed[i][v]?.let { return it }
+        return null
+    }
+
+    internal fun killNarrowing(v: Var) { cur.narrowed.forEach { it.remove(v) } }
+
+    companion object {
+        /** Types that live in library modules and are loaded on first mention. */
+        val LIBRARY_TYPES = java.util.concurrent.ConcurrentHashMap<String, String>()
+        /** Functions that live in library modules and are loaded on first use. */
+        val LIBRARY_NAMES = java.util.concurrent.ConcurrentHashMap<String, String>()
+        /** Library modules that are declared in stdlib/std but have no implementation. */
+        val PARKED_MODULES = setOf("archive", "bignum", "bytes", "csv", "debug", "encoding", "html", "mime", "net",
+            "signal", "sql", "stats", "template", "toml", "unicode", "xml")
+        /** Runtime functions that return a `T?` and have a twin `<name>_into(…, nv_word *out) → bool`. */
+        val INTO = setOf("nv_map_lookup", "nv_chan_recv", "nv_chan_try_recv", "nv_gen_next")
+        val STD_MODULES = listOf(
+            "core", "string", "math", "collections", "iter", "fmt", "io", "fs", "process", "time", "rand", "hash",
+            "json", "regex", "log", "test", "concurrent",
+        )
+    }
+}

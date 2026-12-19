@@ -1,11 +1,9 @@
 package nv.tests
 
 import nv.compiler.Compiler
-import nv.compiler.codegen.detectHostArch
+import nv.compiler.backend.detectHostArch
 import nv.compiler.lexer.Lexer
 import nv.compiler.parser.*
-import nv.compiler.resolve.*
-import nv.compiler.typecheck.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
@@ -31,24 +29,7 @@ class AsmTest {
         return fn.body.first()
     }
 
-    private fun typeErrors(src: String): List<TypeCheckError> {
-        val tokens = Lexer(src).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> return emptyList()
-        }
-        val module = when (val r = Resolver("<test>").resolve(file)) {
-            is ResolveResult.Success   -> r.module
-            is ResolveResult.Recovered -> r.module
-            is ResolveResult.Failure   -> return emptyList()
-        }
-        return when (val r = TypeChecker(module).check()) {
-            is TypeCheckResult.Success   -> emptyList()
-            is TypeCheckResult.Recovered -> r.module.errors
-            is TypeCheckResult.Failure   -> r.errors
-        }
-    }
+    private fun typeErrors(src: String): List<nv.compiler.CompileError> = checkErrors(src)
 
     private fun noErrors(src: String) {
         val errs = typeErrors(src)
@@ -402,6 +383,90 @@ class AsmTest {
             val ir = (result as nv.compiler.CompileResult.IrSuccess).llvmIr
             assertTrue(ir.contains("asm sideeffect"),
                 "Expected 'asm sideeffect' in IR for host arch")
+        }
+    }
+
+    // ── Operands, results and clobbers ─────────────────────────────────────
+
+    @Nested inner class OperandTests {
+
+        private val operands = """
+            fn addMul(a: int, b: int, c: int) → int
+                @asm[arm64]
+                    "madd {ret}, {a}, {b}, {c}"
+                @asm[x86_64]
+                    "mov {a}, {ret}"
+                    "imul {b}, {ret}"
+                    "add {c}, {ret}"
+                    clobbers: ["cc"]
+                → -1
+
+            fn half(x: float) → float
+                let two = 2.0
+                @asm[arm64]
+                    "fdiv {ret:d}, {x:d}, {two:d}"
+                @asm[x86_64]
+                    "movapd {x}, {ret}"
+                    "divsd {two}, {ret}"
+                → -1.0
+
+            fn main()
+                println(addMul(6, 7, 8))
+                println(half(9.0))
+        """.trimIndent()
+
+        @Test fun `operands are bound to registers and the result is returned`() {
+            val arch = System.getProperty("os.arch")
+            val target = when (arch) { "aarch64", "arm64" -> "arm64"; "amd64", "x86_64" -> "x86_64"; else -> null }
+            org.junit.jupiter.api.Assumptions.assumeTrue(target != null, "no @asm block for $arch")
+            // The Nordvest fallbacks return -1, so this output can only come from the assembly.
+            assertEquals("50\n4.5", NvCompilerTestBase().runProgramOrSkip(compileIr(operands, target!!)))
+        }
+
+        @Test fun `operand names become positional references with register constraints`() {
+            val ir = compileIr(operands, "x86_64")
+            assertTrue(ir.contains("asm sideeffect \"mov \$1, \$0\\0Aimul \$2, \$0\\0Aadd \$3, \$0\", \"=&r,r,r,r,~{cc}\""), "integer operands:\n$ir")
+            assertTrue(ir.contains("\"=&x,x,x\""), "float operands use vector registers on x86_64:\n$ir")
+            val arm = compileIr(operands, "arm64")
+            assertTrue(arm.contains("\${0:d}, \${1:d}, \${2:d}") && arm.contains("\"=&w,w,w\""), "float operands on arm64:\n$arm")
+        }
+
+        @Test fun `an instruction that is not a string is a parse error`() {
+            val result = Compiler.compile("fn f()\n    @asm[arm64]\n        nop\n", "<test>", "arm64")
+            val errors = (result as? nv.compiler.CompileResult.Failure)?.errors?.map { it.message } ?: emptyList()
+            assertTrue(errors.any { it.contains("instruction in quotes") }, "got: $errors")
+        }
+
+        @Test fun `an operand that is not a local variable is an error`() {
+            val result = Compiler.compile("fn f() → int\n    @asm[arm64]\n        \"mov {ret}, {nosuch}\"\n    → 0\n", "<test>", "arm64")
+            val errors = (result as? nv.compiler.CompileResult.Failure)?.errors?.map { it.message } ?: emptyList()
+            assertTrue(errors.any { it.contains("nosuch") }, "got: $errors")
+        }
+    }
+
+    // ── Debug information ──────────────────────────────────────────────────
+
+    @Nested inner class DebugInfoTests {
+
+        private val program = "fn twice(n: int) → int\n    let m = n * 2\n    → m\n\nfn main()\n    println(twice(21))\n"
+
+        private fun ir(debug: Boolean): String =
+            (Compiler.compile(program, "sample.nv", debugInfo = debug) as nv.compiler.CompileResult.IrSuccess).llvmIr
+
+        @Test fun `no debug metadata unless asked for`() {
+            assertFalse(ir(false).contains("!dbg"), "plain builds carry no debug information")
+        }
+
+        @Test fun `debug build describes functions and lines`() {
+            val text = ir(true)
+            assertTrue(text.contains("!llvm.dbg.cu"), "compile unit")
+            assertTrue(text.contains("!DIFile(filename: \"sample.nv\""), "source file")
+            assertTrue(text.contains("!DISubprogram(name: \"twice\"") && text.contains("line: 1,"), "function with its line")
+            assertTrue(text.contains("!DILocation(line: 2,") && text.contains("!DILocation(line: 3,"), "statement lines")
+        }
+
+        @Test fun `debug build links and runs`() {
+            assertEquals("42", NvCompilerTestBase().runProgramOrSkip(ir(true)))
         }
     }
 }

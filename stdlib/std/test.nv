@@ -1,49 +1,95 @@
+/**
+ * Assertions for tests.
+ *
+ * Mark a function with `@test` and run the file with `nv test`. A failed
+ * assertion ends that test; the runner reports it and carries on.
+ *
+ *     compare             assertEq(actual, expected), assertApprox(actual, expected, eps)
+ *     a condition         assertTrue(c), assert(c, "why")
+ *     nil and results     assertNil(v), assertNotNil(v), assertOk(r), assertErr(r)
+ *     expect a panic      assertPanics(() → f()), panicMessage(() → f()) → str?
+ *     for all values      ∀ xs ∈ arbitrary<[int]>(): xs.reversed().reversed() == xs
+ *
+ * `arbitrary<T>()` is 100 values of T, small ones first, and `arbitrary<T>(count: n)`
+ * is n of them. A claim over them reports the simplest counterexample it can find.
+ * Both are built into the compiler, as are `example` clauses and laws.
+ */
 module std.test
 
-// ── Core assertion primitives (backed by runtime) ────────────────────────────
+// Mark a function with @test and run the file with `nv test`. A failed
+// assertion ends that test; the runner reports it and carries on.
 
-/** Assert that a condition is true; fail with [message] if it is not. */
+/** Fail the test with a message unless the condition holds. */
 @extern(fn: "nv_assert")         pub fn assert(condition: bool, message: str)
-
-/** Fail the current test unconditionally with [message]. */
+/** Fail the test. */
 @extern(fn: "nv_fail")           pub fn fail(message: str)
-
-/** Assert that [value] is nil. */
+/** Fail the test unless the value is nil. */
 @extern(fn: "nv_assert_nil")     pub fn assertNil<T>(value: T?)
-
-/** Assert that [value] is not nil. */
+/** Fail the test if the value is nil. */
 @extern(fn: "nv_assert_not_nil") pub fn assertNotNil<T>(value: T?)
-
-/** Assert that [result] is an Ok value. */
+/** Fail the test unless the result is Ok. */
 @extern(fn: "nv_assert_ok")      pub fn assertOk<T>(result: Result<T>)
-
-/** Assert that [result] is an Err value. */
+/** Fail the test unless the result is Err. */
 @extern(fn: "nv_assert_err")     pub fn assertErr<T>(result: Result<T>)
-
-/** Skip the current test with [message] (no-op in bootstrap; TAP SKIP in full runtime). */
+/** End the test and report it as skipped. */
 @extern(fn: "nv_test_skip")      pub fn skip(message: str)
+/**
+ * Run the body and give what it panicked with.
+ *
+ * nil: the body returned without panicking.
+ * see: assertPanics
+ */
+@extern(fn: "nv_panic_message")  pub fn panicMessage(body: fn() → ()) → str?
+/** Start the values of arbitrary<T>() from a seed of your own. Every test starts from the same one. */
+@extern(fn: "nv_arbitrary_seed") pub fn seedArbitrary(seed: int)
 
-// ── Generic comparison assertions ────────────────────────────────────────────
+// Claims. `∀ x ∈ xs: condition` on a line of its own panics with the first x
+// for which the condition is false, so in a test it fails the test:
+//
+//     @test fn reverseTwice()
+//         ∀ xs ∈ arbitrary<[int]>(): xs.reversed().reversed() == xs
+//
+// arbitrary<T>() is 100 values of T, small ones first; arbitrary<T>(count: n)
+// is n of them. T is int, float, bool, char, str, an enum, or an array, tuple
+// or nullable of those. A claim over arbitrary values reports the simplest
+// counterexample it can find, not the first. Both are built into the compiler.
 
-/** Assert that [actual] == [expected]. */
+/** Fail the test unless the two are equal. The message shows both. */
 pub fn assertEq<T>(actual: T, expected: T)
-    assert(actual == expected, "expected equal values")
+    if actual != expected
+        fail("expected {expected}, got {actual}")
 
-/** Assert that [actual] != [expected]. */
+/** Fail the test if the two are equal. */
 pub fn assertNe<T>(actual: T, expected: T)
-    assert(actual != expected, "expected unequal values")
+    if actual == expected
+        fail("expected a value other than {expected}")
 
-/** Assert that [actual] < [expected]. */
-pub fn assertLt<T>(actual: T, expected: T)
-    assert(actual < expected, "expected actual < expected")
+/** Fail the test unless actual < limit. */
+pub fn assertLt<T>(actual: T, limit: T)
+    if !(actual < limit)
+        fail("expected {actual} < {limit}")
 
-/** Assert that [actual] > [expected]. */
-pub fn assertGt<T>(actual: T, expected: T)
-    assert(actual > expected, "expected actual > expected")
+/** Fail the test unless actual > limit. */
+pub fn assertGt<T>(actual: T, limit: T)
+    if !(actual > limit)
+        fail("expected {actual} > {limit}")
 
-// ── Float approximate equality ───────────────────────────────────────────────
+/** Fail the test unless the condition holds. */
+pub fn assertTrue(condition: bool)
+    if !condition
+        fail("expected true")
 
-/** Assert that |[actual] - [expected]| ≤ [eps]. */
+/** Fail the test if the condition holds. */
+pub fn assertFalse(condition: bool)
+    if condition
+        fail("expected false")
+
+/** Equal within eps. */
 pub fn assertApprox(actual: float, expected: float, eps: float)
-    let diff = if actual > expected then actual - expected else expected - actual
-    assert(diff <= eps, "expected approximately equal floats")
+    if abs(actual - expected) > eps
+        fail("expected {expected} ± {eps}, got {actual}")
+
+/** Fail the test unless the body panics. */
+pub fn assertPanics(body: fn() → ())
+    if panicMessage(body) == nil
+        fail("expected a panic")

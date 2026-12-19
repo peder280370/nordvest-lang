@@ -1,0 +1,10 @@
+fn main()
+    var hits = 0
+    @outer for i in [0, 3[
+        for j in [0, 3[
+            if j == 1
+                continue @outer
+            if i == 2
+                break @outer
+            hits = hits + 1
+    print("{hits}")

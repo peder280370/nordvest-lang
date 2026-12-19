@@ -1,0 +1,45 @@
+// requires is checked on entry, ensures on every return, with `result` naming
+// the value returned. A broken contract panics and names the clause.
+
+fn isqrt(n: int) → int
+    requires n ≥ 0
+    ensures result^2 ≤ n ∧ n < (result + 1)^2
+    var r = 0
+    while (r + 1)^2 ≤ n
+        r = r + 1
+    → r
+
+// The body is wrong for negative numbers; the postcondition says so.
+fn brokenAbs(x: int) → int
+    ensures result ≥ 0
+    if x > 100
+        → x - 100 + 100
+    → x
+
+class Account(var balance: int)
+    fn withdraw(amount: int)
+        requires amount > 0
+        requires amount ≤ balance
+        ensures balance ≥ 0
+        balance = balance - amount
+
+// In a `throws` function, ensures holds for the value of a successful return.
+fn half(n: int) throws str → int
+    ensures result * 2 == n
+    if n < 0
+        throw "negative"
+    → n ÷ 2
+
+fn main()
+    print(isqrt(17))
+    print(panicMessage(() → isqrt(-1)) ?? "no panic")
+    print(brokenAbs(3))
+    print(brokenAbs(250))
+    print(panicMessage(() → brokenAbs(-3)) ?? "no panic")
+    let a = Account(10)
+    a.withdraw(4)
+    print(a.balance)
+    print(panicMessage(() → a.withdraw(7)) ?? "no panic")
+    print(half(8))
+    print(half(-8))
+    print(panicMessage(() → half(7)) ?? "no panic")

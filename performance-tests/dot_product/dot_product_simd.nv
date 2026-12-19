@@ -1,0 +1,28 @@
+// Dot product: the sum of a[i] * b[i] over two arrays of floats, many times over.
+// A compiler may not reorder a sum of floats, so it adds one product at a time. Here
+// eight partial sums are kept in two f64x4 and added together at the end.
+let N = 100000
+let PASSES = 3000
+
+fn main()
+    let a = [(i % 17).toFloat() for i in [0, N[]
+    let b = [(i % 13).toFloat() for i in [0, N[]
+    var total = 0.0
+    var last = 0.0
+    for pass in [0, PASSES[
+        a[pass] += 1.0
+        var even = f64x4.zero()
+        var odd = f64x4.zero()
+        var i = 0
+        while i + 8 <= N
+            even = even + f64x4.load(a, i) * f64x4.load(b, i)
+            odd = odd + f64x4.load(a, i + 4) * f64x4.load(b, i + 4)
+            i += 8
+        var sum = (even + odd).sum()
+        while i < N
+            sum += a[i] * b[i]
+            i += 1
+        total += sum
+        last = sum
+    println("{total:.1}")
+    println("{last:.1}")

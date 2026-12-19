@@ -1,0 +1,42 @@
+// SIMD vectors: f64x2/4/8 and i64x2/4/8 are values in vector registers.
+
+fn dot(a: [float], b: [float]) → float
+    var acc = f64x4.zero()
+    var i = 0
+    while i + 4 <= a.len
+        acc = acc + f64x4.load(a, i) * f64x4.load(b, i)
+        i += 4
+    var sum = acc.sum()
+    while i < a.len
+        sum += a[i] * b[i]
+        i += 1
+    → sum
+
+fn scale(v: f64x4, k: float) → f64x4
+    → v * k
+
+fn main()
+    let v = f64x4(1.0, 2.0, 3.0, 4.0)
+    let w = f64x4(10.0)
+    println((v + w).toArray())
+    println((w - v).toArray())
+    println((v * v).sum())
+    println((w / v).toArray())
+    println(scale(v, 0.5).toArray())
+    println(v[2])
+    println(v.max())
+    println(v.min())
+    println(v.product())
+    println(v.lanes())
+
+    let a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    let b = [9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]
+    println(dot(a, b))
+
+    let out = [0.0, 0.0, 0.0, 0.0, 0.0]
+    (v * 2.0).store(out, 1)
+    println(out)
+
+    let n = i64x2(3, 4) * i64x2(5) + 1
+    println(n.toArray())
+    println(n.sum())

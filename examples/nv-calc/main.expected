@@ -1,0 +1,24 @@
+add: (2.0 + 3.0) = 5.0
+sub: (10.0 - 4.0) = 6.0
+mul: (3.0 * 7.0) = 21.0
+div: (22.0 / 7.0) = 3.142857142857143
+pow: (2.0 ^ 10.0) = 1024.0
+neg: -5.0 = -5.0
+
+x: x = 3
+y: y = 4
+pi: pi = 3.141592653589793
+x+y: (x + y) = 7.0
+
+x^2: (x ^ 2.0) = 9.0
+y^2: (y ^ 2.0) = 16.0
+x^2+y^2: ((x ^ 2.0) + (y ^ 2.0)) = 25.0
+hyp = (x^2+y^2)^0.5: (((x ^ 2.0) + (y ^ 2.0)) ^ 0.5) = 5.0
+
+pi*x^2: (pi * (x ^ 2.0)) = 28.274333882308138
+
+divZero: (5.0 / 0.0) -> ERROR: division by zero
+unknown: z -> ERROR: undefined variable 'z'
+neg unknown: -w -> ERROR: undefined variable 'w'
+
+Calculator demo complete.

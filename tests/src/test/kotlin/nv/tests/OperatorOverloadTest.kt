@@ -2,8 +2,6 @@ package nv.tests
 
 import nv.compiler.lexer.Lexer
 import nv.compiler.parser.*
-import nv.compiler.resolve.*
-import nv.compiler.typecheck.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
@@ -22,24 +20,7 @@ class OperatorOverloadTest : NvCompilerTestBase() {
         }
     }
 
-    private fun typeErrors(src: String): List<TypeCheckError> {
-        val tokens = Lexer(src).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> return emptyList()
-        }
-        val module = when (val r = Resolver("<test>").resolve(file)) {
-            is ResolveResult.Success   -> r.module
-            is ResolveResult.Recovered -> r.module
-            is ResolveResult.Failure   -> return emptyList()
-        }
-        return when (val r = TypeChecker(module).check()) {
-            is TypeCheckResult.Success   -> emptyList()
-            is TypeCheckResult.Recovered -> r.module.errors
-            is TypeCheckResult.Failure   -> r.errors
-        }
-    }
+    private fun typeErrors(src: String): List<nv.compiler.CompileError> = checkErrors(src)
 
     private fun noErrors(src: String) {
         val errs = typeErrors(src)
@@ -197,8 +178,8 @@ class OperatorOverloadTest : NvCompilerTestBase() {
                 fn test(a: Blob, b: Blob) → Blob
                     → a + b
             """.trimIndent())
-            assertTrue(errs.any { it is TypeCheckError.OperatorTypeMismatch },
-                "Expected OperatorTypeMismatch when no + overload defined, but got: ${errs.map { it.message }}")
+            assertTrue(errs.any { "+" in it.message && "Blob" in it.message },
+                "Expected an error naming + and Blob when no overload is defined, but got: ${errs.map { it.message }}")
         }
 
         @Test fun `int + int still works with no overload lookup`() {
@@ -213,7 +194,7 @@ class OperatorOverloadTest : NvCompilerTestBase() {
 
     @Nested inner class CodegenTests {
 
-        @Test fun `op_plus is defined and called in LLVM IR`() {
+        @Test fun `fn + is called for a + b`() {
             val ir = compileOk("""
                 module test
                 struct Vec2(pub x: float, pub y: float)
@@ -224,11 +205,12 @@ class OperatorOverloadTest : NvCompilerTestBase() {
                     let b = Vec2(3.0, 4.0)
                     let c = a + b
                     println(c.x)
-            """)
-            assertTrue(ir.contains("@nv_Vec2_op_plus"), "op_plus definition or call missing in IR:\n$ir")
+                    println(c.y)
+            """.trimIndent())
+            assertEquals("4.0\n6.0", runProgramOrSkip(ir))
         }
 
-        @Test fun `op_eq is defined and called in LLVM IR`() {
+        @Test fun `fn == is called for a == b`() {
             val ir = compileOk("""
                 module test
                 struct Point(pub x: float, pub y: float)
@@ -239,11 +221,11 @@ class OperatorOverloadTest : NvCompilerTestBase() {
                     let b = Point(1.0, 3.0)
                     if a == b
                         println("equal")
-            """)
-            assertTrue(ir.contains("@nv_Point_op_eq"), "op_eq definition or call missing in IR:\n$ir")
+            """.trimIndent())
+            assertEquals("equal", runProgramOrSkip(ir))
         }
 
-        @Test fun `op_neq is defined and called in LLVM IR`() {
+        @Test fun `fn != is called for a != b`() {
             val ir = compileOk("""
                 module test
                 struct Pair(pub a: int, pub b: int)
@@ -254,11 +236,13 @@ class OperatorOverloadTest : NvCompilerTestBase() {
                     let q = Pair(3, 4)
                     if p != q
                         println("different")
-            """)
-            assertTrue(ir.contains("@nv_Pair_op_neq"), "op_neq definition or call missing in IR:\n$ir")
+                    if p != Pair(1, 9)
+                        println("unexpected")
+            """.trimIndent())
+            assertEquals("different", runProgramOrSkip(ir))
         }
 
-        @Test fun `op_bitand is defined and called in LLVM IR`() {
+        @Test fun `fn & is called for a & b`() {
             val ir = compileOk("""
                 module test
                 struct Flags(pub bits: int)
@@ -269,11 +253,11 @@ class OperatorOverloadTest : NvCompilerTestBase() {
                     let b = Flags(0b1010)
                     let c = a & b
                     println(c.bits)
-            """)
-            assertTrue(ir.contains("@nv_Flags_op_bitand"), "op_bitand definition or call missing in IR:\n$ir")
+            """.trimIndent())
+            assertEquals("8", runProgramOrSkip(ir))
         }
 
-        @Test fun `op_bitor is defined and called in LLVM IR`() {
+        @Test fun `fn | is called for a | b`() {
             val ir = compileOk("""
                 module test
                 struct Flags(pub bits: int)
@@ -284,11 +268,11 @@ class OperatorOverloadTest : NvCompilerTestBase() {
                     let b = Flags(0b0010)
                     let c = a | b
                     println(c.bits)
-            """)
-            assertTrue(ir.contains("@nv_Flags_op_bitor"), "op_bitor definition or call missing in IR:\n$ir")
+            """.trimIndent())
+            assertEquals("6", runProgramOrSkip(ir))
         }
 
-        @Test fun `op_lt is defined and called in LLVM IR`() {
+        @Test fun `fn less-than is called for a less-than b`() {
             val ir = compileOk("""
                 module test
                 struct Weight(pub kg: float)
@@ -299,8 +283,10 @@ class OperatorOverloadTest : NvCompilerTestBase() {
                     let b = Weight(20.0)
                     if a < b
                         println("lighter")
-            """)
-            assertTrue(ir.contains("@nv_Weight_op_lt"), "op_lt definition or call missing in IR:\n$ir")
+                    if b < a
+                        println("heavier")
+            """.trimIndent())
+            assertEquals("lighter", runProgramOrSkip(ir))
         }
     }
 
@@ -321,8 +307,8 @@ class OperatorOverloadTest : NvCompilerTestBase() {
                     println(c.x)
             """)
             val out = runProgramOrSkip(ir)
-            // %g format: 4.0 prints as "4" (no trailing zeros)
-            assertEquals("4", out)
+            // A float always prints with a decimal point.
+            assertEquals("4.0", out)
         }
 
         @Test fun `struct with fn == prints equal when operands match`() {

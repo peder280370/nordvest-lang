@@ -167,7 +167,7 @@ fn evalSafe(expr: Expr) → Result<str>
 
 // ─── Run and print ───────────────────────────────────────────────────────────
 
-fn runExpr(label: str, expr: Expr) → int
+fn runExpr(label: str, expr: Expr)
     let exprStr = pretty(expr)
     match evalSafe(expr)
         Ok(vs): → println("{label}: {exprStr} = {vs}")

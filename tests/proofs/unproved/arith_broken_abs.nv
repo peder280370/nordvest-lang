@@ -1,0 +1,7 @@
+// The body is wrong for negative numbers. `nv prove` must report the clause and the goal.
+
+pure fn brokenAbs(x: int) → int
+    ensures result ≥ 0
+    if x > 100
+        → x - 100 + 100
+    → x

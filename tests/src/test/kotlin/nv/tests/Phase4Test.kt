@@ -19,6 +19,9 @@ class Phase4Test {
 
     // ── Helpers ───────────────────────────────────────────────────────────
 
+    /** Links and runs a compiled program. */
+    private val runner = NvCompilerTestBase()
+
     private fun projectDir(): File =
         File(System.getProperty("projectDir", System.getProperty("user.dir", ".")))
             .let { if (it.name == "tests") it.parentFile else it }
@@ -93,27 +96,26 @@ class Phase4Test {
 
     // ── 4.2 Codegen: struct/class layout ─────────────────────────────────
 
-    @Test fun `struct constructor emits nv_Name define in IR`() {
+    @Test fun `struct constructor stores float fields`() {
         val ir = compileOk("""
             struct Point(pub x: float, pub y: float)
 
             fn main()
                 let p = Point(1.0, 2.0)
-                println("done")
+                println(p.y)
         """.trimIndent())
-        assertTrue(ir.contains("@nv_Point"), "Expected @nv_Point constructor in IR:\n${ir.take(2000)}")
+        assertEquals("2.0", runner.runProgramOrSkip(ir))
     }
 
-    @Test fun `class constructor emits struct type in IR`() {
+    @Test fun `class constructor stores its fields`() {
         val ir = compileOk("""
             class Color(pub r: int, pub g: int, pub b: int)
 
             fn main()
                 let c = Color(255, 0, 128)
-                println("Color created")
+                println(c.r + c.g + c.b)
         """.trimIndent())
-        assertTrue(ir.contains("%struct.Color") || ir.contains("@nv_Color"),
-            "Expected Color struct type or constructor in IR:\n${ir.take(2000)}")
+        assertEquals("383", runner.runProgramOrSkip(ir))
     }
 
     @Test fun `struct layout emits getelementptr for field access`() {
@@ -131,20 +133,20 @@ class Phase4Test {
         assertTrue(ir.contains("getelementptr"), "Expected getelementptr in IR:\n${ir.take(2000)}")
     }
 
-    @Test fun `struct type definition emitted in globals`() {
+    @Test fun `struct fields are readable`() {
         val ir = compileOk("""
             struct Pair(pub a: int, pub b: int)
 
             fn main()
                 let p = Pair(1, 2)
-                println("ok")
+                println(p.a + p.b)
         """.trimIndent())
-        assertTrue(ir.contains("%struct.Pair"), "Expected %struct.Pair type in IR:\n${ir.take(2000)}")
+        assertEquals("3", runner.runProgramOrSkip(ir))
     }
 
     // ── 4.2 Codegen: operator overloading ────────────────────────────────
 
-    @Test fun `operator overload method emitted in IR`() {
+    @Test fun `operator overload method is called`() {
         val ir = compileOk("""
             class Vec(pub x: float)
                 fn +(other: Vec) → Vec
@@ -153,10 +155,9 @@ class Phase4Test {
             fn main()
                 let a = Vec(1.0)
                 let b = Vec(2.0)
-                println("done")
+                println((a + b).x)
         """.trimIndent())
-        // Either the method or the class is emitted
-        assertTrue(ir.contains("@nv_Vec"), "Expected @nv_Vec in IR:\n${ir.take(2000)}")
+        assertEquals("3.0", runner.runProgramOrSkip(ir))
     }
 
     // ── 4.2 Codegen: @extern dispatch ────────────────────────────────────
@@ -201,22 +202,22 @@ class Phase4Test {
 
     // ── 4.2 Codegen: array length header ─────────────────────────────────
 
-    @Test fun `array literal stores element count in header`() {
+    @Test fun `array literal has its element count`() {
         val ir = compileOk("""
             fn main()
                 let arr = [1, 2, 3]
-                println("created")
+                println(arr.len)
         """.trimIndent())
-        assertTrue(ir.contains("store i64 3"), "Expected count=3 stored in array header:\n${ir.take(2000)}")
+        assertEquals("3", runner.runProgramOrSkip(ir))
     }
 
-    @Test fun `empty array literal stores zero count`() {
+    @Test fun `empty array literal has length zero`() {
         val ir = compileOk("""
             fn main()
                 let arr: [int] = []
-                println("created")
+                println(arr.len)
         """.trimIndent())
-        assertTrue(ir.contains("store i64 0"), "Expected count=0 in empty array:\n${ir.take(2000)}")
+        assertEquals("0", runner.runProgramOrSkip(ir))
     }
 
     // ── 4.2 Codegen: new runtime functions ───────────────────────────────
@@ -238,22 +239,22 @@ class Phase4Test {
             "IR should contain runtime definitions:\n${ir.take(500)}")
     }
 
-    @Test fun `nv_rc_retain and nv_rc_release defined in runtime IR`() {
+    @Test fun `nv_rc_retain and nv_rc_release are defined in the C runtime`() {
         val ir = compileOk("""
             fn main()
                 println("hello")
         """.trimIndent())
-        assertTrue(ir.contains("@nv_rc_retain"), "Expected @nv_rc_retain in IR")
-        assertTrue(ir.contains("@nv_rc_release"), "Expected @nv_rc_release in IR")
+        assertTrue(runner.runtimeDefines("nv_rc_retain"), "Expected @nv_rc_retain in IR")
+        assertTrue(runner.runtimeDefines("nv_rc_release"), "Expected @nv_rc_release in IR")
     }
 
-    @Test fun `math functions are declared in IR`() {
+    @Test fun `math functions are callable`() {
         val ir = compileOk("""
             fn main()
-                println("hello")
+                println(sqrt(16.0))
+                println(sin(0.0))
         """.trimIndent())
-        assertTrue(ir.contains("declare double @sin(double)"), "Expected sin declared:\n${ir.take(3000)}")
-        assertTrue(ir.contains("declare double @sqrt(double)"), "Expected sqrt declared:\n${ir.take(3000)}")
+        assertEquals("4.0\n0.0", runner.runProgramOrSkip(ir))
     }
 
     // ── 4.3 Flagship examples exist and compile ───────────────────────────

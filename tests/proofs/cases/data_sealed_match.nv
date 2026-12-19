@@ -1,0 +1,27 @@
+// A sealed class is an inductive type; a recursive function is proved by induction on its own shape.
+
+sealed class Expr
+    Num(value: int)
+    Add(left: Expr, right: Expr)
+    Mul(left: Expr, right: Expr)
+
+pure fn eval(e: Expr) → int
+    match e
+        Num(value):       → value
+        Add(left, right): → eval(left) + eval(right)
+        Mul(left, right): → eval(left) * eval(right)
+
+pure fn simplify(e: Expr) → Expr
+    ensures eval(result) == eval(e)
+    match e
+        Add(left, right):
+            match (simplify(left), simplify(right))
+                (Num(0), r): → r
+                (l, Num(0)): → l
+                (l, r):      → Add(l, r)
+        Mul(left, right):
+            match (simplify(left), simplify(right))
+                (Num(1), r): → r
+                (l, Num(1)): → l
+                (l, r):      → Mul(l, r)
+        _: → e

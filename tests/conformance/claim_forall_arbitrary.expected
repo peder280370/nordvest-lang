@@ -1,0 +1,9 @@
+the claims hold
+∀ n ∈ arbitrary<int>(): n < 5 fails for n = 5
+∀ xs ∈ arbitrary<[int]>(): len(xs) < 2 ∨ xs[0] ≤ xs[1] fails for xs = [0, -1]
+∀ (a, b) ∈ arbitrary<(int, int)>(): a ≠ b fails for (a, b) = (0, 0)
+∀ xs ∈ arbitrary<[int]>(): xs[0] ≥ 0 ∨ xs[0] < 0 fails for xs = []: index 0 out of bounds for length 0
+∀ x ∈ [3, 1, -4, 1]: x > 0 fails for x = -4
+∀ s ∈ arbitrary<str>(): len(s) < 3 fails for s = "aaa"
+true false
+100 7

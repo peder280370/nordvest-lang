@@ -1,0 +1,19 @@
+// Integer methods that are one processor instruction.
+fn main()
+    print(0.countOnes())
+    print(255.countOnes())
+    print((-1).countOnes())
+    print(0x5555555555555555.countOnes())
+    print(1.leadingZeros())
+    print(0.leadingZeros())
+    print((-1).leadingZeros())
+    print(8.trailingZeros())
+    print(0.trailingZeros())
+    print(0x0102030405060708.byteSwap() == 0x0807060504030201)
+    print(3.mulHigh(4))
+    print(0x4000000000000000.mulHigh(8))
+    print((-1).mulHigh(1))
+    var total = 0
+    for i in [0, 1000[
+        total += i.countOnes()
+    print(total)

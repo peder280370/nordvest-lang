@@ -3,8 +3,6 @@ package nv.tests
 import nv.compiler.Compiler
 import nv.compiler.lexer.Lexer
 import nv.compiler.parser.*
-import nv.compiler.resolve.*
-import nv.compiler.typecheck.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
@@ -30,24 +28,7 @@ class FfiTest {
         return fn.body.first()
     }
 
-    private fun typeErrors(src: String): List<TypeCheckError> {
-        val tokens = Lexer(src).tokenize()
-        val file = when (val r = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> r.file
-            is ParseResult.Recovered -> r.file
-            is ParseResult.Failure   -> return emptyList()
-        }
-        val module = when (val r = Resolver("<test>").resolve(file)) {
-            is ResolveResult.Success   -> r.module
-            is ResolveResult.Recovered -> r.module
-            is ResolveResult.Failure   -> return emptyList()
-        }
-        return when (val r = TypeChecker(module).check()) {
-            is TypeCheckResult.Success   -> emptyList()
-            is TypeCheckResult.Recovered -> r.module.errors
-            is TypeCheckResult.Failure   -> r.errors
-        }
-    }
+    private fun typeErrors(src: String): List<nv.compiler.CompileError> = checkErrors(src)
 
     private fun noErrors(src: String) {
         val errs = typeErrors(src)
@@ -169,20 +150,87 @@ class FfiTest {
             """.trimIndent())
         }
 
-        @Test fun `@c block in function has no type errors`() {
-            noErrors("""
-                fn with_c()
+        @Test fun `a C block reads and assigns the variables it names`() {
+            val out = NvCompilerTestBase().run { runProgramOrSkip(compileOk("""
+                fn main()
+                    var n = 20
+                    let k = 1.5
+                    var y = 0.0
                     @c
-                        int x = 1;
-            """.trimIndent())
+                        n = n * 2 + 2;
+                        y = k * (double)n;   // n is 42 here
+                    println(n)
+                    println(y)
+            """)) }
+            assertEquals(listOf("42", "63.0"), out.trim().lines())
         }
 
-        @Test fun `@cpp block in function has no type errors`() {
-            noErrors("""
-                fn with_cpp()
+        @Test fun `a C block sees a string as a C string and an array as its elements`() {
+            val out = NvCompilerTestBase().run { runProgramOrSkip(compileOk("""
+                fn main()
+                    let s = "abc"
+                    let xs = [3, 1, 2]
+                    var n = 0
+                    @c
+                        n = (int64_t)strlen(s) * 100;
+                        for (int64_t i = 0; i < xs.length; i++) { n += xs.ptr[i]; xs.ptr[i] = 0; }
+                    println(n)
+                    println(xs)
+            """)) }
+            assertEquals(listOf("306", "[0, 0, 0]"), out.trim().lines())
+        }
+
+        @Test fun `C text is taken verbatim, braces, quotes, comments and nesting included`() {
+            val out = NvCompilerTestBase().run { runProgramOrSkip(compileOk("""
+                fn main()
+                    var n = 0
+                    @c
+                        const char *t = "a{b}'c"; /* block
+                           comment */
+                        if (t[1] == '{') {
+                            for (int i = 0; i < 3; i++) {
+                                n += i;   // 0 + 1 + 2
+                            }
+                        }
+
+                        n += (int64_t)strlen(t);
+                    println(n)
+            """)) }
+            assertEquals("9", out.trim())
+        }
+
+        @Test fun `a C++ block can use the standard library`() {
+            val out = NvCompilerTestBase().run { runProgramOrSkip(compileOk("""
+                fn main()
+                    let xs = [5, 3, 9, 1]
                     @cpp
-                        std::cout << "hello";
-            """.trimIndent())
+                        std::sort(xs.ptr, xs.ptr + xs.length);
+                    println(xs)
+            """)) }
+            assertEquals("[1, 3, 5, 9]", out.trim())
+        }
+
+        @Test fun `a variable of a type C cannot hold is an error at the block`() {
+            val errs = typeErrors("class A(x: int)\nfn main()\n    let a = A(1)\n    var n = 0\n    @c\n        n = a;\n    println(n)\n")
+            assertTrue(errs.any { "'a' is a 'A', which a @c block cannot use" in it.message && it.line == 5 }, errs.map { it.message }.toString())
+        }
+
+        @Test fun `an error in the C text is reported at its line in the Nordvest file`() {
+            val base = NvCompilerTestBase()
+            org.junit.jupiter.api.Assumptions.assumeTrue(base.clangAvailable())
+            val ir = base.compileOk("fn main()\n    var n = 0\n    @c\n        n = nothing_like_this(3);\n    println(n)\n")
+            val dir = java.nio.file.Files.createTempDirectory("nv_cerr_").toFile()
+            try {
+                val irFile = java.io.File(dir, "p.ll").also { it.writeText(ir) }
+                val r = nv.compiler.backend.Toolchain.link(irFile, java.io.File(dir, "p"))
+                assertFalse(r.ok)
+                assertTrue("<test>:4:" in r.output && "nothing_like_this" in r.output, r.output)
+            } finally { dir.deleteRecursively() }
+        }
+
+        @Test fun `lib in @extern names a library to link`() {
+            val ir = NvCompilerTestBase().compileOk("@extern(fn: \"zlibVersion\", lib: \"z\")\nfn zv() → str\nfn main()\n    println(zv().len > 0)\n")
+            assertTrue(ir.lines().any { it == "; nv-link-lib: z" }, ir.lines().take(5).toString())
         }
     }
 
@@ -210,22 +258,5 @@ class FfiTest {
             assertTrue(ir.contains("declare"), "Expected 'declare' in IR:\n$ir")
         }
 
-        @Test fun `@c block in function emits comment in IR`() {
-            val ir = compileIr("""
-                fn with_c()
-                    @c
-                        int x = 1;
-            """.trimIndent())
-            assertTrue(ir.contains("; @c block"), "Expected '@c block' comment in IR:\n$ir")
-        }
-
-        @Test fun `@cpp block in function emits comment in IR`() {
-            val ir = compileIr("""
-                fn with_cpp()
-                    @cpp
-                        std::cout << "hello";
-            """.trimIndent())
-            assertTrue(ir.contains("; @cpp block"), "Expected '@cpp block' comment in IR:\n$ir")
-        }
     }
 }

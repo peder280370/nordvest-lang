@@ -27,18 +27,18 @@ class CollectionsRuntimeTest : NvCompilerTestBase() {
         assertTrue(c.contains("nv_map_has_str"),         "missing nv_map_has_str @extern")
     }
 
-    @Test fun `collections runtime functions are emitted in IR`() {
+    @Test fun `collections runtime functions are defined in the C runtime`() {
         val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
-        assertTrue(ir.contains("define i8* @nv_arr_push_i64"),     "nv_arr_push_i64 missing")
-        assertTrue(ir.contains("define i8* @nv_arr_push_str"),     "nv_arr_push_str missing")
-        assertTrue(ir.contains("define i1 @nv_arr_contains_i64"),  "nv_arr_contains_i64 missing")
-        assertTrue(ir.contains("define i1 @nv_arr_contains_str"),  "nv_arr_contains_str missing")
-        assertTrue(ir.contains("define i64 @nv_arr_index_of_i64"), "nv_arr_index_of_i64 missing")
-        assertTrue(ir.contains("define i64 @nv_arr_index_of_str"), "nv_arr_index_of_str missing")
-        assertTrue(ir.contains("define i8* @nv_map_new"),          "nv_map_new missing")
-        assertTrue(ir.contains("define i8* @nv_map_get_str"),      "nv_map_get_str missing")
-        assertTrue(ir.contains("define i8* @nv_map_set_str"),      "nv_map_set_str missing")
-        assertTrue(ir.contains("define i1 @nv_map_has_str"),       "nv_map_has_str missing")
+        assertTrue(runtimeDefines("nv_arr_push_i64"),     "nv_arr_push_i64 missing")
+        assertTrue(runtimeDefines("nv_arr_push_str"),     "nv_arr_push_str missing")
+        assertTrue(runtimeDefines("nv_arr_contains_i64"),  "nv_arr_contains_i64 missing")
+        assertTrue(runtimeDefines("nv_arr_contains_str"),  "nv_arr_contains_str missing")
+        assertTrue(runtimeDefines("nv_arr_index_of_i64"), "nv_arr_index_of_i64 missing")
+        assertTrue(runtimeDefines("nv_arr_index_of_str"), "nv_arr_index_of_str missing")
+        assertTrue(runtimeDefines("nv_map_new"),          "nv_map_new missing")
+        assertTrue(runtimeDefines("nv_map_get_str"),      "nv_map_get_str missing")
+        assertTrue(runtimeDefines("nv_map_set_str"),      "nv_map_set_str missing")
+        assertTrue(runtimeDefines("nv_map_has_str"),       "nv_map_has_str missing")
     }
 
     @Test fun `program with @extern list operations compiles`() {
@@ -198,5 +198,49 @@ class CollectionsRuntimeTest : NvCompilerTestBase() {
         """.trimIndent())
         val out = runProgram(ir)
         assertEquals("true\n1", out)
+    }
+
+    @Test fun `a BitSet keeps membership one bit per integer`() {
+        val ir = compileOk("""
+            module test
+            import std.collections
+            fn main()
+                let s = BitSet(130)
+                s.add(0)
+                s.add(64)
+                s[129] = true
+                s[64] = false
+                println("{s[0]} {s[64]} {s.contains(129)} {s.size()}")
+                println(s.toArray())
+        """.trimIndent())
+        assertEquals("true false true 2\n[0, 129]", runProgramOrSkip(ir))
+    }
+
+    @Test fun `filling a BitSet leaves nothing past its capacity`() {
+        val ir = compileOk("""
+            module test
+            import std.collections
+            fn main()
+                let s = BitSet(70)
+                s.fill(true)
+                println(s.size())
+                let t = BitSet(64)
+                t.fill(true)
+                println(t.size())
+                let none = BitSet(70)
+                println("{s.minus(none).size()} {s.intersect(none).isEmpty()} {none.union(s).size()}")
+        """.trimIndent())
+        assertEquals("70\n64\n70 true 70", runProgramOrSkip(ir))
+    }
+
+    @Test fun `a BitSet refuses an integer outside its range`() {
+        val ir = compileOk("""
+            module test
+            import std.collections
+            fn main()
+                let s = BitSet(70)
+                s.add(70)
+        """.trimIndent())
+        assertTrue(runProgramOrSkip(ir).contains("BitSet.add requires"))
     }
 }

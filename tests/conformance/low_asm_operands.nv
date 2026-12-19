@@ -1,0 +1,33 @@
+// @asm with named operands and a result. Each instruction is a string;
+// {name} is a local bound to a register and {ret} is the result register. Other architectures fall through
+// to the Nordvest code below the blocks.
+
+fn addMul(a: int, b: int, c: int) → int
+    @asm[arm64]
+        "madd {ret}, {a}, {b}, {c}"
+    @asm[x86_64]
+        "mov {a}, {ret}"
+        "imul {b}, {ret}"
+        "add {c}, {ret}"
+    → a * b + c
+
+fn half(x: float) → float
+    let two = 2.0
+    @asm[arm64]
+        "fdiv {ret:d}, {x:d}, {two:d}"
+    @asm[x86_64]
+        "movapd {x}, {ret}"
+        "divsd {two}, {ret}"
+    → x / 2.0
+
+fn nothing()
+    @asm[arm64]
+        "nop"
+    @asm[x86_64]
+        "nop"
+    println("after nop")
+
+fn main()
+    println(addMul(6, 7, 8))
+    println(half(9.0))
+    nothing()

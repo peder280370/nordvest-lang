@@ -1,0 +1,29 @@
+// Mandelbrot: counts the points of a SIZE x SIZE grid over [-1.5, 0.5] x [-1, 1] that stay bounded.
+// Four points of a row are iterated at once in an f64x4. A point that has left the
+// circle of radius 2 never comes back, so the lanes need no masking: they are tested
+// when the iteration ends, && the loop stops early once all four have left.
+let SIZE = 3000
+let LIMIT = 100
+
+fn main()
+    var inside = 0
+    for py in [0, SIZE[
+        let ci = f64x4(2.0 * py.toFloat() / SIZE.toFloat() - 1.0)
+        var px = 0
+        while px < SIZE
+            let x = px.toFloat()
+            let cr = f64x4(2.0 * x / SIZE.toFloat() - 1.5, 2.0 * (x + 1.0) / SIZE.toFloat() - 1.5, 2.0 * (x + 2.0) / SIZE.toFloat() - 1.5, 2.0 * (x + 3.0) / SIZE.toFloat() - 1.5)
+            var zr = f64x4.zero()
+            var zi = f64x4.zero()
+            var i = 0
+            while i < LIMIT && (zr * zr + zi * zi).min() <= 4.0
+                let t = zr * zr - zi * zi + cr
+                zi = zr * zi * 2.0 + ci
+                zr = t
+                i += 1
+            let norm = zr * zr + zi * zi
+            for lane in [0, 4[
+                if norm[lane] <= 4.0
+                    inside += 1
+            px += 4
+    println(inside)

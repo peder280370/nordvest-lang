@@ -1,0 +1,20 @@
+displayName(1) = Alice
+displayName(9) = Guest
+
+Hello, Alice! (from Oslo)
+Hello, Bob! (from unknown)
+Hello, Guest! (from unknown)
+
+Found user: Alice
+Found user: Bob
+User #9 not found
+
+Processing Alice from Oslo
+Bob has no city - skipping
+cannot process: user #9 not found
+
+Alice
+Stranger
+
+maybeHello ?? empty = hello
+maybeNil   ?? empty = empty

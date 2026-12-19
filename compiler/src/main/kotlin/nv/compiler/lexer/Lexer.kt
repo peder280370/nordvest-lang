@@ -59,6 +59,53 @@ class Lexer(source: String) {
      */
     private var lastTokenKind: TokenKind? = null
 
+    /**
+     * Open brackets, innermost last. Kinds: `(`, `[`, `{`, `I` (string interpolation) and
+     * `]` for an interval opened on the left, as in `]a, b]`. Each entry counts the commas
+     * seen directly inside it, which is how the closing `[` of `[a, b[` is recognised.
+     */
+    private class Bracket(val kind: Char) { var commas = 0 }
+    private val brackets = ArrayDeque<Bracket>()
+    private fun open(kind: Char) { bracketDepth++; brackets.addLast(Bracket(kind)) }
+    private fun close() { bracketDepth--; if (brackets.isNotEmpty()) brackets.removeLast() }
+
+    private fun lastEndsExpression(): Boolean = lastTokenKind in setOf(
+        TokenKind.IDENT, TokenKind.INT_LIT, TokenKind.FLOAT_LIT, TokenKind.CHAR_LIT, TokenKind.STR_END,
+        TokenKind.RAW_STRING_LIT, TokenKind.RPAREN, TokenKind.RBRACKET, TokenKind.RBRACE, TokenKind.CONST_PI,
+        TokenKind.CONST_INF, TokenKind.TRUE, TokenKind.FALSE, TokenKind.NIL, TokenKind.SELF, TokenKind.QUEST, TokenKind.BANG,
+    )
+
+    /**
+     * Decides whether the `[` at [pos] closes an interval or opens an index.
+     * It closes one when we are inside a bracket that has seen exactly one comma, the
+     * previous token ends an expression, and the rest of the line has no `]` that
+     * could pair with it (an index always closes on its own line, and is never empty).
+     */
+    private fun isRangeClosingBracket(): Boolean {
+        val top = brackets.lastOrNull() ?: return false
+        if ((top.kind != '[' && top.kind != ']') || top.commas != 1 || !lastEndsExpression()) return false
+        if (lastTokenKind == TokenKind.INT_LIT || lastTokenKind == TokenKind.FLOAT_LIT) return true
+        var i = pos + 1
+        var depth = 0
+        var parens = 0
+        var first = true
+        while (i < len) {
+            val ch = src[i]
+            if (ch == '\n') return true
+            if (ch == ' ' || ch == '\t') { i++; continue }
+            when (ch) {
+                '[' -> depth++
+                ']' -> { if (depth == 0) return first; depth-- }
+                '(', '{' -> parens++
+                ')', '}' -> { if (parens == 0) return true; parens-- }
+                '"' -> { i++; while (i < len && src[i] != '"' && src[i] != '\n') { if (src[i] == '\\') i++; i++ } }
+            }
+            first = false
+            i++
+        }
+        return true
+    }
+
     // ── String-interpolation mode stack ──────────────────────────────────────
 
     private enum class LexMode { NORMAL, STRING, INTERP }
@@ -119,7 +166,7 @@ class Lexer(source: String) {
         // so that `[\n  0, 3[` still treats the final `[` as a range closer.
         when (t.kind) {
             TokenKind.NEWLINE, TokenKind.INDENT, TokenKind.DEDENT -> { /* don't update */ }
-            else -> lastTokenKind = t.kind
+            else -> { cBlockHeader = lastTokenKind == TokenKind.AT && t.kind == TokenKind.IDENT && (t.text == "c" || t.text == "cpp"); lastTokenKind = t.kind }
         }
     }
 
@@ -191,18 +238,31 @@ class Lexer(source: String) {
         while (pos < len && (src[pos] == ' ' || src[pos] == '\t')) advance()
     }
 
+    /** Every `//` and `/* */` comment met so far, in source order. Doc comments are tokens instead. */
+    val comments = ArrayList<Comment>()
+
+    private fun recordComment(start: SourceLocation, from: Int) {
+        var i = from - 1
+        while (i >= 0 && (src[i] == ' ' || src[i] == '\t')) i--
+        val ownLine = i < 0 || src[i] == '\n' || src[i] == '\r'
+        comments += Comment(start.line, start.col, src.substring(from, pos).trimEnd(), ownLine)
+    }
+
     private fun skipLineComment() {
+        val start = location(); val from = pos
         // consume '//'
         advance(); advance()
         while (pos < len && src[pos] != '\n' && src[pos] != '\r') advance()
+        recordComment(start, from)
     }
 
     private fun skipBlockComment() {
-        val start = location()
+        val start = location(); val from = pos
         advance(); advance() // consume '/*'
         while (pos < len) {
             if (src[pos] == '*' && peek(1) == '/') {
                 advance(); advance()
+                recordComment(start, from)
                 return
             }
             if (src[pos] == '\n' || src[pos] == '\r') advanceNewline()
@@ -235,9 +295,43 @@ class Lexer(source: String) {
     // Newlines & indentation
     // ─────────────────────────────────────────────────────────────────────────
 
+    /** The last two tokens were `@c` or `@cpp`: the indented lines that follow are C, not Nordvest. */
+    private var cBlockHeader = false
+
+    /**
+     * Takes the lines indented deeper than the current block as one [TokenKind.C_SOURCE] token,
+     * verbatim but for the common indentation. Blank lines inside the block are kept.
+     */
+    private fun lexCSource(): Token {
+        val start = location()
+        val outer = indentStack.last()
+        val lines = ArrayList<String>()
+        while (pos < len) {
+            var i = pos; var spaces = 0
+            while (i < len && (src[i] == ' ' || src[i] == '\t')) { spaces += if (src[i] == '\t') 4 else 1; i++ }
+            val blank = i >= len || src[i] == '\n' || src[i] == '\r'
+            if (!blank && spaces <= outer) break
+            var e = i
+            while (e < len && src[e] != '\n' && src[e] != '\r') e++
+            lines += if (blank) "" else src.substring(pos, e)
+            while (pos < e) advance()
+            if (pos < len) advanceNewline()
+        }
+        while (lines.isNotEmpty() && lines.last().isEmpty()) lines.removeAt(lines.size - 1)
+        val margin = lines.filter { it.isNotEmpty() }.minOfOrNull { l -> l.length - l.trimStart().length } ?: 0
+        return Token(TokenKind.C_SOURCE, lines.joinToString("\n") { if (it.isEmpty()) "" else it.substring(margin).trimEnd() }, span(start))
+    }
+
     private fun lexNewline(): Token {
         val start = location()
         advanceNewline()
+        if (cBlockHeader && bracketDepth == 0) {
+            cBlockHeader = false
+            val source = lexCSource()
+            pendingIndent = true
+            pending.addLast(Token(TokenKind.NEWLINE, "\n", span(start)))
+            return source
+        }
         // Skip additional blank / comment-only lines without emitting NEWLINE for them.
         while (pos < len && isBlankOrCommentLine()) {
             skipBlankOrCommentLine()
@@ -385,6 +479,11 @@ class Lexer(source: String) {
         if (text == "_") return Token(TokenKind.UNDERSCORE, "_", span(start))
 
         val keyword = KEYWORDS[text]
+        // `xor=`, the ASCII spelling of `⊕=`.
+        if (keyword == TokenKind.XOR && pos + 1 < len && src[pos] == '=' && src[pos + 1] != '=') {
+            advance()
+            return Token(TokenKind.XOR_ASSIGN, "xor=", span(start))
+        }
         return if (keyword != null) {
             Token(keyword, text, span(start))
         } else {
@@ -513,7 +612,7 @@ class Lexer(source: String) {
                 advance() // consume '{'
                 modeStack.addLast(LexMode.INTERP)
                 interpBraceDepth.addLast(1)
-                bracketDepth++
+                open('I')
                 Token(TokenKind.INTERP_START, "{", span(s))
             }
             else -> {
@@ -603,39 +702,40 @@ class Lexer(source: String) {
             return if (depth == 0) {
                 interpBraceDepth.removeLast()
                 modeStack.removeLast() // pop INTERP
-                bracketDepth--
+                close()
                 advance()
                 Token(TokenKind.INTERP_END, "}", span(start))
             } else {
                 interpBraceDepth[interpBraceDepth.size - 1] = depth
                 advance()
-                bracketDepth--
+                close()
                 Token(TokenKind.RBRACE, "}", span(start))
             }
         }
 
         return when (c) {
-            '(' -> { bracketDepth++; advance(); Token(TokenKind.LPAREN, "(", span(start)) }
-            ')' -> { bracketDepth--; advance(); Token(TokenKind.RPAREN, ")", span(start)) }
+            '(' -> { open('('); advance(); Token(TokenKind.LPAREN, "(", span(start)) }
+            ')' -> { close(); advance(); Token(TokenKind.RPAREN, ")", span(start)) }
             '[' -> {
-                // Mathematical range notation: `[a, b[` (half-open right), `[a, b]` (closed).
-                // In these ranges the final `[` or `]` is a closing delimiter, not an opener.
-                // We detect this by requiring bracketDepth > 0 (we're already inside a `[`)
-                // AND the previous meaningful token is a numeric/constant literal (only safe
-                // heuristic that doesn't break `arr[i]` index accesses where the receiver
-                // is an identifier).  When a range-closing `[` is detected, decrement
-                // bracketDepth so the NEWLINE that follows the range is NOT suppressed.
-                val isRangeClose = bracketDepth > 0 && lastTokenKind in setOf(
-                    TokenKind.INT_LIT, TokenKind.FLOAT_LIT,
-                    TokenKind.CONST_PI, TokenKind.CONST_INF,
-                )
-                if (isRangeClose) bracketDepth-- else bracketDepth++
+                // Interval notation: the last bracket of `[a, b[` and `]a, b[` closes.
+                val rangeClose = isRangeClosingBracket()
+                if (rangeClose) close() else open('[')
                 advance()
-                Token(TokenKind.LBRACKET, "[", span(start))
+                Token(TokenKind.LBRACKET, "[", span(start), rangeClose)
             }
-            ']' -> { bracketDepth--; advance(); Token(TokenKind.RBRACKET, "]", span(start)) }
+            ']' -> {
+                // Where an expression must start, `]` opens an interval: `]a, b]`.
+                val top = brackets.lastOrNull()?.kind
+                val closesList = (top == '[' || top == ']') &&
+                    (lastTokenKind == TokenKind.COMMA || lastTokenKind == TokenKind.LBRACKET || lastTokenKind == TokenKind.COLON)
+                // `[Task<int>]`: after the `>` of a generic type, `]` closes the bracket it is in.
+                val closesGeneric = top == '[' && (lastTokenKind == TokenKind.GT || lastTokenKind == TokenKind.RSHIFT)
+                if (lastEndsExpression() || closesList || closesGeneric) close() else open(']')
+                advance()
+                Token(TokenKind.RBRACKET, "]", span(start))
+            }
             '{' -> {
-                bracketDepth++
+                open('{')
                 if (currentMode == LexMode.INTERP) {
                     interpBraceDepth[interpBraceDepth.size - 1]++
                 }
@@ -643,14 +743,24 @@ class Lexer(source: String) {
                 Token(TokenKind.LBRACE, "{", span(start))
             }
             '}' -> {
-                bracketDepth--
+                close()
                 advance()
                 Token(TokenKind.RBRACE, "}", span(start))
             }
 
             '.' -> { advance(); Token(TokenKind.DOT, ".", span(start)) }
-            ',' -> { advance(); Token(TokenKind.COMMA, ",", span(start)) }
-            ':' -> { advance(); Token(TokenKind.COLON, ":", span(start)) }
+            ',' -> { brackets.lastOrNull()?.let { it.commas++ }; advance(); Token(TokenKind.COMMA, ",", span(start)) }
+            ':' -> {
+                advance()
+                // Directly inside an interpolation, `:` starts a format specifier: raw text up to `}`.
+                if (currentMode == LexMode.INTERP && brackets.lastOrNull()?.kind == 'I') {
+                    val specStart = location()
+                    val sb = StringBuilder()
+                    while (pos < len && src[pos] != '}' && src[pos] != '"' && src[pos] != '\n') { sb.append(src[pos]); advance() }
+                    if (sb.isNotEmpty()) pending.addLast(Token(TokenKind.STR_TEXT, sb.toString(), span(specStart)))
+                }
+                Token(TokenKind.COLON, ":", span(start))
+            }
             ';' -> { advance(); Token(TokenKind.SEMICOLON, ";", span(start)) }
             '@' -> { advance(); Token(TokenKind.AT, "@", span(start)) }
             '_' -> {
@@ -712,11 +822,16 @@ class Lexer(source: String) {
                 else -> { advance(); Token(TokenKind.GT, ">", span(start)) }
             }
             '=' -> when {
+                peek(1) == '=' && peek(2) == '>' -> { advance(); advance(); advance(); Token(TokenKind.IMPLIES, "==>", span(start)) }
                 peek(1) == '=' -> { advance(); advance(); Token(TokenKind.EQ, "==", span(start)) }
                 else -> { advance(); Token(TokenKind.ASSIGN, "=", span(start)) }
             }
             '!' -> when {
                 peek(1) == '=' -> { advance(); advance(); Token(TokenKind.NEQ, "!=", span(start)) }
+                // `!in`, the ASCII spelling of `∉`. `in` is a keyword, so `!` cannot be negating a name here.
+                peek(1) == 'i' && peek(2) == 'n' && !isIdentContinue(peek(3)) -> {
+                    advance(); advance(); advance(); Token(TokenKind.NOT_ELEM_OF, "!in", span(start))
+                }
                 else -> { advance(); Token(TokenKind.BANG, "!", span(start)) }
             }
             '?' -> when {
@@ -797,6 +912,8 @@ class Lexer(source: String) {
         '∑' -> TokenKind.SUM
         '∏' -> TokenKind.PRODUCT
         '∈' -> TokenKind.ELEM_OF
+        '∉' -> TokenKind.NOT_ELEM_OF
+        '⇒' -> TokenKind.IMPLIES
         '∧' -> TokenKind.AND
         '∨' -> TokenKind.OR
         '¬' -> TokenKind.NOT

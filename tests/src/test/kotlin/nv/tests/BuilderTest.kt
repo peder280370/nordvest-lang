@@ -103,7 +103,7 @@ class BuilderTest : NvCompilerTestBase() {
 
     // ── Type-check tests ──────────────────────────────────────────────────────
 
-    @Test fun `@builder class compiles to IR`() {
+    @Test fun `@builder class takes defaults for omitted fields`() {
         val ir = compileOk("""
             module test
             @builder
@@ -111,12 +111,13 @@ class BuilderTest : NvCompilerTestBase() {
             fn main()
                 let req = Request.build
                     url = "https://example.com"
-                println("ok")
-        """)
-        assertTrue(ir.contains("@nv_Request"), "Constructor should be emitted")
+                println(req.url)
+                println(req.method)
+        """.trimIndent())
+        assertEquals("https://example.com\nGET", runProgramOrSkip(ir))
     }
 
-    @Test fun `@builder struct compiles to IR`() {
+    @Test fun `@builder struct takes defaults for omitted fields`() {
         val ir = compileOk("""
             module test
             @builder
@@ -124,9 +125,10 @@ class BuilderTest : NvCompilerTestBase() {
             fn main()
                 let p = Point.build
                     x = 10
-                println("ok")
-        """)
-        assertTrue(ir.contains("@nv_Point"), "Constructor should be emitted")
+                println(p.x)
+                println(p.y)
+        """.trimIndent())
+        assertEquals("10\n0", runProgramOrSkip(ir))
     }
 
     @Test fun `missing required field emits error`() {
@@ -172,7 +174,7 @@ class BuilderTest : NvCompilerTestBase() {
 
     // ── IR structure tests ────────────────────────────────────────────────────
 
-    @Test fun `builder call emits constructor call in IR`() {
+    @Test fun `builder block overrides a default`() {
         val ir = compileOk("""
             module test
             @builder
@@ -180,9 +182,10 @@ class BuilderTest : NvCompilerTestBase() {
             fn main()
                 let req = Request.build
                     url = "https://example.com"
-                println("ok")
-        """)
-        assertTrue(ir.contains("call i8* @nv_Request"), "Builder call should emit constructor call")
+                    method = "POST"
+                println(req.method)
+        """.trimIndent())
+        assertEquals("POST", runProgramOrSkip(ir))
     }
 
     @Test fun `builder with only defaults fills all fields`() {
@@ -193,23 +196,25 @@ class BuilderTest : NvCompilerTestBase() {
             fn main()
                 let cfg = Config.build
                     host = "example.com"
-                println("ok")
-        """)
-        assertTrue(ir.contains("call i8* @nv_Config"), "Constructor call should be present")
+                println(cfg.host)
+                println(cfg.port)
+        """.trimIndent())
+        assertEquals("example.com\n8080", runProgramOrSkip(ir))
     }
 
-    @Test fun `builder on struct emits struct constructor call`() {
+    @Test fun `builder on struct sets every field`() {
         val ir = compileOk("""
             module test
             @builder
             struct Vec2(x: float, y: float)
             fn main()
                 let v = Vec2.build
-                    x = 1.0
                     y = 2.0
-                println("ok")
-        """)
-        assertTrue(ir.contains("call i8* @nv_Vec2"), "Struct builder call should emit constructor")
+                    x = 1.0
+                println(v.x)
+                println(v.y)
+        """.trimIndent())
+        assertEquals("1.0\n2.0", runProgramOrSkip(ir))
     }
 
     // ── Integration tests (require clang) ────────────────────────────────────

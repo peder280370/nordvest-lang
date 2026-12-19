@@ -78,16 +78,19 @@ class ConfigAnnotationTest : NvCompilerTestBase() {
 
     // ── IR structure tests ────────────────────────────────────────────────────
 
-    @Test fun `@config emits config_load function`() {
+    @Test fun `@config reads environment variables over defaults`() {
         val ir = compileOk("""
             module test
-            @config("server")
-            struct ServerConfig(host: str = "0.0.0.0", port: int = 8080)
+            @config("nvunittest")
+            struct ServerConfig(host: str = "0.0.0.0", port: int = 8080, debug: bool = false)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("define i8* @nv_ServerConfig_config_load()"),
-            "Missing config_load function in IR")
+                match ServerConfig.configLoad()
+                    Ok(c): → println("{c.host} {c.port} {c.debug}")
+                    Err(e): → println(e)
+        """.trimIndent())
+        assertEquals("0.0.0.0 8080 false", runProgramOrSkip(ir))
+        assertEquals("example.org 9090 true", runProgramOrSkip(ir, env = mapOf(
+            "NVUNITTEST_HOST" to "example.org", "NVUNITTEST_PORT" to "9090", "NVUNITTEST_DEBUG" to "true")))
     }
 
     @Test fun `@config load reads auto-derived env var names`() {
@@ -114,52 +117,57 @@ class ConfigAnnotationTest : NvCompilerTestBase() {
         assertFalse(ir.contains("DB_URL"), "Should not contain auto-derived DB_URL")
     }
 
-    @Test fun `@config required field emits error return`() {
+    @Test fun `@config required field without a value is an Err`() {
         val ir = compileOk("""
             module test
-            @config("db")
+            @config("nvunittest")
             struct DbConfig(url: str)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("ConfigError: missing required field 'url'"),
-            "Missing ConfigError message for required field")
-        assertTrue(ir.contains("@nv_Err"), "Missing nv_Err call for required field")
+                match DbConfig.configLoad()
+                    Ok(c): → println(c.url)
+                    Err(e): → println(e)
+        """.trimIndent())
+        assertEquals("ConfigError: missing required field 'url' (environment variable NVUNITTEST_URL)", runProgramOrSkip(ir))
     }
 
-    @Test fun `@config optional field uses phi for default`() {
+    @Test fun `@config optional field takes its default`() {
         val ir = compileOk("""
             module test
-            @config("app")
+            @config("nvunittest")
             struct AppConfig(port: int = 8080)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("phi i64"), "Expected phi instruction for optional int field")
+                match AppConfig.configLoad()
+                    Ok(c): → println(c.port)
+                    Err(e): → println(e)
+        """.trimIndent())
+        assertEquals("8080", runProgramOrSkip(ir))
     }
 
     @Test fun `@config nullable field treated as optional`() {
         val ir = compileOk("""
             module test
-            @config("app")
+            @config("nvunittest")
             struct AppConfig(token: str? = nil)
             fn main()
-                println("ok")
-        """)
-        assertTrue(ir.contains("phi i8*"), "Expected phi instruction for nullable str field")
+                match AppConfig.configLoad()
+                    Ok(c): → println(c.token ?? "no token")
+                    Err(e): → println(e)
+        """.trimIndent())
+        assertEquals("no token", runProgramOrSkip(ir))
     }
 
-    @Test fun `configLoad callable as method on type name`() {
+    @Test fun `configLoad is called on the type name`() {
         val ir = compileOk("""
             module test
-            @config("server")
+            @config("nvunittest")
             struct ServerConfig(host: str = "localhost")
             fn main()
                 let r = ServerConfig.configLoad()
-                println("ok")
-        """)
-        assertTrue(ir.contains("call i8* @nv_ServerConfig_config_load()"),
-            "Expected call to nv_ServerConfig_config_load")
+                match r
+                    Ok(c): → println(c.host)
+                    Err(e): → println(e)
+        """.trimIndent())
+        assertEquals("localhost", runProgramOrSkip(ir))
     }
 
     @Test fun `camelCase field produces UPPER_SNAKE env var`() {

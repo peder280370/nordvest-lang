@@ -30,26 +30,21 @@ class StringRuntimeTest : NvCompilerTestBase() {
         assertTrue(c.contains("pub fn join"),       "missing join implementation")
     }
 
-    @Test fun `string runtime functions are emitted in IR`() {
+    @Test fun `string runtime functions are defined in the C runtime`() {
         val ir = compileOk("""
             module test
             fn main()
                 println("ok")
         """.trimIndent())
-        assertTrue(ir.contains("define i8* @nv_str_slice"), "nv_str_slice not in IR")
-        assertTrue(ir.contains("define i1 @nv_str_contains"), "nv_str_contains not in IR")
-        assertTrue(ir.contains("define i8* @nv_str_to_upper"), "nv_str_to_upper not in IR")
-        assertTrue(ir.contains("define i8* @nv_str_to_lower"), "nv_str_to_lower not in IR")
-        assertTrue(ir.contains("define i8* @nv_str_trim"), "nv_str_trim not in IR")
-        assertTrue(ir.contains("define i8* @nv_str_replace"), "nv_str_replace not in IR")
-        assertTrue(ir.contains("define i8* @nv_str_repeat"), "nv_str_repeat not in IR")
-        assertTrue(ir.contains("define i64 @nv_str_parse_int"), "nv_str_parse_int not in IR")
-        assertTrue(ir.contains("define double @nv_str_parse_float"), "nv_str_parse_float not in IR")
-        assertTrue(ir.contains("@strtoll"), "strtoll not declared")
-        assertTrue(ir.contains("@toupper"), "toupper not declared")
-        assertTrue(ir.contains("@tolower"), "tolower not declared")
-        assertTrue(ir.contains("@isspace"), "isspace not declared")
-        assertTrue(ir.contains("@strstr"), "strstr not declared")
+        assertTrue(runtimeDefines("nv_str_slice"), "nv_str_slice not in IR")
+        assertTrue(runtimeDefines("nv_str_contains"), "nv_str_contains not in IR")
+        assertTrue(runtimeDefines("nv_str_to_upper"), "nv_str_to_upper not in IR")
+        assertTrue(runtimeDefines("nv_str_to_lower"), "nv_str_to_lower not in IR")
+        assertTrue(runtimeDefines("nv_str_trim"), "nv_str_trim not in IR")
+        assertTrue(runtimeDefines("nv_str_replace"), "nv_str_replace not in IR")
+        assertTrue(runtimeDefines("nv_str_repeat"), "nv_str_repeat not in IR")
+        assertTrue(runtimeDefines("nv_str_parse_int"), "nv_str_parse_int not in IR")
+        assertTrue(runtimeDefines("nv_str_parse_float"), "nv_str_parse_float not in IR")
     }
 
     @Test fun `program with @extern string function compiles`() {

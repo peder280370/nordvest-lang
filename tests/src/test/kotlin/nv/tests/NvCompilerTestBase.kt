@@ -43,6 +43,17 @@ open class NvCompilerTestBase {
         }
     }
 
+    /** The C runtime's sources, as shipped inside the compiler. */
+    private val runtimeSource: String by lazy {
+        listOf("nv_gc.c", "nv_core.c", "nv_std.c", "nv_lib.c", "nv_regex.c", "nv_conc.c", "nv_platform_posix.c", "nv_platform_win32.c")
+            .mapNotNull { nv.compiler.backend.Toolchain::class.java.getResourceAsStream("/nv/runtime/$it")?.readBytes()?.decodeToString() }
+            .joinToString("\n")
+    }
+
+    /** True when the C runtime defines a function called [name]. */
+    fun runtimeDefines(name: String): Boolean =
+        Regex("(?m)^[A-Za-z_][^;\\n]*\\b" + Regex.escape(name) + "\\s*\\([^;\\n]*\\{").containsMatchIn(runtimeSource)
+
     fun clangAvailable(): Boolean = try {
         val p = ProcessBuilder("clang", "--version").redirectErrorStream(true).start()
         p.waitFor(5, TimeUnit.SECONDS) && p.exitValue() == 0
@@ -51,7 +62,7 @@ open class NvCompilerTestBase {
     /**
      * Compile [ir] with clang, run the resulting binary, and return its stdout (trimmed).
      * [env] is merged into the process environment; [tmpPrefix] names the temp directory.
-     * Fails the test if clang exits non-zero.
+     * Fails the test if clang exits non-zero, or if the program runs for more than 30 seconds.
      */
     fun runProgram(
         ir: String,
@@ -62,15 +73,19 @@ open class NvCompilerTestBase {
         return try {
             val ll  = File(tmp, "out.ll"); ll.writeText(ir)
             val bin = File(tmp, "out")
-            val cc  = ProcessBuilder("clang", "-o", bin.absolutePath, ll.absolutePath)
-                .redirectErrorStream(true).start()
-            val ccOut = cc.inputStream.bufferedReader().readText()
-            assertTrue(cc.waitFor(60, TimeUnit.SECONDS) && cc.exitValue() == 0, "clang failed:\n$ccOut")
+            val linked = nv.compiler.backend.Toolchain.link(ll, bin)
+            assertTrue(linked.ok, "clang failed:\n${linked.output}")
             val pb = ProcessBuilder(bin.absolutePath).redirectErrorStream(true)
             pb.environment().putAll(env)
             val run = pb.start()
-            run.waitFor(10, TimeUnit.SECONDS)
-            run.inputStream.bufferedReader().readText().trimEnd()
+            // Read while it runs, so that a full pipe cannot block the program and a program that
+            // does not end can be stopped.
+            val output = java.util.concurrent.CompletableFuture.supplyAsync { run.inputStream.bufferedReader().readText() }
+            if (!run.waitFor(30, TimeUnit.SECONDS)) {
+                run.destroyForcibly()
+                throw AssertionError("the program was still running after 30 seconds and was stopped")
+            }
+            output.get().trimEnd()
         } finally {
             tmp.deleteRecursively()
         }

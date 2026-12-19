@@ -1,0 +1,10 @@
+fn f(x: int) → Result<str>
+    if x > 0
+        → Ok("hi")
+    → Err("bad")
+fn show(r: Result<str>) → str
+    match r
+        Ok(v):  → "ok:{v}"
+        Err(m): → "err:{m}"
+fn main()
+    print("{show(f(1))} {show(f(0))}")

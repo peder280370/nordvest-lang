@@ -20,14 +20,12 @@ class TimeRuntimeTest : NvCompilerTestBase() {
         assertTrue(c.contains("nv_time_sleep_ms"),     "missing nv_time_sleep_ms @extern")
     }
 
-    @Test fun `time runtime functions are emitted in IR`() {
+    @Test fun `time runtime functions are defined in the C runtime`() {
         val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
-        assertTrue(ir.contains("define i64 @nv_time_now_ms"),       "nv_time_now_ms missing")
-        assertTrue(ir.contains("define double @nv_time_now_float"), "nv_time_now_float missing")
-        assertTrue(ir.contains("define i64 @nv_time_monotonic_ns"), "nv_time_monotonic_ns missing")
-        assertTrue(ir.contains("define void @nv_time_sleep_ms"),    "nv_time_sleep_ms missing")
-        assertTrue(ir.contains("@clock_gettime"), "clock_gettime not declared")
-        assertTrue(ir.contains("@nanosleep"),     "nanosleep not declared")
+        assertTrue(runtimeDefines("nv_time_now_ms"),       "nv_time_now_ms missing")
+        assertTrue(runtimeDefines("nv_time_now_float"), "nv_time_now_float missing")
+        assertTrue(runtimeDefines("nv_time_monotonic_ns"), "nv_time_monotonic_ns missing")
+        assertTrue(runtimeDefines("nv_time_sleep_ms"),    "nv_time_sleep_ms missing")
     }
 
     @Test fun `time nowMs runs and returns positive value`() {

@@ -1,0 +1,7 @@
+-2
+-3
+Account.withdraw invariant balance ≥ -limit (line 5)
+Account invariant balance ≥ -limit (line 5)
+0.25
+Fraction invariant den ≠ 0 (line 19)
+-113

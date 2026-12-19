@@ -1,0 +1,8 @@
+interface Animal
+    fn sound() → str
+class Dog(name: str) : Animal
+    fn sound() → str
+        → "woof"
+fn main()
+    let d = Dog("d")
+    print(d.sound())

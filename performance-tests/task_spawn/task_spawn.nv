@@ -1,0 +1,22 @@
+// Task spawn: starts TASKS short tasks, BATCH at a time, and waits for each result.
+// Measures what it costs to start a task and collect its value.
+let TASKS = 20000
+let BATCH = 100
+
+fn steps(start: int) → int
+    var n = start
+    var count = 0
+    while n != 1
+        n = if n % 2 == 0 then n ÷ 2 else 3 * n + 1
+        count += 1
+    → count
+
+fn main()
+    var total = 0
+    var first = 1
+    while first <= TASKS
+        let tasks = [spawn steps(first + i) for i in [0, BATCH[]
+        for t in tasks
+            total += t.wait()
+        first += BATCH
+    println(total)

@@ -1,0 +1,27 @@
+// A record is a structure; its pure methods are functions of it.
+
+record Span(lo: int, hi: int)
+    pure fn width() → int
+        → hi - lo
+
+    pure fn shifted(d: int) → Span
+        ensures result.width() == width()
+        → Span(lo + d, hi + d)
+
+    pure fn contains(x: int) → bool
+        → lo ≤ x ∧ x < hi
+
+enum Side
+    Left
+    Right
+
+pure fn pick(s: Side, a: int, b: int) → int
+    ensures result == a ∨ result == b
+    match s
+        Side.Left: → a
+        Side.Right: → b
+
+pure fn widen(s: Span, d: int) → Span
+    requires d ≥ 0
+    ensures result.width() == s.width() + 2 * d
+    → Span(s.lo - d, s.hi + d)

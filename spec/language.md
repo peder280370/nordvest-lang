@@ -1,6 +1,6 @@
 # Nordvest Language Specification
 
-> **Status**: Living document — updated through Phase 5.
+> **Status**: Living document. It specifies the language as designed; see [`IMPL.txt`](../IMPL.txt) for what the compiler runs today.
 > The normative grammar is [`spec/nv.peg`](nv.peg).
 > This document provides the narrative rationale and detailed rules that accompany the grammar.
 
@@ -37,12 +37,12 @@ Nordvest is a statically typed, compiled, indentation-sensitive language designe
 - **Mathematical notation as a first class citizen.** Operators such as `∀ ∃ ∑ ∏ ∈ ∧ ∨ ¬ → ≤ ≥ ≠ ÷ ⊕` and the constants `π e ∞` are part of the grammar, not library symbols. Code that describes algorithms should look like the math it implements.
 - **Null safety by default.** Every type is non-nullable unless explicitly suffixed with `?`. The compiler tracks nullability through the control flow and narrows types after checks.
 - **Explicit error handling.** Errors are values. `Result<T, E>` and `?` propagation replace hidden exception paths. The `throws` keyword is syntactic sugar over `Result` for I/O-style errors.
-- **Predictable performance.** Reference counting with atomic operations manages class instances. Structs are stack-allocated value types with no RC overhead. No garbage-collection pauses.
+- **Performance without ceremony.** Memory is reclaimed by a garbage collector; structs are value types; the language reaches down to SIMD, pointers, inline C and assembly where that pays.
 - **Clean tooling.** A single `nv` CLI handles compiling, running, testing, formatting, documenting, and package management.
 
 Non-goals for v1: garbage collection, borrow checking (reserved for an opt-in post-v1 annotation), and dynamic dispatch beyond virtual method tables.
 
-Nordvest draws from Python (whitespace, expressiveness), Kotlin (null safety, extension functions, primary constructors), Go (tooling, goroutines, channels), and adds first-class mathematical notation.
+Nordvest draws from Python (whitespace, expressiveness), Kotlin (null safety, extension functions, primary constructors), Go (tooling, channels), and adds first-class mathematical notation.
 
 ### 1.2 Notation Used in This Document
 
@@ -119,11 +119,11 @@ Identifiers begin with a Unicode `XID_Start` character (letter, underscore, or `
 **Reserved keywords** (cannot be used as identifiers):
 
 ```
-and async await break by catch class continue defer default else enum
-extend false fn for go guard if import in init interface is let match
-mod module nil not or override pub pure record return sealed select
-self spawn struct super throw throws true try type unowned unsafe var
-weak while xor yield
+and break by catch class continue defer default else enum extend false
+fn for guard if import in init interface is let match mod module nil not
+or override par parallel pub pure record return sealed select self spawn
+struct super throw throws true try type unowned unsafe var weak while
+xor yield
 ```
 
 **Contextual keywords** (only reserved in specific positions): `after`, `default`, `from`, `get`, `set`.
@@ -135,19 +135,30 @@ The lexer recognises the following Unicode tokens in addition to their ASCII equ
 | Unicode | ASCII alias | Meaning |
 |---------|-------------|---------|
 | `→` | `->` | Return type annotation / return statement |
-| `∀` | — | Universal quantifier |
-| `∃` | — | Existential quantifier |
-| `∑` | — | Summation quantifier |
-| `∏` | — | Product quantifier |
+| `∀` | `forall` | Universal quantifier |
+| `∃` | `exists` | Existential quantifier |
+| `∑` | `sum` | Summation quantifier |
+| `∏` | `product` | Product quantifier |
 | `∈` | `in` | Set membership / loop iterator |
-| `∧` | `and` | Logical AND |
-| `∨` | `or` | Logical OR |
-| `¬` | `not` | Logical NOT |
+| `∉` | `!in` | Not a member |
+| `⇒` | `==>` | Implication |
+| `∧` | `&&` | Logical AND |
+| `∨` | `\|\|` | Logical OR |
+| `¬` | `!` | Logical NOT |
 | `≤` | `<=` | Less-than-or-equal |
 | `≥` | `>=` | Greater-than-or-equal |
 | `≠` | `!=` | Not-equal |
-| `÷` | — | Integer division (no ASCII alias — `//` is always a comment) |
-| `⊕` | `xor` | Bitwise XOR |
+| `÷` `÷=` | `div` `div=` | Integer division (`//` is always a comment) |
+| `⊕` `⊕=` | `xor` `xor=` | Bitwise XOR |
+
+Every symbol has an ASCII spelling; `nv fmt` writes the symbol and
+`nv fmt --ascii` the ASCII form. `forall`, `exists`, `sum` and `product` are
+words only in front of a binding and `in` (`sum x in xs: x * x`), and `div`
+only after an operand; anywhere else they are ordinary names. With a binding
+in parentheses, `sum (a, b) in ps: a * b`, the colon tells the quantifier from
+a call. The short form `∑ xs` has no ASCII spelling: write `sum x in xs: x`.
+`and`, `or` and `not` are not words of the language. The constants `π` and
+`∞` are `math.pi` and `math.inf` in ASCII.
 
 Built-in mathematical constants:
 
@@ -172,17 +183,40 @@ Built-in mathematical constants:
    can span many lines. */
 
 /**
- * Doc comment — attached to the declaration that immediately follows.
- * Rendered by `nv doc` as HTML/Markdown.
+ * The first whole number whose square root is r, if there is one.
  *
- * @param r   the radius
- * @returns   the area: π·r²
+ * The summary is the first paragraph. Any paragraphs may follow it.
+ *
+ * nil:  r is negative or not a whole number.
+ * see:  isqrt
  */
-fn circleArea(r: float) → float
-    → π * r^2
+fn squareOf(r: float) → int?
+    example squareOf(3.0) == 9
+    → if r ≥ 0.0 ∧ r == r.floor() then (r * r).toInt() else nil
 ```
 
-Doc comments (`/** ... */`) are retained in the AST and emitted by `nv doc`.
+A doc comment (`/** ... */`) belongs to the declaration that follows it. Its
+body is Markdown in a fixed shape: a summary (the first paragraph), any number
+of paragraphs, and then fields, each a name from a closed set and a colon:
+
+| Field | Says |
+|---|---|
+| `nil:` | When a function that returns `T?` gives nil. |
+| `Err:` | When a function that returns a `Result` or `throws` fails. |
+| `panics:` | When it panics. |
+| `aka:` | Names the same thing has in other languages, separated by commas. |
+| `see:` | Related declarations, separated by commas. |
+
+A field's value runs on over the lines indented past its name, up to a blank
+line or the next field. Fields come last. There is no `@param` or `@return`:
+the signature says those, and what can be checked is written as `requires`,
+`ensures` and `example` clauses (section 6.6). `nv doc --check` reports a
+public declaration with no summary, a function that can give nil or fail with
+no `nil:` or `Err:`, and a `see:` that names nothing. `nv api` and
+`nv outline` print the summaries; `nv api --search` looks in `aka:`.
+
+Doc comments are not part of the syntax tree: the tools read them from the
+comments in front of each declaration.
 
 ---
 
@@ -420,6 +454,25 @@ Imperative block form — `∀` and `∃` can open a statement block using `→`
 
 ∃ v ∈ values: v < 0.0 → // runs body for the first negative value, then stops
     print("First negative: {v}")
+```
+
+**Claims.** `∀ x ∈ coll: pred` on a line of its own is a statement that `pred` holds for every element. If it does not, the program panics with the claim as written and the first element that breaks it; inside a `@test` function that fails the test.
+
+```
+∀ x ∈ readings: x ≥ 0.0
+// panic: ∀ x ∈ readings: x ≥ 0.0 fails for x = -4.5
+```
+
+The one exception keeps a quantifier usable as a result: as the last line of a function declared to return `bool`, `∀` is the value returned. `∃` as a statement is not a claim.
+
+`arbitrary<T>()` gives an array of 100 values of `T`, small and simple ones first, and `arbitrary<T>(count: n)` gives `n`. `T` may be `int`, `float`, `bool`, `char`, `str`, an enum, or an array, tuple or nullable of those. The values are the same on every run; in a test file every `@test` function starts from the same point. A claim written directly over `arbitrary<T>()` is a property test: when it finds a counterexample it looks for a simpler one that also fails (a number nearer zero, a shorter array or string) and reports that. A condition that panics counts as false, and the panic is part of the report.
+
+```
+@test fn sortingTwiceChangesNothing()
+    ∀ xs ∈ arbitrary<[int]>(): xs.sorted().sorted() == xs.sorted()
+
+@test fn additionCommutes()
+    ∀ (a, b) ∈ arbitrary<(int, int)>(): a + b == b + a
 ```
 
 ### 4.7 Range Expressions
@@ -668,27 +721,28 @@ match direction
     West:  moveLeft()
 ```
 
-### 5.8 Try / Catch / Finally
+### 5.8 No Try / Catch
 
-Used with functions that `throws` a checked exception type:
+There is no `try`, `catch` or `finally`. The three words are reserved so that
+the compiler can say so (`no-try-catch`). A failure is a value (section 12):
+`match` handles both outcomes of a call, `?` passes a failure to the caller,
+and `defer` holds what must run on the way out of a function. One handler for
+several calls is a function that holds the calls and one `match` where it is
+called:
 
 ```
-try
-    let config = readConfig("app.conf")
-    process(config)
-catch e: IOError
-    print("IO error: {e.message}")
-catch e: ParseError
-    print("Parse error: {e.message}")
-finally
-    cleanup()
-```
+fn load(path: str) throws str → Config
+    let text = readConfig(path)?
+    → parseConfig(text)?
 
-Multiple `catch` clauses are tested in order; the first matching type wins. `finally` always executes regardless of whether an exception was thrown. A `try` block without `catch` (but with `finally`) re-throws caught exceptions after the `finally` block runs.
+match load("app.conf")
+    Ok(config): process(config)
+    Err(e):     print("cannot start: {e}")
+```
 
 ### 5.9 Throw Statement
 
-`throw expr` raises an exception of the declared `throws` type. Valid only inside a function annotated with `throws E`:
+`throw expr` returns `Err(expr)` from the function. It is valid only inside a function declared `throws E` or returning a `Result` (`throw-outside-throws` anywhere else); to stop the program, call `panic("…")`.
 
 ```
 fn validate(age: int) throws ValidationError
@@ -827,22 +881,96 @@ items.forEach { item →
 
 Curly braces `{}` are used exclusively for trailing lambda bodies — they are not general block delimiters.
 
-### 6.6 Async Functions
+### 6.6 Contracts
 
-`async fn` marks a function as asynchronous. The `await` keyword is only valid inside an `async fn`:
-
-```
-async fn fetchData(url: str) → Result<str>
-    let response = await http.get(url)?
-    → Ok(response.body)
-```
-
-Calling an `async fn` from a non-async context requires `spawn` (returns `Future<T>`) or `go` (fire-and-forget):
+A function body may open with `requires` and `ensures` lines. Each takes a `bool` condition.
 
 ```
-let fa = spawn fetchData(url)   // Future<Result<str>>
-let result = await fa
+fn isqrt(n: int) → int
+    requires n ≥ 0
+    ensures result^2 ≤ n ∧ n < (result + 1)^2
+    var r = 0
+    while (r + 1)^2 ≤ n
+        r = r + 1
+    → r
 ```
+
+- `requires` is checked on entry, before the body runs. It may use the parameters and, in a method, the fields.
+- `ensures` is checked on every return, before deferred blocks run. `result` names the value being returned; a function that returns nothing has no `result`. Parameters and fields have the values they hold at that moment.
+- In a function declared with `throws`, `ensures` applies to a successful return and `result` is the value inside it. In a function declared to return `Result<T, E>`, `result` is the `Result`.
+- A condition that is false panics with the function, the clause as written and its line: `isqrt requires n ≥ 0 (line 2)`. For `ensures` the value of `result` follows.
+- `nv build --release` checks the types of the clauses and runs none of them. `nv run` and `nv test` always run them.
+
+`requires` and `ensures` are words only in this position; elsewhere they are ordinary identifiers. Generators, computed properties and subscripts cannot have contracts.
+
+The same holds for the other clauses, all checked while the program runs and left out of a release build:
+
+- `old(e)` in an `ensures` condition is the value `e` had on entry, evaluated after the `requires` checks. An array is copied. `old` of a map or of an instance of a class is an error: take `old` of the values the clause needs.
+- `example cond` stands with `requires` and `ensures`. It is a use of the function that must hold: `example half(7) == 3`. As a block, its statements run first and its last line is the condition. Examples are type-checked in every build and run by `nv test`, each as a test named after its function and line.
+- A declaration without a body (`@extern`, an interface method) takes its clauses as an indented block. A class that implements an interface method, or overrides a method, takes over its `requires` and `ensures`, and must name its parameters the same.
+- `invariant cond` lines open the body of a loop. On a `while` they are checked each time the condition is about to be tested. On a `for` they are checked before each iteration and, unless they mention the loop variable, once after the loop; `seen` is an array of the elements already visited and `rest` of those still to come. A loop left by `break` or `return` is not checked again.
+- `decreases e` opens the body of a `while`. `e` is an `int` that is not negative when the body runs and smaller each time round.
+- `invariant cond` in the body of a class, struct or record is checked at the end of the constructor and on return from every `pub` method.
+- `assert cond` is a statement.
+- A `∀ x ∈ xs: p` claim at the top level of a file is a law: type-checked in every build, run by `nv test`.
+
+`x ∈ xs` and `x ∉ xs` (`in` for `∈`) are `bool` expressions at the precedence of the comparisons. The right side is an array, a map (membership of a key), a string (a substring), any value with a `contains` method, or an interval. `[a, b]` there is the closed interval when `x` is an `int`, `float` or `char`, and a two-element array otherwise. `p ⇒ q` (`==>`) is false only when `p` is true and `q` is false, does not evaluate `q` when `p` is false, binds looser than `∨` and associates to the right.
+
+`÷` rounds towards negative infinity and `%` takes the sign of its left operand, so `a == (a ÷ b) * b + a % b` holds only when the operands have the same sign or the division is exact. `/` on two `int`s gives a `float`. `÷` and `%` by an `int` zero panic.
+
+#### Pure functions
+
+`pure fn` declares a function that has no effect outside what it is given. It does not read input or write output, does not read a global that can change or assign one, does not start tasks or use channels, has no `unsafe`, `@c` or `@asm`, and calls only pure things. It may change objects it created or was passed, `self` included: purity here is about the world, not about its arguments.
+
+```
+pure fn total(xs: [int]) → int
+    var s = 0
+    for x in xs
+        s = s + x
+    → s
+```
+
+- A function written with `fn` is pure only when it is declared so. A lambda, a constructor and a derived method are pure when their bodies are.
+- A function value may be called when it is a parameter or a local: what is passed in is pure by definition, and a lambda written in a pure function is checked with it.
+- `pure` on an `@extern` declaration is taken on trust. On an interface method it binds every implementation, and a method that overrides a pure one must be pure.
+- A violation is a compile error that names the effect and the call that leads to it: `'f' is declared pure, but it calls 'helper', which is not declared pure`.
+
+`pure` is a word only before `fn`. It generates no code.
+
+#### Models
+
+In a class, `model → T` followed by an indented body says what an object is, for its contracts:
+
+```
+class IntQueue
+    var items: [int] = []
+    var head: int = 0
+
+    model → [int]
+        → items.drop(head)
+
+    pub fn enqueue(item: int)
+        ensures model == old(model) + [item]
+        items.push(item)
+```
+
+A model may be read in `ensures`, `invariant`, `assert`, `example` and laws, in the class and in code that uses it (`q.model`), and nowhere else: not in `requires`, which is checked in every program, and not in code that runs. It must be pure. `nv prove` reasons about an object through its model and the `ensures model == …` and `ensures result == …` clauses of its methods, without reading the fields.
+
+#### Proofs
+
+`nv prove file.nv` translates the pure functions of a file to Lean 4, where their contracts are proved or reported with the goal that is left. A proved contract means: if the function returns, and no `int` operation overflowed, the contract holds. A panic, a loop that does not end and overflow are outside it; under `--checked` overflow is a panic, and the statement is "if it returns, the contract holds". A `while` loop needs `decreases`. A function is called in a proof through its contract, and a library class through its model. A class of the file that states a model is also proved from its body: each `pure` method must do to the fields what its contract says of the model, with the class's `invariant` lines assumed on entry to a `pub` method and proved when it returns. A method with no clause about the model leaves it alone if its body is plainly read-only: it assigns only to its own locals, only reads the arrays and maps it touches, calls no other method of the class and passes no array or object to a function; otherwise it must say `ensures model == …`. The translation is described in `tests/proofs/README.md` and the reasons in `spec/decisions/ADR-005-proofs-in-lean.md`.
+
+#### Which clauses run
+
+`--contracts own` (the default) runs every clause in the program's own files, and only `requires` in the library and in installed packages: a broken precondition is the caller's mistake, a broken postcondition or invariant the dependency's own. `--contracts all` runs everything and is how a library is tested; `--contracts none` runs nothing. The option is taken by `nv run`, `nv build` and `nv test`. `--release` implies `none`.
+
+#### Integer overflow
+
+`int` is 64 bits, and `+`, `-`, `*`, `^` and negation wrap. `a.wrappingAdd(b)`, `wrappingSub` and `wrappingMul` say that wrapping is meant; `a.checkedAdd(b)`, `checkedSub` and `checkedMul` give `int?`, nil when the result does not fit. `--checked` on `nv run`, `nv build` and `nv test` makes the plain operators panic with `integer overflow` instead of wrapping; the methods are the same in every build.
+
+### 6.7 Functions and Concurrency
+
+Functions are not divided into synchronous and asynchronous kinds. A call that waits blocks the task it runs on, and any call can be run concurrently with `spawn`.
 
 See §15 for full concurrency documentation.
 
@@ -907,32 +1035,31 @@ let a = Point(1.0, 2.0)
 let b = a        // b and a refer to the same Point
 ```
 
-Reference counts are maintained atomically (safe for goroutine sharing). When the last strong reference drops, the object is freed and any `defer` statements in the constructor scope run.
+An object lives as long as something refers to it, and is reclaimed by the collector some time after that (§16.1). Nothing runs when an object is reclaimed: release a file, a lock or a connection with `defer`.
 
 ### 7.4 Weak and Unowned References
 
-Reference cycles between class instances cause memory leaks because the retain counts never reach zero. Break cycles with:
-
-**`weak var x: T?`** — does not increment the retain count. Automatically set to `nil` when the referent is freed. Declared as a `var` because the compiler must be able to zero it:
+`weak var x: T?` and `unowned let x: T` are accepted on fields and are ordinary references. They come from an earlier design based on reference counting, where a cycle of references had to be broken by hand. The collector reclaims cycles, so neither is needed:
 
 ```
 class TreeNode(value: int)
     var children: [TreeNode] = []
-    weak var parent: TreeNode? = nil
-
-    fn addChild(child: TreeNode)
-        child.parent = self
-        self.children.append(child)
+    var parent: TreeNode? = nil        // a cycle with the parent's children: no leak
 ```
 
-**`unowned let x: T`** — does not increment the retain count and is never zeroed. Accessing an unowned reference after the referent is freed crashes. Use only when the referenced object's lifetime is guaranteed to exceed the referent's:
+### 7.5 Static Functions
+
+`static fn` declares a function that belongs to the type rather than to an instance. It has no `self` and is called on the type name:
 
 ```
-class Account(name: str)
-    unowned let bank: Bank   // account cannot outlive its bank
+class Temperature(pub celsius: float)
+    static fn ofFahrenheit(f: float) → Temperature
+        → Temperature((f - 32.0) * 5.0 / 9.0)
+
+let boiling = Temperature.ofFahrenheit(212.0)
 ```
 
-Rule of thumb: parents hold strong references to children; children hold `weak` references back to their parent. See ADR-001.
+`static` is a word only in this position; elsewhere it is an ordinary identifier. The same holds for `override`, and for `get` and `set` inside a computed property.
 
 ---
 
@@ -940,7 +1067,7 @@ Rule of thumb: parents hold strong references to children; children hold `weak` 
 
 ### 8.1 Structs
 
-`struct` declares a stack-allocated value type. Assignment copies the entire struct; there is no reference counting:
+`struct` declares a value type. Assignment copies the entire struct:
 
 ```
 struct Vec2(x: float, y: float)
@@ -976,7 +1103,7 @@ print(red == blue)    // false
 print(red)            // Color(r: 255, g: 0, b: 0)
 ```
 
-Records are heap-allocated with atomic reference counting, but their fields cannot be mutated after construction. Because records have no mutable back-references, they cannot form reference cycles.
+Records are heap-allocated, and their fields cannot be mutated after construction. Because records have no mutable back-references, they cannot form reference cycles.
 
 `.copy(field: newValue)` creates a shallow copy with one field changed — requires `@derive(Copy)` or `@derive(All)` (see §17.1).
 
@@ -1246,6 +1373,22 @@ fn divide(a: float, b: float) → Result<float>
     → Ok(a / b)
 ```
 
+A `Result` must be used. A call that gives one may not stand as a statement,
+since a failure would then go unseen; that is a compile error. Pass it on with
+`?`, take it apart with `match`, keep it in a variable, or discard it on
+purpose:
+
+```
+_ = divide(1.0, 0.0)          // the outcome does not matter
+```
+
+`_ = expr` evaluates the expression and drops its value.
+
+`todo()` stands for code that is not written yet. It has whatever type its
+place needs, so the program around it is checked, and it panics with
+`not implemented` if it is reached; `todo("why")` adds the text. `nv check`
+lists each one with the type it must have.
+
 Combinators:
 - `result.getOrElse(default)` — unwraps `Ok` or returns the default.
 - `result.getOrThrow()` — unwraps `Ok` or throws the error (in a `throws` context).
@@ -1261,30 +1404,25 @@ fn compute(a: str, b: str) → Result<float>
     → divide(x.toFloat(), y.toFloat())
 ```
 
-`?` may also be used in `async fn` bodies on `Future<Result<T, E>>` values.
-
 ### 12.3 throws Sugar
 
-`fn f() throws E → T` is syntactic sugar for `fn f() → Result<T, E>`. The `throws` annotation expresses that the error is a side-effect (I/O, network) rather than a normal outcome:
+`fn f() throws E → T` is syntactic sugar for `fn f() → Result<T, E>`. Inside such a function `→ value` returns `Ok(value)` and `throw e` returns `Err(e)`:
 
 ```
 fn readConfig(path: str) → str throws IOError
     → File.read(path)
 ```
 
-Both forms interoperate: a `throws` function can be called with `?` in a `Result` context, and a `Result`-returning function can be called inside a `try` block.
+The caller sees a `Result` either way, and cannot tell which form was written.
 
-### 12.4 Checked Exceptions vs. Result
+### 12.4 One Error Model
 
-Use `throws E` when:
-- The error is a side-effect of I/O or system interaction.
-- The call site should use `try`/`catch`.
+A failure the caller is expected to handle is a `Result` (or `nil`, where
+there is nothing to say about why). A mistake in the program (an index out of
+range, a broken contract, `todo()`) is a panic, which ends the program with a
+trace and is not caught, except by `panicMessage` and `assertPanics` in
+`std.test`. There are no exceptions.
 
-Use `Result<T, E>` directly when:
-- The error is a normal outcome (parsing, lookup, validation).
-- Callers will typically handle the error inline with `match` or `?`.
-
-The two styles are interchangeable at the call site: `?` works on both.
 
 ---
 
@@ -1461,38 +1599,83 @@ Supported predicates:
 
 ## 15. Concurrency
 
-The runtime uses an M:N green-thread scheduler — one OS thread per CPU core with work-stealing. Goroutines are lightweight coroutines; channel sends and I/O suspend the coroutine without blocking the underlying OS thread.
+Functions are not divided into synchronous and asynchronous kinds. A call that waits (I/O, a channel operation, a lock) blocks the task that makes it. The runtime runs tasks on a pool of OS threads.
 
-### 15.1 Goroutines (go, spawn)
+### 15.1 Data Parallelism (par)
 
-**`go callExpr`** — fire-and-forget. Launches `callExpr` on the scheduler; the result is discarded:
-
-```
-go producer(ch)
-```
-
-**`spawn callExpr`** — launches `callExpr` and returns `Future<T>`. The result can be awaited later:
+`par` after the collection of a quantifier, comprehension or `for` loop evaluates the body for different elements on different threads:
 
 ```
-let fa = spawn fetchData(urlA)
-let fb = spawn fetchData(urlB)
-let (a, b) = (await fa getOrElse "", await fb getOrElse "")
+let total = ∑ x ∈ values par: x^2
+let ok    = ∀ item ∈ items par: validate(item)
+let pages = [render(p) for p ∈ docs par]
+
+for f ∈ files par
+    convert(f)
 ```
 
-Capture lists: closures passed to `go` must use `[copy name]` for any variables that are captured by value, to prevent data races:
+Rules:
+
+- The result is the same as without `par`, provided the body does not depend on iteration order. `∑` and `∏` combine partial results in an unspecified grouping, so floating-point sums may differ in the last digits.
+- A parallel comprehension preserves element order.
+- `∀` and `∃` may stop early; which elements are evaluated is unspecified.
+- The body may read captured variables. Assigning to a captured `var` is a compile error. `break` and `continue @label` out of a `par` loop are compile errors.
+- The construct returns when all iterations have finished.
+
+### 15.2 Tasks (spawn)
+
+`spawn callExpr` starts `callExpr` on another thread and returns a `Task<T>` immediately, where `T` is the call's result type. `task.wait()` blocks until the task has finished and returns its result:
 
 ```
-go [copy item] → processItem(item)
+let ta = spawn fetchData(urlA)
+let tb = spawn fetchData(urlB)
+let (a, b) = (ta.wait() getOrElse "", tb.wait() getOrElse "")
 ```
 
-### 15.2 Channels
+The arguments of a spawned call are evaluated in the new task, but any `var` they mention is read at the `spawn`: the task works on the values the variables had then.
 
-Channels provide explicit, typed message passing between goroutines:
+A `spawn` used as a statement, or whose task is never waited on, is fire-and-forget. `wait()` may be called any number of times and from any task.
+
+`spawn` also takes a block. Used as a value, the block's result is the task's result:
+
+```
+spawn
+    let data = loadCache()
+    warm(data)
+
+let size = spawn
+    let data = loadCache()
+    → data.len
+```
+
+A spawned block may capture `let` bindings freely. Capturing a `var` requires a capture list that copies it:
+
+```
+spawn [copy item]
+    processItem(item)
+```
+
+### 15.3 Structured Concurrency (parallel)
+
+A `parallel` block ends when every task spawned inside it, directly or in functions it calls, has finished. Bindings declared in the block remain in scope after it:
+
+```
+parallel
+    let user   = spawn loadUser(id)
+    let orders = spawn loadOrders(id)
+→ Dashboard(user.wait(), orders.wait())
+```
+
+If a task panics, the remaining tasks in the scope are asked to stop (their blocking channel and sleep operations return early), the scope waits for them, and the panic then continues from the end of the block. Errors returned as `Result` values are ordinary results and do not cancel anything.
+
+### 15.4 Channels
+
+Channels provide typed message passing between tasks:
 
 ```
 let ch = Channel<int>(capacity: 5)   // buffered
 
-go producer(ch)
+spawn producer(ch)
 consumer(ch)
 ```
 
@@ -1509,12 +1692,12 @@ fn consumer(ch: Channel<int>)
 
 `ch.send(v)` blocks if the channel is full. `ch.recv()` blocks until a value is available. Iterating `for x in ch` exits when the channel is closed and drained.
 
-### 15.3 Select Statement
+### 15.5 Select Statement
 
-`select` multiplexes across channel operations; the first ready branch runs non-deterministically:
+`select` multiplexes across channel operations; the first ready branch runs. If several are ready, one is chosen arbitrarily:
 
 ```
-async fn relay(src: Channel<str>, dst: Channel<str>, quit: Channel<bool>)
+fn relay(src: Channel<str>, dst: Channel<str>, quit: Channel<bool>)
     @loop while true
         select
             msg from src:   dst.send(msg)
@@ -1524,89 +1707,126 @@ async fn relay(src: Channel<str>, dst: Channel<str>, quit: Channel<bool>)
 
 `after <duration>` provides a timeout branch. `default:` is a non-blocking poll: the `default` arm runs immediately if no other channel is ready.
 
-### 15.4 Async/Await
+### 15.6 Shared Data
 
-`async fn` declares an asynchronous function. `await expr` suspends the current goroutine until the future resolves. `await` is only valid inside `async fn`:
-
-```
-async fn fetchData(url: str) → Result<str>
-    let response = await http.get(url)?
-    → Ok(response.body)
-```
-
-`Future<T>` is the return type of a `spawn` expression or a call to an `async fn` from a non-async context.
-
-### 15.5 Structured Concurrency
-
-`TaskGroup` ensures all spawned tasks complete (or are cancelled) before the group exits. A failure in any task cancels the rest and propagates the error:
-
-```
-async fn fetchAll(urls: [str]) → Result<[str]>
-    var results: [str] = []
-    await TaskGroup
-        for url in urls
-            spawn
-                let r = fetchData(url)?
-                results.append(r)
-    → Ok(results)
-```
+Objects may be shared between tasks. Immutable data (`let` bindings of value types, `record` instances) needs no synchronisation. Mutable data shared between tasks must be guarded by a `Mutex` from `std.concurrent` or, preferably, passed over a channel instead. The compiler does not detect data races on shared class instances.
 
 ---
 
 ## 16. Memory Management
 
-### 16.1 Reference Counting
+### 16.1 Garbage Collection
 
-`class` and `record` instances are heap-allocated. Each object carries a 16-byte header: an atomic retain count and a destructor pointer.
+`class`, `record` and `struct` instances, strings, arrays, maps and closures are allocated on a heap that is collected automatically (ADR-004). There is nothing to free.
 
-| Kind | Allocation | RC | Mutability |
-|------|-----------|-----|------------|
-| `class` | Heap | Atomic | Mutable fields |
-| `record` | Heap | Atomic | Immutable |
-| `struct` | Stack | None | Mutable |
+| Kind | Semantics |
+|------|-----------|
+| `class` | Reference; mutable fields |
+| `record` | Reference; immutable |
+| `struct` | Value: copied on assignment and when passed |
 
-When the retain count reaches zero, the destructor chain runs (calling `defer` statements that were registered in the constructor scope), then the memory is freed.
+The collector is conservative, non-moving and stop-the-world:
 
-All RC operations use atomic compare-and-swap so that instances are safe to share across goroutines without additional locking.
+- **Conservative.** A value that looks like the address of an object keeps the object alive, wherever it is found: in a variable, a field, an array, or a `ptr<T>` that points into the middle of an array.
+- **Non-moving.** An object never changes address. A `ptr<T>` taken from an array stays valid for as long as it is held.
+- **Stop-the-world.** A collection happens during an allocation and suspends every task while it runs. The pause grows with the amount of live data.
 
-`struct` values have zero RC overhead: they are copied on assignment and freed when their owning stack frame is popped.
+Reclamation is not deterministic, and nothing runs when an object is reclaimed. Cycles are reclaimed.
 
-Cycle prevention: use `weak var` (nullable, zeroed on free) and `unowned let` (non-nullable, crash-on-access after free) to break parent→child reference cycles. See §7.4 and ADR-001.
+Memory that the program obtains outside the heap, with `malloc` through `@extern` or inside a `@c` block, is invisible to the collector: it is not freed automatically, and a Nordvest object referenced only from such memory may be reclaimed. Keep a reference in a Nordvest variable for as long as C code uses the object.
+
+Three environment variables control the collector of a running program: `NV_GC=off` never collects, `NV_GC=stress` collects at every allocation, and `NV_GC_STATS=1` prints the number of collections and the time spent in them at exit.
 
 ### 16.2 Unsafe Code
 
-Operations on raw pointers require an `unsafe` block:
+`ptr<T>` is an address outside the managed heap. `T` is the machine type stored there: `byte`, `int8`, `int16`, `int32`, `uint32`, `int`, `float32` or `float`. A pointer may be passed around and compared with `nil` anywhere. Everything else needs an `unsafe` block:
 
 ```
-fn rawFill(dst: ptr<byte>, value: byte, n: int)
+@extern(fn: "malloc")
+fn alloc(n: int) → ptr<byte>
+
+fn fill(dst: ptr<byte>, value: int, n: int)
     unsafe
         for i in [0, n[
             dst[i] = value
 ```
 
-`ptr<T>` is the raw pointer type. Pointer arithmetic and dereferencing are only allowed inside `unsafe` blocks.
+| Operation | Meaning |
+|-----------|---------|
+| `p[i]` | Read element `i`, widened to `int` or `float` |
+| `p[i] = v` | Write element `i`, narrowed to the element type |
+| `p + n`, `p - n` | The pointer `n` elements further on or back |
+| `p as! ptr<U>` | The same address seen as another element type |
+| `p as! int`, `n as! ptr<T>` | Between a pointer and its address |
+| `xs.ptr` | The elements of an `[int]` or `[float]`, as `ptr<int>` or `ptr<float>` |
+| `s.ptr` | The bytes of a string, as `ptr<byte>` |
+| `p.isNull` | Allowed outside `unsafe` |
 
-`@c` and `@cpp` inline blocks are implicitly unsafe — they embed verbatim C or C++ code in the generated output:
+Nothing checks bounds or lifetimes inside `unsafe`.
+
+`@extern` declares a function resolved at link time from a C library. A symbol that does not start with `nv_` follows the C calling convention: `str` crosses as a NUL-terminated `char*`, and a nullable reference as a pointer that may be NULL.
 
 ```
-fn memcopy(dst: ptr<byte>, src: ptr<byte>, n: int)
-    @c
-        memcpy(dst, src, n);
-
-fn sortInts(data: [int])
-    @cpp
-        std::sort(data.ptr, data.ptr + data.length);
-```
-
-`@extern` declares a function resolved at link time from a C library:
-
-```
-@extern("libm")
-fn sin(x: float64) → float64
-
 @extern(fn: "stbi_load", lib: "stb_image")
-fn loadImage(path: str, w: ptr<int>, h: ptr<int>, ch: ptr<int>, req: int) → ptr<byte>
+fn loadImage(path: str, w: ptr<int32>, h: ptr<int32>, ch: ptr<int32>, req: int) → ptr<byte>
 ```
+
+`@c` and `@cpp`, each followed by an indented block, embed C or C++ source in a function. The text of the block is not Nordvest: it is taken verbatim and compiled by Clang.
+
+```
+fn sumSquares(xs: [int]) → int
+    var total = 0
+    @c
+        for (int64_t i = 0; i < xs.length; i++)
+            total += xs.ptr[i] * xs.ptr[i];
+    → total
+```
+
+A block sees the Nordvest variables it names:
+
+| Nordvest type | In the block |
+|---|---|
+| `int`, `char` | an `int64_t` that can be assigned |
+| `float` | a `double` that can be assigned |
+| `bool` | a `bool` that can be assigned |
+| `ptr<T>` | a `T *` that can be assigned |
+| `str` | a `const char *` (UTF-8, NUL-terminated, read-only) |
+| `[int]`, `[float]` | a view with `.ptr` and `.length` over the array's own elements |
+
+Naming a variable of any other type in a block is a compile error. An assignment to a `let` is not carried back. The headers `<stdint.h>`, `<stdbool.h>`, `<stddef.h>`, `<string.h>`, `<stdlib.h>`, `<stdio.h>` and `<math.h>` are included, and in a `@cpp` block also `<algorithm>`, `<string>`, `<vector>` and `<iostream>`. An error in the C text is reported by Clang at its line in the Nordvest file.
+
+`@include("header.h")` in front of a declaration compiles that header into the program, looked up from the directory of the source file; `<name.h>` in the string names a system header. `@include("lib.h", define: "LIB_IMPLEMENTATION")` defines a macro first, which is how a single-header library is built. Functions the header declares are called from `@c` blocks, or declared with `@extern` and called from Nordvest. `@extern(fn: "name", lib: "z")` also links the library.
+
+### 16.3 SIMD Vectors
+
+`f64x2`, `f64x4`, `f64x8`, `i64x2`, `i64x4` and `i64x8` are vectors of 2, 4 or 8 floats or ints, held in vector registers. Arithmetic works lane by lane, and a scalar operand is repeated in every lane:
+
+```
+fn dot(a: [float], b: [float]) → float
+    var acc = f64x4.zero()
+    var i = 0
+    while i + 4 <= a.len
+        acc = acc + f64x4.load(a, i) * f64x4.load(b, i)
+        i += 4
+    var sum = acc.sum()
+    while i < a.len
+        sum += a[i] * b[i]
+        i += 1
+    → sum
+```
+
+| Form | Meaning |
+|------|---------|
+| `f64x4(a, b, c, d)`, `f64x4(x)` | From lanes, or one value in every lane |
+| `f64x4.zero()`, `f64x4.splat(x)` | Constant vectors |
+| `f64x4.load(xs, i)` | Elements `i` to `i + 3` of an array (bounds-checked) |
+| `v.store(xs, i)` | Write the lanes back into an array (bounds-checked) |
+| `+ - *`, and `/` on float vectors | Lane-wise arithmetic |
+| `v[i]` | One lane |
+| `v.sum()`, `v.product()`, `v.min()`, `v.max()` | Reductions |
+| `v.toArray()`, `v.lanes()` | A new array of the lanes; the lane count |
+
+A vector is a local value or a parameter. It cannot be stored in an array, a field or a variable captured by a closure; use `store` or `toArray` for that. SIMD needs no `unsafe`.
 
 ---
 
@@ -1719,32 +1939,32 @@ fn main() throws
 
 `@extern` — link-time C symbol binding (see §16.2).
 
-`@c` / `@cpp` — inline C or C++ blocks (see §16.2).
+`@c` / `@cpp` — inline C or C++ blocks; `@include` — a C header compiled into the program (see §16.2).
 
-`@asm[arch]` — inline native assembly. The block runs on the target architecture; blocks for non-matching architectures are silently skipped:
+`@asm[arch]` — inline native assembly. The block is used when the program is compiled for that architecture. Each instruction is a string. `{name}` is an operand: a local `int`, `float` or `bool`, which the compiler places in a register. `{ret}` is the register holding the function's result; a block that mentions it returns that value, and the code below it does not run. `{name:m}` adds a register modifier (`{x:w}` for the 32-bit view on arm64, `{x:d}` for the scalar float view). On every other architecture the Nordvest code below the blocks runs, so a function with `@asm` always has a portable body:
 
 ```
-fn fastAbs(x: int) → int
-    @asm[x86_64]
-        mov  rax, x
-        neg  rax
-        cmovl rax, x
-        ret
+fn addMul(a: int, b: int, c: int) → int
     @asm[arm64]
-        cmp  x0, #0
-        cneg x0, x0, mi
-        ret
+        "madd {ret}, {a}, {b}, {c}"
+    @asm[x86_64]
+        "mov  {a}, {ret}"
+        "imul {b}, {ret}"
+        "add  {c}, {ret}"
+        clobbers: ["cc"]
+    → a * b + c
 ```
 
-`@asm[arch, feature]` — additionally gates on a CPU feature flag (e.g., `avx2`, `neon`).
+x86_64 instructions are written in AT&T syntax. A register that an instruction names directly, and the flags when they change, are listed in `clobbers`. An instruction that is not a string is a parse error.
+
+`@asm[arch, feature]` — records a CPU feature the block needs (e.g. `avx2`, `neon`).
 
 `@bytes[arch]` — embed raw machine code bytes:
 
 ```
-fn cpuId() → int
+fn nopSled()
     @bytes[x86_64]
-        0x0F 0xA2   // CPUID
-        0xC3        // RET
+        0x90, 0x90, 0x90
 ```
 
 `@gpu` — marks a function as a GPU kernel compiled for CUDA / Metal / Vulkan depending on the target platform. GPU functions are called identically to CPU functions; the runtime handles data transfer:

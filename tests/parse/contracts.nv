@@ -1,0 +1,11 @@
+fn isqrt(n: int) → int
+    requires n ≥ 0
+    ensures result^2 ≤ n
+    var r = 0
+    while (r + 1)^2 ≤ n
+        r = r + 1
+    → r
+
+fn names()
+    var requires = 1
+    requires = 2

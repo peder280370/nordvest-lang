@@ -1,0 +1,47 @@
+// Memory is reclaimed: this program allocates far more than it keeps.
+// What stays reachable (a list, a map, a cycle, a closure's capture) must survive.
+class Link(value: int, var next: Link?)
+
+class Ring(name: str, var other: Ring?)
+
+var kept: Link? = nil                  // a global is a root
+
+fn chain(n: int) → Link?
+    var head: Link? = nil
+    for i in [1, n]
+        head = Link(i, head)
+    → head
+
+fn total(start: Link?) → int
+    var sum = 0
+    var at = start
+    while true
+        if let link = at
+            sum += link.value
+            at = link.next
+        else
+            break
+    → sum
+
+fn main()
+    kept = chain(1000)
+    var names: [str: int] = [:]
+    for i in [0, 500[
+        names["name{i}"] = i
+    let counter = [0]
+    let bump = () → counter[0] + 1
+    var checksum = 0
+    for round in [0, 400[
+        // 5000 links, two strings and a cycle, all dropped at the end of the round.
+        checksum += total(chain(5000)) % 1000
+        let text = "round {round} of {checksum}"
+        checksum += text.len
+        let a = Ring("a", nil)
+        let b = Ring("b", a)
+        a.other = b
+        counter[0] = bump()
+    println(checksum)
+    println(total(kept))
+    println(names["name499"] ?? -1)
+    println(names.len)
+    println(counter[0])

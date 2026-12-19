@@ -1,0 +1,25 @@
+// Word frequency: counts WORDS pseudo-random words from a vocabulary of VOCABULARY
+// in a map from string to int, then looks every word up to find the most frequent.
+let WORDS = 3000000
+let VOCABULARY = 100000
+
+fn main()
+    var counts: [str: int] = [:]
+    var seed = 42
+    for i in [0, WORDS[
+        seed = (seed * 1103515245 + 12345) & 2147483647
+        let a = (seed >> 8) % VOCABULARY
+        seed = (seed * 1103515245 + 12345) & 2147483647
+        let b = (seed >> 8) % VOCABULARY
+        // The smaller of two draws: low numbers are more frequent.
+        let word = "w{if a < b then a else b}"
+        counts[word] = (counts[word] ?? 0) + 1
+    var best = 0
+    var bestCount = 0
+    for k in [0, VOCABULARY[
+        let n = counts["w{k}"] ?? 0
+        if n > bestCount
+            best = k
+            bestCount = n
+    println(counts.len)
+    println("w{best} {bestCount}")

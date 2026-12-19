@@ -1,0 +1,4 @@
+5
+middle assert 0 ≤ i ∧ i < len(xs) (line 6)
+4
+check assert n ∈ [0, 1] (line 19)

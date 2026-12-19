@@ -25,26 +25,19 @@ class FsRuntimeTest : NvCompilerTestBase() {
         assertTrue(c.contains("nv_fs_join_path"), "missing nv_fs_join_path @extern")
     }
 
-    @Test fun `fs runtime functions are emitted in IR`() {
+    @Test fun `fs runtime functions are defined in the C runtime`() {
         val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
-        assertTrue(ir.contains("define i1 @nv_fs_exists"),      "nv_fs_exists missing")
-        assertTrue(ir.contains("define i1 @nv_fs_is_dir"),      "nv_fs_is_dir missing")
-        assertTrue(ir.contains("define i1 @nv_fs_is_file"),     "nv_fs_is_file missing")
-        assertTrue(ir.contains("define i64 @nv_fs_mkdir"),      "nv_fs_mkdir missing")
-        assertTrue(ir.contains("define i64 @nv_fs_rm"),         "nv_fs_rm missing")
-        assertTrue(ir.contains("define i8* @nv_fs_read_text"),  "nv_fs_read_text missing")
-        assertTrue(ir.contains("define void @nv_fs_write_text"),"nv_fs_write_text missing")
-        assertTrue(ir.contains("define i8* @nv_fs_join_path"),  "nv_fs_join_path missing")
-        assertTrue(ir.contains("define i8* @nv_fs_parent_dir"), "nv_fs_parent_dir missing")
-        assertTrue(ir.contains("define i8* @nv_fs_file_name"),  "nv_fs_file_name missing")
-        assertTrue(ir.contains("define i8* @nv_fs_file_ext"),   "nv_fs_file_ext missing")
-        assertTrue(ir.contains("@opendir"),  "opendir not declared")
-        assertTrue(ir.contains("@closedir"), "closedir not declared")
-        assertTrue(ir.contains("@unlink"),   "unlink not declared")
-        assertTrue(ir.contains("@mkdir"),    "mkdir not declared")
-        assertTrue(ir.contains("@rename"),   "rename not declared")
-        assertTrue(ir.contains("@getcwd"),   "getcwd not declared")
-        assertTrue(ir.contains("@strrchr"),  "strrchr not declared")
+        assertTrue(runtimeDefines("nv_fs_exists"),      "nv_fs_exists missing")
+        assertTrue(runtimeDefines("nv_fs_is_dir"),      "nv_fs_is_dir missing")
+        assertTrue(runtimeDefines("nv_fs_is_file"),     "nv_fs_is_file missing")
+        assertTrue(runtimeDefines("nv_fs_mkdir"),      "nv_fs_mkdir missing")
+        assertTrue(runtimeDefines("nv_fs_rm"),         "nv_fs_rm missing")
+        assertTrue(runtimeDefines("nv_fs_read_text"),  "nv_fs_read_text missing")
+        assertTrue(runtimeDefines("nv_fs_write_text"),"nv_fs_write_text missing")
+        assertTrue(runtimeDefines("nv_fs_join_path"),  "nv_fs_join_path missing")
+        assertTrue(runtimeDefines("nv_fs_parent_dir"), "nv_fs_parent_dir missing")
+        assertTrue(runtimeDefines("nv_fs_file_name"),  "nv_fs_file_name missing")
+        assertTrue(runtimeDefines("nv_fs_file_ext"),   "nv_fs_file_ext missing")
     }
 
     @Test fun `fs exists and isDir run correctly`() {

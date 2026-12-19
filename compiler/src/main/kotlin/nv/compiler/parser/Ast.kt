@@ -12,6 +12,8 @@ data class SourceFile(
     val module: ModuleDecl?,
     val imports: List<ImportDecl>,
     val declarations: List<Decl>,
+    /** The doc comment in front of `module` or the first `import`, describing the file. */
+    val docComment: String? = null,
 ) : Node()
 
 // ─── Shared helper types ──────────────────────────────────────────────────
@@ -54,26 +56,49 @@ data class FunctionDecl(
     val docComment: String?,
     val annotations: List<Annotation>,
     val visibility: Visibility,
-    val isAsync: Boolean,
     val name: String,
     val typeParams: List<TypeParam>,
     val params: List<Param>,
     val returnType: TypeNode?,
     val throwsType: TypeNode?,
     val body: List<Stmt>,
+    /** Conditions checked on entry, in source order. */
+    val requires: List<Contract> = emptyList(),
+    /** Conditions checked on every return; `result` names the value returned. */
+    val ensures: List<Contract> = emptyList(),
+    /** Uses of the function that must hold; run by `nv test`. */
+    val examples: List<Example> = emptyList(),
 ) : Decl()
+
+/** One clause that states a condition: `requires`, `ensures`, `invariant`, `decreases` (there the "condition" is the measure). */
+data class Contract(override val span: SourceSpan, val condition: Expr) : Node()
+
+/**
+ * An `example` clause: a use of the function that must hold. On one line it is the condition
+ * alone; as a block, [setup] runs first and the block's last line is the condition.
+ */
+data class Example(override val span: SourceSpan, val setup: List<Stmt>, val condition: Expr) : Node()
 
 data class FunctionSignatureDecl(
     override val span: SourceSpan,
     val annotations: List<Annotation>,
     val visibility: Visibility,
-    val isAsync: Boolean,
     val name: String,
     val typeParams: List<TypeParam>,
     val params: List<Param>,
     val returnType: TypeNode?,
     val throwsType: TypeNode?,
+    /** Clauses in an indented block under a declaration that has no body (`@extern`, an interface method). */
+    val requires: List<Contract> = emptyList(),
+    val ensures: List<Contract> = emptyList(),
+    val examples: List<Example> = emptyList(),
 ) : Decl()
+
+/** A claim at the top level of a file, `∀ x ∈ xs: p`: a law, which `nv test` runs. */
+data class LawDecl(override val span: SourceSpan, val claim: Expr) : Decl()
+
+/** `invariant p` in the body of a class, struct or record: p holds after construction and after every `pub` method. */
+data class InvariantDecl(override val span: SourceSpan, val condition: Expr) : Decl()
 
 data class SetterBlock(override val span: SourceSpan, val paramName: String, val body: List<Stmt>) : Node()
 
@@ -302,7 +327,11 @@ enum class BinaryOp {
     PLUS, MINUS, STAR, SLASH, INT_DIV, MOD, POWER,
     BIT_AND, BIT_OR, BIT_XOR, LSHIFT, RSHIFT,
     AND, OR,
+    /** `p ⇒ q`: false only when p holds and q does not; q is not evaluated when p is false. */
+    IMPLIES,
     EQ, NEQ, LT, GT, LEQ, GEQ,
+    /** `x ∈ xs` and `x ∉ xs` as conditions. */
+    ELEM_OF, NOT_ELEM_OF,
     PIPELINE,
     NULL_COALESCE,
 }
@@ -316,7 +345,7 @@ data class UnaryExpr(override val span: SourceSpan, val op: UnaryOp, val operand
 data class MemberAccessExpr(override val span: SourceSpan, val receiver: Expr, val member: String) : Expr()
 data class SafeNavExpr(override val span: SourceSpan, val receiver: Expr, val member: String) : Expr()
 data class CallArg(val name: String?, val expr: Expr, val span: SourceSpan)
-data class CallExpr(override val span: SourceSpan, val callee: Expr, val args: List<CallArg>, val trailingLambda: LambdaExpr?) : Expr()
+data class CallExpr(override val span: SourceSpan, val callee: Expr, val args: List<CallArg>, val trailingLambda: LambdaExpr?, val typeArgs: List<TypeNode> = emptyList()) : Expr()
 data class IndexArg(val isStar: Boolean, val expr: Expr?, val span: SourceSpan)
 data class IndexExpr(override val span: SourceSpan, val receiver: Expr, val indices: List<IndexArg>) : Expr()
 data class ResultPropagateExpr(override val span: SourceSpan, val operand: Expr) : Expr()
@@ -342,6 +371,7 @@ data class MapLiteralExpr(override val span: SourceSpan, val entries: List<MapEn
 data class EmptyMapExpr(override val span: SourceSpan) : Expr()
 data class TupleLiteralExpr(override val span: SourceSpan, val elements: List<Expr>) : Expr()
 
+/** `[a, b]`, `]a, b]` (open on the left), `]a, b[` and `[a, b[` (open on the right). */
 enum class RangeKind { CLOSED, HALF_OPEN_LEFT, OPEN, HALF_OPEN_RIGHT }
 data class RangeExpr(override val span: SourceSpan, val kind: RangeKind, val start: Expr, val end: Expr) : Expr()
 
@@ -423,6 +453,8 @@ data class ForStmt(
     val binding: Binding,
     val iterable: Expr,
     val body: List<Stmt>,
+    /** `invariant` lines that open the body: they hold before each iteration and after the last. */
+    val invariants: List<Contract> = emptyList(),
 ) : Stmt()
 
 data class WhileStmt(
@@ -430,7 +462,14 @@ data class WhileStmt(
     val label: String?,
     val condition: Expr,
     val body: List<Stmt>,
+    /** `invariant` lines that open the body: they hold whenever the condition is tested. */
+    val invariants: List<Contract> = emptyList(),
+    /** `decreases e`: an int that is smaller at each test of the condition and not negative when the body runs. */
+    val decreases: Contract? = null,
 ) : Stmt()
+
+/** `assert p`: p holds here. Checked while the program runs, left out of a release build. */
+data class AssertStmt(override val span: SourceSpan, val condition: Expr) : Stmt()
 
 data class MatchStmt(override val span: SourceSpan, val expr: MatchExpr) : Stmt()
 
@@ -439,25 +478,20 @@ data class SingleStmtDefer(override val span: SourceSpan, val stmt: Stmt) : Defe
 data class BlockDefer(override val span: SourceSpan, val stmts: List<Stmt>) : DeferBody()
 data class DeferStmt(override val span: SourceSpan, val body: DeferBody) : Stmt()
 
-data class CatchClause(override val span: SourceSpan, val binding: String, val type: TypeNode?, val body: List<Stmt>) : Node()
-data class TryCatchStmt(
-    override val span: SourceSpan,
-    val tryBody: List<Stmt>,
-    val catchClauses: List<CatchClause>,
-    val finallyBody: List<Stmt>?,
-) : Stmt()
-
 data class ThrowStmt(override val span: SourceSpan, val expr: Expr) : Stmt()
 
-sealed class GoBody : Node()
-data class GoBlockBody(override val span: SourceSpan, val stmts: List<Stmt>) : GoBody()
-data class GoExprBody(override val span: SourceSpan, val expr: Expr) : GoBody()
-data class GoStmt(override val span: SourceSpan, val captureList: List<CaptureItem>, val body: GoBody) : Stmt()
+/** `spawn` followed by an indented block, as a statement: the task's result is not kept. */
+data class SpawnBlockStmt(override val span: SourceSpan, val captureList: List<CaptureItem>, val body: List<Stmt>) : Stmt()
 
+/** `spawn f(x)` as a statement. */
 data class SpawnStmt(override val span: SourceSpan, val expr: Expr) : Stmt()
 
-data class AwaitExpr(override val span: SourceSpan, val operand: Expr) : Expr()
+/** `parallel` block: runs its statements in the enclosing scope and waits for every task spawned inside. */
+data class ParallelStmt(override val span: SourceSpan, val body: List<Stmt>) : Stmt()
+
 data class SpawnExpr(override val span: SourceSpan, val expr: Expr) : Expr()
+/** `xs par` after the collection of a for loop, comprehension or quantifier: iterate on all cores. */
+data class ParExpr(override val span: SourceSpan, val iterable: Expr) : Expr()
 
 // @builder DSL — TypeName.build NEWLINE INDENT field = value ... DEDENT
 data class BuilderCallExpr(

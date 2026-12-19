@@ -1,0 +1,4 @@
+status 200
+200  Hello from example.com/index.html
+200  Hello from example.org/index.html
+200  Hello from example.net/index.html

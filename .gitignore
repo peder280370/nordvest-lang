@@ -19,7 +19,8 @@ out/
 *.jar
 *.war
 *.ear
-!gradle/wrapper/gradle-wrapper.jar
+!**/gradle/wrapper/gradle-wrapper.jar
+hs_err_pid*.log
 
 # macOS
 .DS_Store
@@ -37,6 +38,17 @@ memory/
 *.ll
 *.bc
 dist/
+.nv-cache/
+.nv-packages/
+*.o
+*.dSYM/
+
+# Lean build output (nv prove, tests/proofs)
+.lake/
+
+# Python
+__pycache__/
+*.pyc
 
 # Test artifacts
 reports/

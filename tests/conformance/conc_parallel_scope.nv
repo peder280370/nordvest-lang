@@ -1,0 +1,17 @@
+// A parallel block returns when every task spawned inside it has finished.
+
+fn work(ch: Channel<int>, n: int)
+    ch.send(n * n)
+
+fn main()
+    let ch = Channel<int>(8)
+    parallel
+        spawn work(ch, 1)
+        spawn work(ch, 2)
+        spawn work(ch, 3)
+        spawn work(ch, 4)
+    // All four results are in the channel now.
+    var sum = 0
+    for i in [1, 4]
+        sum += ch.receive() ?? 0
+    println(sum)

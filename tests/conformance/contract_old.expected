@@ -1,0 +1,5 @@
+5
+Counter.brokenReset ensures count == old(count) - old(count) (line 10)
+[1, 7, 7]
+42
+forgetful ensures xs == old(xs) + [0] (line 26)

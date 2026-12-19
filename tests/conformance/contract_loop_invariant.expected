@@ -1,0 +1,9 @@
+4
+10
+4
+countdown decreases n (line 28): it was 10 and is now 10
+6
+brokenSum invariant s ≥ 0 (line 36)
+drift invariant a % 2 == 0 (line 43)
+2
+2

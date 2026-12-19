@@ -1,0 +1,12 @@
+// An early return inside a for loop. Only the invariant for the continuing iterations is written;
+// at the return, what must hold is the postcondition.
+
+pure fn find(xs: [int], key: int) → int
+    ensures (result == -1 ∧ key ∉ xs) ∨ (0 ≤ result ∧ result < len(xs) ∧ xs[result] == key)
+    var i = 0
+    for x in xs
+        invariant i == len(seen) ∧ key ∉ seen
+        if x == key
+            → i
+        i = i + 1
+    → -1

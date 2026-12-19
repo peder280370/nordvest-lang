@@ -22,19 +22,25 @@ object AstPrinter {
             is ImportDecl -> append("(ImportDecl${if (node.isPub) " pub" else ""} name=${q(node.name.text)}${node.alias?.let { " as=$it" } ?: ""})")
 
             is FunctionDecl -> {
-                append("(FunctionDecl name=${q(node.name)} vis=${node.visibility}${if (node.isAsync) " (async)" else ""}")
+                append("(FunctionDecl name=${q(node.name)} vis=${node.visibility}")
                 if (node.typeParams.isNotEmpty()) append(" typeParams=[${node.typeParams.joinToString { it.name }}]")
                 for (p in node.params) { append("\n${pad}  "); printParam(p, indent + 1) }
                 node.returnType?.let { append("\n${pad}  returnType="); printNode(it, indent + 1) }
                 node.throwsType?.let { append("\n${pad}  throws="); printNode(it, indent + 1) }
+                for (c in node.requires) { append("\n${pad}  requires="); printNode(c.condition, indent + 1) }
+                for (c in node.ensures) { append("\n${pad}  ensures="); printNode(c.condition, indent + 1) }
+                for (x in node.examples) { append("\n${pad}  example="); printNode(x, indent + 1) }
                 append("\n${pad}  body="); printStmts(node.body, indent + 1)
                 append(")")
             }
 
             is FunctionSignatureDecl -> {
-                append("(FunctionSignature name=${q(node.name)} vis=${node.visibility}${if (node.isAsync) " (async)" else ""}")
+                append("(FunctionSignature name=${q(node.name)} vis=${node.visibility}")
                 for (p in node.params) { append("\n${pad}  "); printParam(p, indent + 1) }
                 node.returnType?.let { append("\n${pad}  returnType="); printNode(it, indent + 1) }
+                for (c in node.requires) { append("\n${pad}  requires="); printNode(c.condition, indent + 1) }
+                for (c in node.ensures) { append("\n${pad}  ensures="); printNode(c.condition, indent + 1) }
+                for (x in node.examples) { append("\n${pad}  example="); printNode(x, indent + 1) }
                 append(")")
             }
 
@@ -88,6 +94,8 @@ object AstPrinter {
                 append("(TypeAlias name=${q(node.name)} vis=${node.visibility} ="); printNode(node.aliasedType, indent + 1); append(")")
             }
 
+            is InvariantDecl -> { append("(Invariant "); printNode(node.condition, indent + 1); append(")") }
+            is LawDecl -> { append("(Law "); printNode(node.claim, indent + 1); append(")") }
             is LetDecl -> {
                 append("(LetDecl name=${q(node.name)} vis=${node.visibility}${if (node.isWeak) " weak" else ""}")
                 node.typeAnnotation?.let { append(" type="); printNode(it, indent + 1) }
@@ -286,6 +294,14 @@ object AstPrinter {
                 append(")")
             }
 
+            is Contract -> { append("(Contract "); printNode(node.condition, indent + 1); append(")") }
+            is Example -> {
+                append("(Example ")
+                if (node.setup.isNotEmpty()) { append("setup="); printStmts(node.setup, indent + 1); append(" ") }
+                printNode(node.condition, indent + 1); append(")")
+            }
+            is AssertStmt -> { append("(Assert "); printNode(node.condition, indent + 1); append(")") }
+
             // ── Match arm ──────────────────────────────────────────────────
             is MatchArm -> {
                 append("(Arm pattern="); printNode(node.pattern, indent + 1)
@@ -330,11 +346,14 @@ object AstPrinter {
             }
             is ForStmt -> {
                 append("(For ${printBinding(node.binding)} in="); printNode(node.iterable, indent + 1)
+                for (c in node.invariants) { append(" invariant="); printNode(c.condition, indent + 1) }
                 append(" body="); printStmts(node.body, indent + 1)
                 append(")")
             }
             is WhileStmt -> {
                 append("(While cond="); printNode(node.condition, indent + 1)
+                for (c in node.invariants) { append(" invariant="); printNode(c.condition, indent + 1) }
+                node.decreases?.let { append(" decreases="); printNode(it.condition, indent + 1) }
                 append(" body="); printStmts(node.body, indent + 1)
                 append(")")
             }
@@ -347,21 +366,13 @@ object AstPrinter {
                 }
                 append(")")
             }
-            is TryCatchStmt -> {
-                append("(TryCatch")
-                append(" try="); printStmts(node.tryBody, indent + 1)
-                for (c in node.catchClauses) {
-                    append(" catch(${q(c.binding)}${c.type?.let { ":${printInline(it)}" } ?: ""})")
-                }
-                node.finallyBody?.let { append(" finally="); printStmts(it, indent + 1) }
-                append(")")
-            }
             is ThrowStmt -> { append("(Throw "); printNode(node.expr, indent + 1); append(")") }
-            is GoStmt -> append("(Go)")
+            is SpawnBlockStmt -> { append("(SpawnBlock "); printStmts(node.body, indent + 1); append(")") }
             is SpawnStmt -> { append("(Spawn "); printNode(node.expr, indent + 1); append(")") }
+            is ParallelStmt -> { append("(Parallel"); node.body.forEach { append(" "); printNode(it, indent + 1) }; append(")") }
             is SelectStmt -> append("(Select ${node.arms.size} arms)")
-            is AwaitExpr -> { append("(Await "); printNode(node.operand, indent + 1); append(")") }
             is SpawnExpr -> { append("(SpawnExpr "); printNode(node.expr, indent + 1); append(")") }
+            is ParExpr -> { append("(Par "); printNode(node.iterable, indent + 1); append(")") }
             is BuilderCallExpr -> {
                 append("(BuilderCall ${q(node.typeName)}")
                 for ((name, expr) in node.assignments) {
@@ -417,7 +428,6 @@ object AstPrinter {
             is SetterBlock -> append("(SetterBlock ${q(node.paramName)})")
             is SealedVariant -> append("(SealedVariant ${q(node.name)})")
             is EnumCase -> append("(EnumCase ${q(node.name)})")
-            is CatchClause -> append("(Catch ${q(node.binding)})")
             is ReceiveSelectArm, is AfterSelectArm, is DefaultSelectArm -> append("(SelectArm)")
             is StringTextPart -> append("(TextPart ${q(node.text)})")
             is StringInterpolationPart -> { append("(InterpPart "); printNode(node.expr, indent + 1); append(")") }
@@ -431,8 +441,6 @@ object AstPrinter {
             is PositionalTypePatternArgs -> append("(PositionalArgs)")
             is NamedTypePatternArgs -> append("(NamedArgs)")
             is NoTypePatternArgs -> append("(NoArgs)")
-            is GoBlockBody -> printStmts(node.stmts, indent)
-            is GoExprBody -> printNode(node.expr, indent)
             is SingleStmtDefer -> printNode(node.stmt, indent)
             is BlockDefer -> printStmts(node.stmts, indent)
             is Annotation -> append("(@${node.name})")
