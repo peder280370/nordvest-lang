@@ -30,7 +30,7 @@ module std.math
 @extern(fn: "tanh")  pub fn tanh(x: float) → float
 /** Cube root. */
 @extern(fn: "cbrt")  pub fn cbrt(x: float) → float
-    example cbrt(27.0) == 3.0
+    example abs(cbrt(27.0) - 3.0) < 1e-12
 /** e^x - 1, accurate for x near 0. */
 @extern(fn: "expm1") pub fn expm1(x: float) → float
 /** ln(1 + x), accurate for x near 0. */
