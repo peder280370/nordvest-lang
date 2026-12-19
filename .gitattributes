@@ -1,0 +1,10 @@
+# Text files are checked out with LF on every platform, so that the shell scripts
+# (nv, gradlew, run.sh) and the .expected files compare the same everywhere.
+* text=auto eol=lf
+
+# Windows command scripts need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.jar binary
+*.png binary

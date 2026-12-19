@@ -77,8 +77,6 @@ void    nv_gc_start(void);
 void    nv_gc_report(void);
 NvObj  *nv_new(const NvType *type);                 /* zeroed fields */
 NvObj  *nv_clone(const NvObj *src);                 /* value copy; nested struct fields are copied */
-void    nv_retain(void *obj);
-void    nv_release(void *obj);
 
 /* ── panic ──────────────────────────────────────────────────────────────── */
 _Noreturn void nv_panic(NvStr *msg);

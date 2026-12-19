@@ -12,7 +12,7 @@ tasks.processResources {
     val programs = fileTree("../tests/conformance") { include("*.nv") }
     inputs.files(programs)
     from("../tests/conformance") { into("nv/examples"); include("*.nv", "*.expected") }
-    from("../IMPL.txt") { into("nv") }
+    from("../docs/IMPL.txt") { into("nv") }
     doLast {
         File(destinationDir, "nv/examples/index.txt").writeText(programs.files.map { it.nameWithoutExtension }.sorted().joinToString("\n") + "\n")
     }

@@ -126,7 +126,7 @@ object ErrorCodes {
             main("let xs = [1, 2]", "print(xs.lenght)"), main("let xs = [1, 2]", "print(xs.length)")),
         Explanation("type-as-value", "The name of a type stands where a value is needed. A value of a class is made by calling it: `Point(1, 2)`.",
             "class Point(x: int)\n" + main("let p = Point", "print(1)"), "class Point(x: int)\n" + main("let p = Point(1)", "print(1)")),
-        Explanation("unknown-module", "The module of an `import` was not found. A library module is `std.name`; any other is a file beside the importing one: `import a.b` reads `a/b.nv`, then `b.nv`. Some library modules are declared and not yet implemented.",
+        Explanation("unknown-module", "The module of an `import` was not found. A library module is `std.name`; any other is a file beside the importing one: `import a.b` reads `a/b.nv`, then `b.nv`. Some library modules are planned and not written yet (`std.csv`, `std.net`, `std.sql` and others); the error names them.",
             "import nosuch.thing\n" + main("print(1)"), main("print(1)")),
         Explanation("not-visible", "The declaration exists in another file and is not exported. Without `pub` a declaration belongs to its file; `pub(pkg)` shares it with the files of its directory; `pub` exports it."),
         Explanation("duplicate-declaration", "Two declarations in one scope have the same name: two functions, two types, two parameters, or a field and a parameter.",

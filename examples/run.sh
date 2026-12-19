@@ -11,7 +11,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK" || exit 1          # keep .nv-cache out of the repository
 
-sources=("$DIR"/*.nv "$DIR"/*/main.nv)
+sources=("$DIR"/*.nv)
 count=${#sources[@]}
 pass=0; total=0
 for src in "${sources[@]}"; do

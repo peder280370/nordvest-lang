@@ -28,7 +28,7 @@ a different result.
 |---|---|
 | `a // b` integer division | `a ÷ b`. `//` always starts a comment |
 | `a ^ b` exclusive or | `^` is exponentiation: `2 ^ 10` is 1024. Exclusive or is `a ⊕ b` or `a xor b` |
-| `a ** b` | `a ^ b` |
+| `a ** b` | `a ^ b`. As in mathematics, `-x ^ 2` is `-(x ^ 2)`; write `(-x) ^ 2` for a negative base |
 | `c ? a : b` | `if c then a else b` |
 | `0..n`, `0..<n`, `range(n)` | `[0, n[` leaves n out, `[0, n]` includes it |
 | `and`, `or`, `not` | `&&`, `\|\|`, `!` or `∧`, `∨`, `¬` |

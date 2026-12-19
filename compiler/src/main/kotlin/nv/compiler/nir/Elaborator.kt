@@ -271,8 +271,8 @@ class Elaborator(
         for (imp in file.imports) {
             val n = imp.name.text
             val short = n.removePrefix("std.")
-            if (n.startsWith("std.") && short in PARKED_MODULES) {
-                if (!library) errors += Diagnostic("std.$short is not available yet: its declarations exist, but nothing implements them (PLAN.txt, M5)", imp.span, file.sourcePath)
+            if (n.startsWith("std.") && short in PLANNED_MODULES) {
+                if (!library) errors += Diagnostic("std.$short is not available yet: the module is planned and not implemented (PLAN.txt, M11)", imp.span, file.sourcePath)
                 continue
             }
             if (n.startsWith("std.") || loadModule(short) != null) {
@@ -983,8 +983,8 @@ class Elaborator(
         val LIBRARY_TYPES = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Functions that live in library modules and are loaded on first use. */
         val LIBRARY_NAMES = java.util.concurrent.ConcurrentHashMap<String, String>()
-        /** Library modules that are declared in stdlib/std but have no implementation. */
-        val PARKED_MODULES = setOf("archive", "bignum", "bytes", "csv", "debug", "encoding", "html", "mime", "net",
+        /** Library modules that are planned (PLAN.txt, M11) and do not exist yet: importing one says so. */
+        val PLANNED_MODULES = setOf("archive", "bignum", "bytes", "csv", "debug", "encoding", "html", "mime", "net",
             "signal", "sql", "stats", "template", "toml", "unicode", "xml")
         /** Runtime functions that return a `T?` and have a twin `<name>_into(…, nv_word *out) → bool`. */
         val INTO = setOf("nv_map_lookup", "nv_chan_recv", "nv_chan_try_recv", "nv_gen_next")

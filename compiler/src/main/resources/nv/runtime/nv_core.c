@@ -55,11 +55,6 @@ NvObj *nv_clone(const NvObj *src) {
     return dst;
 }
 
-/* Reference counts are maintained but nothing is freed yet: the compiler does
- * not emit retain/release. Static objects carry rc < 0 and are never counted. */
-void nv_retain(void *obj)  { NvHeader *h = obj; if (h && h->rc > 0) nv_atomic_add(&h->rc, 1); }
-void nv_release(void *obj) { NvHeader *h = obj; if (h && h->rc > 0) nv_atomic_add(&h->rc, -1); }
-
 /* ── panic ──────────────────────────────────────────────────────────────── */
 
 bool nv_test_intercept(const char *msg);

@@ -1,7 +1,7 @@
 # tests/proofs
 
 Programs for `nv prove`, and for eleven of them the Lean they were first
-written out as by hand, before the emitter existed. See `spec/decisions/ADR-005-proofs-in-lean.md`
+written out as by hand, before the emitter existed. See `docs/decisions/ADR-005-proofs-in-lean.md`
 for the design.
 
 ```

@@ -2384,7 +2384,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     private fun parseMulExpr(): Expr {
         val start = peek().span
-        var left = parsePowerExpr()
+        var left = parseUnaryExpr()
         while (at(STAR) || at(SLASH) || at(INT_DIV) || at(MOD) || (atDivWord() && !atDivAssign())) {
             val op = when {
                 at(STAR) -> BinaryOp.STAR
@@ -2393,23 +2393,16 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 else -> BinaryOp.MOD
             }
             advance()
-            val right = parsePowerExpr()
+            val right = parseUnaryExpr()
             left = BinaryExpr(spanFrom(start), op, left, right)
         }
         return left
     }
 
-    private fun parsePowerExpr(): Expr {
-        val start = peek().span
-        val base = parseUnaryExpr()
-        if (at(POWER)) {
-            advance()
-            val exp = parsePowerExpr() // right-associative
-            return BinaryExpr(spanFrom(start), BinaryOp.POWER, base, exp)
-        }
-        return base
-    }
-
+    /**
+     * Unary minus binds looser than `^`, as in mathematics: `-x^2` is `-(x^2)`, and `(-x)^2` needs its
+     * parentheses. It still binds tighter than `*` and `+`.
+     */
     private fun parseUnaryExpr(): Expr {
         val start = peek().span
         if (at(MINUS)) {
@@ -2417,7 +2410,19 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             val operand = parseUnaryExpr()
             return UnaryExpr(spanFrom(start), UnaryOp.NEGATE, operand)
         }
-        return parsePostfixExpr()
+        return parsePowerExpr()
+    }
+
+    /** `base ^ exponent`. The exponent may carry a sign (`2^-1`) and another power: `a^b^c` is `a^(b^c)`. */
+    private fun parsePowerExpr(): Expr {
+        val start = peek().span
+        val base = parsePostfixExpr()
+        if (at(POWER)) {
+            advance()
+            val exp = parseUnaryExpr()
+            return BinaryExpr(spanFrom(start), BinaryOp.POWER, base, exp)
+        }
+        return base
     }
 
     private fun parsePostfixExpr(): Expr {
@@ -2659,16 +2664,8 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             // Array/map literals or range (if [ ... , ... ] with range context)
             at(LBRACKET) -> parseArrayOrMapLiteral()
 
-            // Tuple literal: (e1, e2, ...)
-            at(LPAREN) && isTupleLiteral() -> parseTupleLiteral()
-
-            // Parenthesized expression
-            at(LPAREN) -> {
-                advance()
-                val inner = parseExpr()
-                expect(RPAREN)
-                ParenExpr(spanFrom(start), inner)
-            }
+            // (e) is e in parentheses; (), (e,) and (e1, e2, ...) are tuples
+            at(LPAREN) -> parseParenOrTuple()
 
             // Wildcard / positional hole
             at(UNDERSCORE) -> { advance(); WildcardExpr(spanFrom(start)) }
@@ -2692,7 +2689,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                     val stmts = parseStmtList()
                     expectDedent()
                     SpawnExpr(spanFrom(start), LambdaExpr(spanFrom(start), captureList, emptyList(), BlockLambdaBody(spanFrom(start), stmts)))
-                } else SpawnExpr(spanFrom(start), parseUnaryExpr())
+                } else SpawnExpr(spanFrom(start), parsePostfixExpr())
             }
 
             else -> {
@@ -2744,26 +2741,6 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 RSHIFT -> { depth -= 2; if (depth <= 0) return depth == 0 && tokens.getOrNull(i + 1)?.kind == LPAREN }
                 IDENT, COMMA, DOT, QUEST, LBRACKET, RBRACKET, COLON, LPAREN, RPAREN, ARROW -> {}
                 else -> return false
-            }
-            i++
-        }
-        return false
-    }
-
-    private fun isTupleLiteral(): Boolean {
-        val closeIdx = findMatchingParen(pos)
-        if (closeIdx == -1) return false
-        // Empty parens () = unit value — also a tuple literal
-        if (closeIdx == pos + 1) return true
-        // Check if there's a comma inside at depth 1
-        var depth = 0
-        var i = pos
-        while (i <= closeIdx) {
-            when (tokens[i].kind) {
-                LPAREN -> depth++
-                RPAREN -> depth--
-                COMMA -> if (depth == 1) return true
-                else -> {}
             }
             i++
         }
@@ -3021,16 +2998,24 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         return ArrayLiteralExpr(spanFrom(start), elements)
     }
 
-    private fun parseTupleLiteral(): Expr {
+    /**
+     * `(e)`, or a tuple: `()`, `(e,)`, `(e1, e2)`. Which one is known only after the first expression: a comma
+     * follows it in a tuple. Looking ahead for a comma instead would find the one inside an interval such as
+     * `(∃ d ∈ [2, n[: p)`, whose brackets do not pair up.
+     */
+    private fun parseParenOrTuple(): Expr {
         val start = peek().span
         expect(LPAREN)
-        val elements = mutableListOf<Expr>()
-        if (!at(RPAREN)) {
+        if (match(RPAREN) != null) return TupleLiteralExpr(spanFrom(start), emptyList())
+        val first = parseExpr()
+        if (!at(COMMA)) {
+            expect(RPAREN)
+            return ParenExpr(spanFrom(start), first)
+        }
+        val elements = mutableListOf(first)
+        while (match(COMMA) != null) {
+            if (at(RPAREN)) break
             elements += parseExpr()
-            while (match(COMMA) != null) {
-                if (at(RPAREN)) break
-                elements += parseExpr()
-            }
         }
         expect(RPAREN)
         return TupleLiteralExpr(spanFrom(start), elements)

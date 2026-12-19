@@ -107,12 +107,6 @@ void nv_assert_eq(nv_word a, nv_word b, const NvDesc *d) {
     nv_panic(nv_str_concat(nv_str_concat(nv_str_concat(S("expected "), nv_to_str(b, d)), S(", got ")), nv_to_str(a, d)));
 }
 
-/* ── reference-count hooks kept for old programs ────────────────────────── */
-
-void    nv_rc_retain(int64_t p)  { if (p) nv_retain(NV_P(p)); }
-void    nv_rc_release(int64_t p) { if (p) nv_release(NV_P(p)); }
-int64_t nv_weak_load(int64_t p)  { return p; }
-
 /* ── files (std.io): a file handle is a string object carrying the path ─── */
 
 static NvStr *open_file(NvStr *path, const char *mode) {

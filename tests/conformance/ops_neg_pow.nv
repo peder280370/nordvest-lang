@@ -1,0 +1,17 @@
+// Unary minus binds looser than ^, as in mathematics: -x^2 is -(x^2).
+
+fn main()
+    let x = 3
+    let y = 2.0
+    print(-x^2)             // -(3^2)
+    print((-x)^2)           // parentheses make the base negative
+    print(-2^2)
+    print(-y^2.0)
+    print(1 - x^2)
+    print(-x^2 + 10)
+    print(2 * -x^2)
+    print(-x * x)           // still tighter than *: (-x) * x
+    print(y^-1.0)           // an exponent may carry a sign
+    print(2^3^2)            // right-associative: 2^(3^2)
+    print(-2^-y)
+    print(-x.abs()^2)       // postfix binds tightest

@@ -6,9 +6,12 @@ dependencies {
     testImplementation(libs.junit.jupiter.api)
 }
 
+// The JUnit classes are one flat folder, tests/unit, beside the other kinds of test.
+kotlin.sourceSets["test"].kotlin.setSrcDirs(listOf("unit"))
+
 tasks.test {
-    // Pass the project root directory as a system property so GoldenFileTest can
-    // locate tests/golden/ and tools/build/libs/nv.jar regardless of Gradle's cwd.
+    // The project root, so that tests find stdlib/, examples/, docs/IMPL.txt and tools/build/libs/nv.jar
+    // whatever directory Gradle runs them in.
     systemProperty("projectDir", rootProject.projectDir.absolutePath)
     jvmArgs("-Xmx1g")
     // Test classes are spread over several JVMs. Within one JVM tests still run one at a time,

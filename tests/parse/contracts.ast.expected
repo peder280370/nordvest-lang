@@ -1,9 +1,0 @@
-(SourceFile
-  (FunctionDecl name="isqrt" vis=FILE_PRIVATE
-    (Param name="n" type=(NamedType "int"))
-    returnType=(NamedType "int")
-    requires=(GEQ (Ident "n") (IntLit "0"))
-    ensures=(LEQ (POWER (Ident "result") (IntLit "2")) (Ident "n"))
-    body=[(VarStmt r init=(IntLit "0")), (While cond=(LEQ (POWER (Paren (PLUS (Ident "r") (IntLit "1"))) (IntLit "2")) (Ident "n")) body=[(Assign ASSIGN (Ident "r") (PLUS (Ident "r") (IntLit "1")))]), (Return (Ident "r"))])
-  (FunctionDecl name="names" vis=FILE_PRIVATE
-    body=[(VarStmt requires init=(IntLit "1")), (Assign ASSIGN (Ident "requires") (IntLit "2"))]))

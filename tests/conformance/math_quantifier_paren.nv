@@ -1,0 +1,14 @@
+// A quantifier in parentheses is a bool, also over an interval: the comma of `[2, n[` does not make a tuple.
+
+fn isPrime(n: int) → bool
+    → n ≥ 2 ∧ ¬(∃ d ∈ [2, n[: n % d == 0)
+
+fn main()
+    let n = 12
+    print(isPrime(7), isPrime(9))
+    print((∃ d ∈ [2, n[: n % d == 0))
+    print(true ∧ (∀ d ∈ [1, n]: d > 0))
+    print((∑ d ∈ [1, 4]: d) * 2)
+    let pair = (n, (∃ d ∈ ]0, 3[: d == 2))
+    print(pair)
+    print((n,))

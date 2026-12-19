@@ -35,7 +35,7 @@ internal class NotProvable(val reason: String, val span: SourceSpan? = null) : E
 
 /**
  * Writes the pure functions of a file as Lean 4 definitions with their contracts
- * (`spec/decisions/ADR-005-proofs-in-lean.md`, `tests/proofs/README.md`). It reads the syntax tree, and asks the
+ * (`docs/decisions/ADR-005-proofs-in-lean.md`, `tests/proofs/README.md`). It reads the syntax tree, and asks the
  * elaborator for the type of each expression and for what a name refers to.
  *
  * What comes out:

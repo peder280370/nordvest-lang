@@ -6,18 +6,18 @@ Guidance for Claude Code (claude.ai/code) when working in this repository.
 
 Nordvest is a statically typed, compiled, indentation-sensitive language with mathematical notation in the grammar. This repository holds the compiler (Kotlin, emits textual LLVM IR, links with Clang), its C runtime, the standard library (Nordvest source), the `nv` CLI, an IntelliJ plugin, and the design documents.
 
-**Status:** `PLAN.txt` milestones M1 to M7 are implemented: 122 of 122 programs in `tests/conformance/` and 26 of 26 examples pass on macOS arm64, and the conformance programs on Linux arm64 and x86_64. Memory is reclaimed by a collector in the runtime. The gaps are listed at the top of `IMPL.txt`; the large one is that nothing has been linked or run on Windows. The Kotlin compiler is the permanent implementation; self-hosting is not a goal. Portability to macOS, Linux and Windows is a goal (`PLAN.txt` section 4).
+**Status:** `docs/PLAN.txt` milestones M1 to M7 are implemented: 124 of 124 programs in `tests/conformance/` and 26 of 26 examples pass on macOS arm64, and the conformance programs on Linux arm64 and x86_64. Memory is reclaimed by a collector in the runtime. The gaps are listed at the top of `docs/IMPL.txt`; the large one is that nothing has been linked or run on Windows. The Kotlin compiler is the permanent implementation; self-hosting is not a goal. Portability to macOS, Linux and Windows is a goal (`docs/PLAN.txt` section 4).
 
 | Document | Use it for |
 |---|---|
-| `IMPL.txt` | What runs today, feature by feature, each row backed by a conformance program. |
-| `PLAN.txt` | Goals, principles, architecture and where it departs from the decisions on record, portability rules, roadmap (M1–M10), design decisions. |
-| `EXAMPLE.txt` | Language design by example. Authoritative for intended syntax and semantics. |
-| `spec/language.md`, `spec/nv.peg` | Prose specification and PEG grammar. |
-| `spec/decisions/ADR-*.md` | Accepted decisions: garbage collection (ADR-004, which replaced the reference counting of ADR-001), proofs in Lean and library models (ADR-005, which also lists what `nv prove` does not do yet), what the language and its tools do for coding agents (ADR-006: diagnostics, the commands that answer questions, doc comments, one error model), UTF-8/Unicode policy, textual LLVM IR backend. |
-| `STDLIB_PLAN.md` | The sketch that milestone M5 followed: the library as classes (`File`, `Path`, `Regex`, …). |
+| `docs/IMPL.txt` | What runs today, feature by feature, each row backed by a conformance program. |
+| `docs/PLAN.txt` | Goals, principles, architecture and where it departs from the decisions on record, portability rules, roadmap (M1–M11), design decisions. |
+| `docs/EXAMPLE.txt` | Language design by example. Authoritative for intended syntax and semantics. |
+| `docs/language.md`, `docs/nv.peg` | Prose specification and PEG grammar. |
+| `docs/decisions/ADR-*.md` | Accepted decisions: garbage collection (ADR-004, which replaced the reference counting of ADR-001), proofs in Lean and library models (ADR-005, which also lists what `nv prove` does not do yet), what the language and its tools do for coding agents (ADR-006: diagnostics, the commands that answer questions, doc comments, one error model), UTF-8/Unicode policy, textual LLVM IR backend. |
+| `docs/` | Explanatory pages with diagrams: architecture, runtime, contracts and proofs, the toolchain, building and testing, roadmap, influences. Written from the files above, which win where they disagree. `README.md` is the introduction to the language and links here. |
 
-`EXAMPLE.txt` and the spec describe the language as designed. Not all of it runs. Check `IMPL.txt` before assuming a feature works: a row there is backed by a program that was run.
+`docs/EXAMPLE.txt` and the spec describe the language as designed. Not all of it runs. Check `docs/IMPL.txt` before assuming a feature works: a row there is backed by a program that was run.
 
 ## Commands
 
@@ -47,14 +47,13 @@ Nordvest is a statically typed, compiled, indentation-sensitive language with ma
 tests/conformance/run.sh        # every conformance program against its .expected
 tests/proofs/run.sh             # the hand-written Lean of tests/proofs (skips without Lean)
 examples/run.sh                 # every example; compares output where an .expected exists
-performance-tests/run.py        # time 19 problems in Nordvest, C and Java (not part of the build or CI)
+tests/performance/run.py        # time 19 problems in Nordvest, C and Java (not part of the build or CI)
 ```
 
 - **Gradle needs JDK 21.** The wrapper is Gradle 8.12, which does not start on JDK 24 or newer, and the build pins a Java 21 toolchain. If the default `java` is newer, set `JAVA_HOME` to a JDK 21 for Gradle. `./nv` itself runs on any Java 21+.
 - **Clang must be on `PATH`** (LLVM 15 or newer: the IR uses opaque pointers). Tests that run binaries skip themselves when it is missing.
 - **Rebuild the JAR after any change to the compiler, the C runtime or `stdlib/std/`.** `./nv` runs the fat JAR, and the runtime and library travel inside it. `./gradlew build` does not build it.
 - **The caches key on the compiler build.** `nv run` and `nv build` cache IR in `./.nv-cache/`, and the compiled runtime lives in a per-user cache directory (`~/Library/Caches/nordvest`, `$XDG_CACHE_HOME/nordvest` or `%LOCALAPPDATA%\nordvest`). Both are rebuilt when the JAR changes. If a result looks stale anyway, `rm -rf .nv-cache`.
-- `GoldenFileTest` skips when `nv.jar` does not exist, so on a clean checkout build the JAR and run the tests again to exercise `tests/golden/`.
 
 The IntelliJ plugin is a separate Gradle build with its own wrapper (Gradle 9.4.1): `cd ide/nv-intellij && ./gradlew runIde | test | buildPlugin`.
 
@@ -67,7 +66,7 @@ Gradle subprojects: `compiler` (library), `tools` (CLI, depends on compiler), `t
 | Stage | Package | Notes |
 |---|---|---|
 | Lexer | `lexer/` | Unicode-aware; synthesises INDENT/DEDENT; decides whether a `[` closes an interval such as `[a, b[`. |
-| Parser | `parser/` | Hand-written recursive descent producing the AST in `Ast.kt`. Results are `Success`, `Recovered` or `Failure`. `AstPrinter` gives the S-expression form used by parse golden tests. |
+| Parser | `parser/` | Hand-written recursive descent producing the AST in `Ast.kt`. Results are `Success`, `Recovered` or `Failure`. `AstPrinter` gives the S-expression form that `AstPrinterTest` compares. |
 | Elaborator | `nir/` | Name resolution, type inference and checking, exhaustiveness, desugaring, in one pass. `Elaborator.kt` holds declarations and scopes; `ElabStmt.kt`, `ElabExpr.kt`, `ElabCall.kt` and `ElabUnsafe.kt` are extension functions over it. Output is NIR (`Tree.kt`, types in `Types.kt`). |
 | Emitter | `backend/LlvmEmitter.kt` | Translates NIR to one `.ll` module as text. |
 | Toolchain | `backend/Toolchain.kt` | Compiles the C runtime once per compiler build, then links each program with Clang. |
@@ -79,7 +78,7 @@ Things that are not obvious from the file list:
 - **The library is Nordvest source.** `stdlib/std/*.nv` is packed into the JAR. A module is loaded on `import std.x`, or when a program first uses a name the module defines (an index of names is built by regular expression in `Compiler.kt`). Library function bodies are elaborated only when called. Inside a class a bare name means the method, so library classes call `_name` duplicates of their `@extern` functions.
 - **One representation per type.** `int`, `char`, enums and type parameters are `i64`; `float` is `double`; `bool` is `i1`; everything else is a pointer to a heap object with a header. `T?` of a reference is that reference or null; of anything else (a number, a bool, an enum, another nullable) it is null or a box. For a type parameter the descriptor decides at run time: `optKind` in `Elaborator.kt` and `nv_some` / `nv_opt_value` in the runtime hold the one rule, so a type parameter's descriptor must be right, and a runtime function that returns a `T?` builds it with `nv_some`. Where a `T?` of a number comes straight from a runtime call and is taken apart at once (`??`, `if let`, `guard let`, `for`), `taken` in `Elaborator.kt` calls the function's `_into` twin instead, which writes the value to a local and returns whether there was one; the names with a twin are in `INTO`. Generics are erased, with type descriptors as hidden arguments. Dynamic calls go through per-type method tables of word-ABI thunks.
 - **`@extern` ABI.** A symbol starting with `nv_` uses the runtime's types. Any other symbol is foreign: `str` crosses as `char*` and a nullable reference as a pointer that may be NULL.
-- **Memory is collected** by `nv_gc.c`: conservative, non-moving, stop-the-world mark-and-sweep. The compiler tells it nothing except where the module's globals are (`nv_gc_add_root`, emitted in `main`). Any word that looks like an address into a block keeps the block alive, so runtime C code may hold objects in locals. Rules for runtime code: allocate with `nv_alloc` (may hold references), `nv_alloc_atomic` (holds none: strings) or `nv_alloc_final` (has a finaliser: tasks, channels); never store an object's only reference in `malloc` memory, a C `static` or a thread-local, which are not scanned unless registered as a root; `free` is for `malloc` memory only, `nv_free` for the rest. While the world is stopped the collector must not call `malloc` or `free`. `NV_GC=stress` collects at every allocation: run the tests that way after touching the runtime. `NV_GC=off` and `NV_GC_STATS=1` also exist. The `rc` field of the object header is unused.
+- **Memory is collected** by `nv_gc.c`: conservative, non-moving, stop-the-world mark-and-sweep. The compiler tells it nothing except where the module's globals are (`nv_gc_add_root`, emitted in `main`). Any word that looks like an address into a block keeps the block alive, so runtime C code may hold objects in locals. Rules for runtime code: allocate with `nv_alloc` (may hold references), `nv_alloc_atomic` (holds none: strings) or `nv_alloc_final` (has a finaliser: tasks, channels); never store an object's only reference in `malloc` memory, a C `static` or a thread-local, which are not scanned unless registered as a root; `free` is for `malloc` memory only, `nv_free` for the rest. While the world is stopped the collector must not call `malloc` or `free`. `NV_GC=stress` collects at every allocation: run the tests that way after touching the runtime. `NV_GC=off` and `NV_GC_STATS=1` also exist. The `rc` field of the object header is unused, and nothing counts references.
 - **Array indexing is emitted inline** (`arrayElement` in `LlvmEmitter.kt`), with the layout of `NvArray` written into the emitter: change the struct and the emitter together. An innermost counted loop that calls nothing is emitted twice (`hoistPlan` and `emitHoisted`): one test in front decides between a copy without bounds checks, which Clang can vectorise, and the original. A new NIR node must be added to `hoistPlan`'s walk only if it cannot shorten or replace an array; unknown nodes rule the loop out. Loads and stores carry `!tbaa` tags (`tbaa` in the emitter): word *k* of any object is one kind, array elements another, and kinds never overlap. Code that reads or writes object memory any other way (a new inline primitive, say) must leave its accesses untagged.
 - **Editor tooling asks the elaborator.** `Compiler.analyze(source, path)` returns errors, the type of each expression, where each name is declared and the members of each type (`nir/Analysis.kt`). `LspServer.kt` uses nothing else. There is no second front end.
 - **C inside a program.** An `@c` or `@cpp` block becomes a C function, and `@include` a header line, in a companion C file that `backend/CCompanion.kt` writes as comment lines at the top of the `.ll` module; `Toolchain.link` extracts and compiles it. The lexer hands the block over raw (`C_SOURCE`).
@@ -89,7 +88,7 @@ Things that are not obvious from the file list:
 - **Diagnostics.** The parser keeps the first error on each line and rewrites it when the tokens around it are another language's idiom (`reported` and `foreignIdiom` in `Parser.kt`). A file with syntax errors is still elaborated: `Compiler.front` passes the lines the parser reported on (`damaged`), the elaborator leaves statements on those lines out, and a name whose declaration failed is `poisoned`, so that using it raises `FOLLOWS_FROM_AN_ERROR`, which is never shown. New messages go in `DiagnosticsTest`.
 - **Error codes.** Every `CompileError` has a `code`, a short name. `err(message, span)` gives none: `ErrorCodes.of` in `Diagnostics.kt` derives it from the message by a table of patterns, so a new kind of error needs a pattern there and an entry in `ErrorCodes.explanations` (text, a wrong program, the right one), which `ErrorCodeTest` compiles. To carry more than a message, throw `ElabError` with `code`, `expected`/`found` or a `fix` (a `Suggestion`: spans and their replacement). A fix must be safe to apply without judgement; `ErrorCodeTest` applies them and compiles the result.
 - **Outlines and doc comments.** `doc/Outline.kt` gives a file as declarations without bodies (`OutlineEntry`), from the syntax tree for structure and the source lines for the text. `nv outline`, `nv api`, `nv doc` and the lint `nv doc --check` (`Outline.lint`) all read it; the commands are in `tools/Api.kt`. A doc comment reaches the parser only as the first thing in a file: anywhere else the lexer keeps `/** … */` with the comments, and the outline finds it there by the line it ends on. `DocComment` holds the fixed shape (summary, paragraphs, then the fields `nil:` `Err:` `panics:` `aka:` `see:`). `OutlineTest` keeps every public declaration of the 17 library modules documented: a new library function needs a summary, and `nil:` or `Err:` if it can fail. The LSP's hover reads the same outline (`declarationAt`), and `Aka` in that file gives "did you mean" the names of `aka:` fields when nothing is close by spelling.
-- **`nv example`.** `compiler/build.gradle.kts` packs `tests/conformance/` and `IMPL.txt` into the JAR; `doc/Examples.kt` finds a program through the rows of `IMPL.txt` that name it in their right-hand column, so that column is read by a tool.
+- **`nv example`.** `compiler/build.gradle.kts` packs `tests/conformance/` and `docs/IMPL.txt` into the JAR; `doc/Examples.kt` finds a program through the rows of `docs/IMPL.txt` that name it in their right-hand column, so that column is read by a tool.
 - **ASCII spellings.** `forall`, `exists`, `sum`, `product` (`quantifierWord` in `Parser.kt`) and `div` (`atDivWord`) are recognised by the parser where they can only be that; `!in` and `xor=` by the lexer. A new symbol needs an ASCII form in the lexer or parser and in `Formatter` (`asciiMode`); `FormatterCommentTest` formats every conformance program and example to ASCII and reads it back.
 - **The guide.** `nv guide` prints `compiler/src/main/resources/nv/guide.md`. Each `nv` block in it is a whole program followed by an `output` block, and `GuideTest` runs them. Change the guide when the language changes, and take the output from a run.
 - **Panic traces.** Unless built with `--release`, each function links a frame `{ caller's frame, { name, file }, line }` into the thread-local `nv_trace_top` on entry, stores the line at each `SLine`, and unlinks before every `ret` (`beginTrace` and `endTrace` in `LlvmEmitter.kt`; `NvFrame` and `print_trace` in the runtime). Runtime code that leaves a function by `longjmp` must put `nv_trace_top` back, as `call_caught` does.
@@ -102,27 +101,25 @@ Things that are not obvious from the file list:
 1. Write the C function in the matching `nv_*.c`, with its prototype in `nv_runtime.h` if other files need it. Anything that needs the operating system goes through a new `nv_plat_…` function implemented in both platform files.
 2. Declare it in `stdlib/std/<module>.nv` with `@extern(fn: "nv_…")` and a doc comment (a summary, and a `nil:` or `Err:` field if it returns `T?` or a `Result`; `./nv doc --check --std <module>` says what is missing), and wrap it in a class method where the module has a class.
 3. A new module also needs its name in `STD_MODULES` (`nir/Elaborator.kt`).
-4. Add a conformance program, and tests to `tests/src/test/kotlin/nv/tests/<Module>RuntimeTest.kt`.
+4. Add a conformance program, and tests to `tests/unit/<Module>RuntimeTest.kt`.
 
 ## Tests
 
-All compiler tests are in `tests/src/test/kotlin/nv/tests/` (JUnit 5; 1162 tests, all passing, in December 2026). Extend `NvCompilerTestBase` and use `compileOk(src)` to get IR, `compileErrors(src)` to get messages, and `runProgramOrSkip(ir)` to link with Clang and capture stdout. Test behaviour, not the text of the IR; `runtimeDefines(name)` checks that the C runtime has a function.
+All compiler tests are in `tests/unit/`, one flat folder that Gradle is pointed at in `tests/build.gradle.kts`; the package is still `nv.tests` (JUnit 5; 1128 tests, all passing, in December 2026). Extend `NvCompilerTestBase` and use `compileOk(src)` to get IR, `compileErrors(src)` to get messages, and `runProgramOrSkip(ir)` to link with Clang and capture stdout. Test behaviour, not the text of the IR; `runtimeDefines(name)` checks that the C runtime has a function.
 
 - `tests/conformance/<area>_<feature>.nv` with `.expected`: one small program per feature, run by `tests/conformance/run.sh` (a script, also run in CI; all pass). `examples/run.sh` does the same for the examples that have an `.expected` file. This is the measure of progress. `CompileErrorTest` holds the programs that must be rejected. Add the conformance program before implementing or fixing a feature.
-- `tests/golden/<name>/<name>.nv` with a sibling `.expected`: `GoldenFileTest` runs `nv run` and compares stdout.
-- `tests/parse/<name>.nv` with `<name>.ast.expected`: `ParseGoldenTest` compares `AstPrinter` output. A missing `.expected` file is written on the first run, so review it before committing.
 
 ## Conventions
 
-- **Name things after what they are, never after a phase.** `HashRuntime`, `StmtEmitter`, `RegexRuntimeTest`; not `Phase5Runtime`. (`Phase3Test.kt` and `Phase4Test.kt` are older files that predate this rule.)
+- **Name things after what they are, never after a phase.** `HashRuntime`, `StmtEmitter`, `RegexRuntimeTest`; not `Phase5Runtime`.
 - **After any substantial feature** (language construct, stdlib module, codegen pass, annotation):
   1. Run `examples/run.sh` and confirm every example passes (`--record` rewrites the `.expected` files after an intended change).
   2. Update any example that uses or could demonstrate the feature.
   3. If an example fails because of an unrelated stub or missing feature, note it and leave it.
-  4. Run `tests/conformance/run.sh` and update `IMPL.txt`: the rows that changed and the counts at the top.
+  4. Run `tests/conformance/run.sh` and update `docs/IMPL.txt`: the rows that changed and the counts at the top.
 - **A mistake you make while writing Nordvest is a finding.** When a program you wrote (an example, a test, a library function) fails to compile or runs wrongly because you guessed the language or the library wrong, fix the program, and then ask what would have stopped the next writer making the same mistake (ADR-006). Usually one of these, in the order they pay:
   1. The error did not say what to write instead: improve the message, add a recogniser for the habit (`foreignIdiom` in `Parser.kt`), a fix, or an `nv explain` entry (`Diagnostics.kt`), with a case in `DiagnosticsTest`.
-  2. There was no error at all and the program did the wrong thing: that is the worst kind. Say so to the user; it may need a language decision (`PLAN.txt` section 6).
+  2. There was no error at all and the program did the wrong thing: that is the worst kind. Say so to the user; it may need a language decision (`docs/PLAN.txt` section 6).
   3. The right name was not found: add it to the `aka:` field of the library declaration, or to the alias lists in `ElabCall.kt`.
   4. The doc comment was missing what mattered (when it gives nil, what it panics on): fix the comment, and `nv doc --check` if the gap is a kind the lint could catch.
   5. `nv guide` was silent or misleading on the point: add it to the table of differences at its top, with a program that `GuideTest` runs.
@@ -130,12 +127,12 @@ All compiler tests are in `tests/src/test/kotlin/nv/tests/` (JUnit 5; 1162 tests
   Make the change when it is small and plainly right; otherwise mention the mistake and the proposed change at the end of the task. Do not let it pass unremarked: you are the kind of writer these tools are for, so each mistake is a free test of them.
 - A feature is done when its conformance program prints the right output. Parsing and type-checking alone is not done.
 - If codegen cannot compile a construct, emit a compile error. Never emit a placeholder that runs.
-- Keep platform-specific code out of the compiler and, once the C runtime exists, inside the platform layer only (`PLAN.txt` section 4).
-- Keep `README.md` and this file in step with `IMPL.txt` when a milestone completes.
+- Keep platform-specific code out of the compiler and, once the C runtime exists, inside the platform layer only (`docs/PLAN.txt` section 4).
+- Keep `README.md`, `docs/` (the counts in `building.md`, the status in `roadmap.md`) and this file in step with `docs/IMPL.txt` when a milestone completes. A program shown in `README.md` or `docs/` must have been run, and its output taken from the run.
 
 ## Known limitations
 
-`IMPL.txt` is the full list. The ones most likely to bite when writing examples or tests:
+`docs/IMPL.txt` is the full list. The ones most likely to bite when writing examples or tests:
 
 | Limitation | Workaround |
 |---|---|
@@ -148,7 +145,7 @@ All compiler tests are in `tests/src/test/kotlin/nv/tests/` (JUnit 5; 1162 tests
 | A SIMD vector cannot go into an array, field or closure | `.store(array, i)` or `.toArray()` |
 | An `@c` block takes only `int`, `float`, `bool`, `char`, `str`, `ptr<T>`, `[int]` and `[float]` variables | Pass the parts of anything else as separate variables |
 | Memory from `malloc` (through `@extern` or in an `@c` block) is not scanned by the collector | Keep a Nordvest variable pointing at any object C code still uses |
-| `GpuBuffer` and the parked library modules are compile errors | — |
+| `GpuBuffer` and the planned library modules (`docs/PLAN.txt` M11: csv, net, sql, …) are compile errors | — |
 
 `e` and `π` are constants, but a local binding named `e` hides the constant. `xor` is reserved. `static`, `override`, `get` and `set` are words only where the grammar needs them.
 
@@ -157,7 +154,7 @@ All compiler tests are in `tests/src/test/kotlin/nv/tests/` (JUnit 5; 1162 tests
 Points that are easy to get wrong:
 
 - `→` and `->` are interchangeable. `→ expr` as a statement is a return.
-- `^` is exponentiation. XOR is `⊕` or `xor`. Integer division is `÷`. `//` is **always** a comment.
+- `^` is exponentiation and binds tighter than unary minus, as in mathematics: `-x^2` is `-(x^2)`. XOR is `⊕` or `xor`. Integer division is `÷`. `//` is **always** a comment.
 - There is no ternary operator. Use `if cond then a else b`. `?` means only nullable type (`T?`) or Result propagation (`expr?`).
 - Ranges follow interval notation: `[a, b]` closed, `[a, b[` half-open, `]a, b[` open. Where something is iterated (`for`, `∈`, comprehensions) `[a, b]` is the closed range; elsewhere it is a two-element array. `xs[i, j]` and `s[i, j]` are closed slices.
 - `struct` is a value type copied on assignment. `class` is a reference type. `record` is an immutable reference type with generated `==` and hash. All are garbage-collected; nothing runs when an object is reclaimed, so resources are released with `defer`.
@@ -171,7 +168,7 @@ Points that are easy to get wrong:
 - Closures capture by reference. `[name] x → expr` snapshots by value; `spawn [copy name]` is required to capture a `var` in a spawned block. `spawn f(x)` snapshots the variables in its arguments by itself.
 - `is` smart-casts in the then-branch. `as?` gives `T?`. `as!` panics on failure.
 - `unsafe` followed by an indented block is required to read, write or offset a `ptr<T>`; casts are `p as! ptr<int>`. `@c` and `@cpp` followed by an indented block hold C or C++ that sees the variables it names; `@include("x.h")` compiles a header in. SIMD vectors (`f64x4`, `i64x2`, …) need no `unsafe`.
-- Annotations: `@derive(Show, Eq, Compare, Hash, Copy)` or `@derive(All)`, where `.copy(field: v)` needs `Copy`; `@builder` generates `Type.build` with an indented field block; `@newtype struct T(U)` with `.value`; `@lazy val/var` on body fields only; `class C : I by expr` for delegation; `@config("prefix")` generates `T.configLoad() → Result<T, str>` from environment variables, with `@env("VAR", sensitive: true)` on fields (both are to move from the compiler into `std.config`, `PLAN.txt` D3); `@if(platform == "linux")` / `@else` for conditional compilation; `@test` marks test functions.
+- Annotations: `@derive(Show, Eq, Compare, Hash, Copy)` or `@derive(All)`, where `.copy(field: v)` needs `Copy`; `@builder` generates `Type.build` with an indented field block; `@newtype struct T(U)` with `.value`; `@lazy val/var` on body fields only; `class C : I by expr` for delegation; `@config("prefix")` generates `T.configLoad() → Result<T, str>` from environment variables, with `@env("VAR", sensitive: true)` on fields (both are to move from the compiler into `std.config`, `docs/PLAN.txt` D3); `@if(platform == "linux")` / `@else` for conditional compilation; `@test` marks test functions.
 - `pure fn` has no effect outside what it is given (no I/O, changing globals, tasks, `unsafe`, or calls to functions not declared `pure`); it may change what it made or was passed. `model → T` followed by an indented body, in a class, says what an object is for its contracts, and only clauses other than `requires` may read it. In a library, write `ensures model == …` and `ensures result == …` on each method: that is what `nv prove` reasons with. Make the methods `pure`, and state what the fields must satisfy as a class `invariant`: `nv prove` on the library's file then proves each body against the model (`nv prove stdlib/std/collections.nv` must stay fully proved).
 - `+ - *` on `int` wrap; `a.wrappingAdd(b)` says so, `a.checkedAdd(b)` gives `int?`; `--checked` makes the plain operators panic.
 - Contracts: `requires cond`, `ensures cond` and `example cond` lines open a function body, with `result` for the value returned and `old(e)` for what `e` was on entry; a declaration without a body takes them as an indented block. `invariant cond` and `decreases e` open a loop body (`seen` and `rest` in a `for` invariant); `invariant cond` in a class body holds after construction and every `pub` method; `assert cond` is a statement. Checked at run time, dropped by `nv build --release`; examples run under `nv test` only. All the words are contextual.
