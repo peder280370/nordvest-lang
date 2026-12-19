@@ -45,7 +45,7 @@ class MathSymbolCompletionContributor : CompletionContributor() {
 
             // Walk back to find a leading backslash on the same line.
             var i = caretOff - 1
-            while (i >= 0 && isEscapeNameChar(text[i])) i--
+            while (i >= 0 && MathSymbolTable.isNameChar(text[i])) i--
             if (i < 0 || text[i] != '\\') return
 
             val bsAt    = i
@@ -86,8 +86,5 @@ class MathSymbolCompletionContributor : CompletionContributor() {
                     ctx.editor.caretModel.moveToOffset(actualStart + entry.symbol.length)
                 }
         }
-
-        private fun isEscapeNameChar(c: Char): Boolean =
-            c.isLetter() || c.isDigit() || c == '-' || c == '>' || c == '<' || c == '=' || c == '_'
     }
 }

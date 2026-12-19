@@ -3,24 +3,22 @@
     <name>Nordvest Language</name>
     <vendor>Nordvest</vendor>
     <description><![CDATA[
-        IntelliJ support for the <b>Nordvest</b> programming language.
+        IntelliJ support for the <b>Nordvest</b> programming language. The plugin contains the
+        Nordvest compiler and asks it directly, so what the editor shows is what <code>nv</code> says.
         <ul>
-            <li>Syntax highlighting — keywords, math operators, strings, annotations, numbers</li>
-            <li>Mathematical symbol input — type <code>\forall</code> + Space → <code>∀</code></li>
-            <li>Math completion — Ctrl+Space after <code>\</code> shows symbol suggestions</li>
-            <li>Symbol picker — Alt+\ opens a searchable palette of all math operators</li>
-            <li>LSP integration via <code>nv lsp</code> — diagnostics, completion, hover,
-                go-to-definition, references, formatting, rename</li>
-            <li>Run / test configurations with gutter ▶ icons</li>
-            <li>Bracket matching and <code>//</code> line commenter</li>
-            <li>Structure View — shows top-level functions and classes (⌘7 / Alt+7)</li>
-            <li>Go to Symbol (⌘⌥O) and Go to Class (⌘O) across the project</li>
-            <li>Inspection: suggest Unicode operators for ASCII equivalents (>= → ≥, etc.)</li>
+            <li>Syntax colouring by the compiler's lexer, and by meaning: types, functions and
+                contextual words such as <code>requires</code> and <code>ensures</code></li>
+            <li>Mathematical symbols from an ordinary keyboard: <code>\forall</code> + Space gives
+                <code>∀</code>, and <code>-&gt;</code> becomes <code>→</code> as it is typed</li>
+            <li>Symbol picker on Alt+\, and completion after <code>\</code></li>
+            <li>Errors as you type with the compiler's quick fixes, hover with contracts and doc
+                comments, go to declaration, usages in the file, completion, Reformat Code</li>
+            <li>Structure view, Go to Symbol and Go to Class</li>
+            <li>Run and test configurations with gutter ▶ icons</li>
         </ul>
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
-    <depends>com.redhat.devtools.lsp4ij</depends>
 
     <extensions defaultExtensionNs="com.intellij">
 
@@ -40,10 +38,30 @@
         <colorSettingsPage
             implementation="nv.intellij.lexer.NordvestColorSettingsPage"/>
 
-        <!-- ── PSI structure ──────────────────────────────────────────────── -->
         <lang.parserDefinition
             language="Nordvest"
             implementationClass="nv.intellij.lang.NordvestParserDefinition"/>
+
+        <!-- ── The compiler, asked in process ─────────────────────────────── -->
+        <externalAnnotator
+            language="Nordvest"
+            implementationClass="nv.intellij.analysis.NordvestAnnotator"/>
+
+        <platform.backend.documentation.targetProvider
+            implementation="nv.intellij.analysis.NordvestDocumentationTargetProvider"/>
+
+        <gotoDeclarationHandler
+            implementation="nv.intellij.analysis.NordvestGotoDeclarationHandler"/>
+
+        <highlightUsagesHandlerFactory
+            implementation="nv.intellij.analysis.NordvestHighlightUsagesHandlerFactory"/>
+
+        <completion.contributor
+            language="Nordvest"
+            implementationClass="nv.intellij.analysis.NordvestCompletionContributor"/>
+
+        <formattingService
+            implementation="nv.intellij.analysis.NordvestFormattingService"/>
 
         <lang.braceMatcher
             language="Nordvest"
@@ -122,18 +140,6 @@
             displayType="BALLOON"
             isLogByDefault="true"/>
 
-    </extensions>
-
-    <!-- ── LSP4IJ server registration ────────────────────────────────────── -->
-    <extensions defaultExtensionNs="com.redhat.devtools.lsp4ij">
-        <server
-            id="nordvest-lsp"
-            name="Nordvest Language Server"
-            factoryClass="nv.intellij.lsp.NordvestLspServerDefinition"/>
-        <fileTypeMapping
-            fileType="Nordvest"
-            serverId="nordvest-lsp"
-            languageId="nordvest"/>
     </extensions>
 
     <!-- ── Actions ────────────────────────────────────────────────────────── -->

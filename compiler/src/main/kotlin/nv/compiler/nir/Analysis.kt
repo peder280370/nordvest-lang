@@ -10,7 +10,7 @@ import nv.compiler.parser.Node
  */
 class Analysis {
     /** A use of a name. [defFile] and [defSpan] are null for things without a source position. */
-    class Use(val span: SourceSpan, val name: String, val defFile: String?, val defSpan: SourceSpan?)
+    class Use(val span: SourceSpan, val name: String, val defFile: String?, val defSpan: SourceSpan?, val kind: nv.compiler.NameKind = nv.compiler.NameKind.VARIABLE)
 
     /** A `todo()`: where it is, the type its place needs (null when nothing asks for one), and the function it is in. */
     class Hole(val span: SourceSpan, val expected: Ty?, val function: String)
@@ -36,9 +36,9 @@ internal fun Elaborator.recordUse(span: SourceSpan?, name: String, target: Any?)
     if (span == null || span.start.line <= 0 || currentFile != mainFile) return
     when (target) {
         is Var -> a.uses += Analysis.Use(span, name, target.file, target.span)
-        is FnInfo -> a.uses += Analysis.Use(span, name, fileOf[target], (target.decl as? Node)?.span)
-        is ClassInfo -> a.uses += Analysis.Use(span, name, fileOf[target], target.decl?.span)
-        is EnumInfo -> a.uses += Analysis.Use(span, name, fileOf[target], null)
+        is FnInfo -> a.uses += Analysis.Use(span, name, fileOf[target], (target.decl as? Node)?.span, nv.compiler.NameKind.FUNCTION)
+        is ClassInfo -> a.uses += Analysis.Use(span, name, fileOf[target], target.decl?.span, nv.compiler.NameKind.TYPE)
+        is EnumInfo -> a.uses += Analysis.Use(span, name, fileOf[target], null, nv.compiler.NameKind.TYPE)
     }
 }
 

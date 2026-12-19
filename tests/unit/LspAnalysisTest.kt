@@ -152,4 +152,34 @@ class LspAnalysisTest {
         assertTrue(text.contains("undefined name 'missing'"), text)
         assertTrue(text.contains("\"start\":{\"line\":1"), text)
     }
+
+    @Test fun `document symbols are the outline, with members inside their type`() {
+        val r = session(program, request(1, "textDocument/documentSymbol", 0, 0))
+        @Suppress("UNCHECKED_CAST")
+        val symbols = parseJson(r[1]!!) as List<Map<String, Any?>>
+        assertEquals(listOf("double", "Counter", "main"), symbols.map { it["name"] })
+        @Suppress("UNCHECKED_CAST")
+        val members = symbols[1]["children"] as List<Map<String, Any?>>
+        assertEquals(listOf("count", "bump"), members.map { it["name"] })
+        assertEquals(12L, symbols[0]["kind"])
+        // The name itself is what is selected: `double` in `fn double(…)`.
+        val selection = symbols[0]["selectionRange"].asMap()!!
+        assertEquals(3L, selection["start"].asMap()!!["character"])
+        assertEquals(9L, selection["end"].asMap()!!["character"])
+    }
+
+    @Test fun `semantic tokens are the types, functions and contextual words`() {
+        val text = "fn half(n: int) → int\n    requires n > 0\n    → n div 2\n"
+        val r = session(text, request(1, "textDocument/semanticTokens/full", 0, 0))
+        @Suppress("UNCHECKED_CAST")
+        val data = (parseJson(r[1]!!).asMap()!!["data"] as List<Long>).chunked(5)
+        // Each is line and column relative to the one before, length, kind (0 keyword, 1 type, 2 function), modifiers.
+        assertEquals(listOf(
+            listOf(0L, 3L, 4L, 2L, 0L),    // half
+            listOf(0L, 8L, 3L, 1L, 0L),    // int
+            listOf(0L, 7L, 3L, 1L, 0L),    // int
+            listOf(1L, 4L, 8L, 0L, 0L),    // requires
+            listOf(1L, 8L, 3L, 0L, 0L),    // div
+        ), data)
+    }
 }

@@ -16,8 +16,7 @@ class NordvestRunState(
 ) : CommandLineState(env) {
 
     override fun startProcess(): ProcessHandler {
-        val settings = NordvestSettings.getInstance().state
-        val nvPath   = settings.nvBinaryPath.ifBlank { "nv" }
+        val nvPath = NordvestSettings.nvBinary(env.project)
 
         val params = buildList {
             if (config.isTest) {

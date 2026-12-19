@@ -50,13 +50,13 @@ There is no second parser or type checker anywhere in the project. The compiler,
 flowchart LR
     front["Lexer → Parser → Elaborator"]
     front -->|"Compiler.compile"| build["nv run · build · test"]
-    front -->|"Compiler.analyze"| lsp["nv lsp · nv check<br/>errors, types, definitions, members"]
+    front -->|"Compiler.analyze"| lsp["nv lsp · IntelliJ plugin · nv check<br/>errors, types, definitions, members"]
     front -->|"Compiler.lean"| prove["nv prove<br/>Lean 4 from the typed syntax tree"]
     front -->|"Outline"| docs["nv outline · api · doc<br/>declarations and doc comments"]
     front -->|"Formatter"| fmt["nv fmt"]
 ```
 
-`Compiler.analyze` returns the errors of a file, the type of each expression, where each name is declared and the members of each type. The language server uses nothing else, so what an editor shows is what the compiler would say.
+`Compiler.analyze` returns the errors of a file, the type of each expression, where each name is declared and the members of each type. `LanguageService` (`compiler/…/editor/`) turns that into what an editor asks for: hover, definition, references, completion, formatting, the outline, and the names to colour by meaning. The language server is that service behind a protocol, and the IntelliJ plugin links the compiler and calls it directly, so what an editor shows is what the compiler would say. The plugin's syntax colouring is the compiler's lexer too, in a tolerant mode that never fails on half-typed text.
 
 ## How values are represented
 
@@ -143,6 +143,7 @@ flowchart LR
 | `compiler/…/doc/`, `format/` | Outlines and doc comments; the formatter |
 | `compiler/src/main/resources/nv/runtime/` | The C runtime ([Runtime](runtime.md)) |
 | `stdlib/std/` | The library, in Nordvest |
+| `compiler/…/editor/` | `LanguageService` and `PieceScanner`: what the language server and the IntelliJ plugin ask |
 | `tools/…/Main.kt`, `LspServer.kt`, `Prove.kt` | The `nv` commands, the language server, the Lean driver |
 
 `compiler/…` stands for `compiler/src/main/kotlin/nv/compiler/`, and `tools/…` for `tools/src/main/kotlin/nv/tools/`.

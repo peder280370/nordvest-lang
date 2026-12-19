@@ -25,7 +25,7 @@ cd nordvest-lang
 
 Three things to know:
 
-- **Gradle needs JDK 21 exactly.** The wrapper is Gradle 8.12, which does not start on JDK 24 or newer. If your default `java` is newer, set `JAVA_HOME` to a JDK 21 when running `./gradlew`.
+- **Gradle needs to find a JDK 21.** The wrapper is Gradle 9.4.1, which starts on newer JDKs, but the build pins a Java 21 toolchain and downloads none. If Gradle says that no Java 21 installation matches, set `JAVA_HOME` to a JDK 21 when running `./gradlew`.
 - **Rebuild the JAR after changing the compiler, the C runtime or `stdlib/std/`.** `./nv` runs the fat JAR, and the runtime and the library travel inside it. `./gradlew build` does not build it.
 - **Caches key on the compiler build.** Generated IR is cached in `./.nv-cache/`, and the compiled runtime in a per-user cache directory (`~/Library/Caches/nordvest`, `$XDG_CACHE_HOME/nordvest` or `%LOCALAPPDATA%\nordvest`). Both are rebuilt when the JAR changes. If a result looks stale anyway, delete `.nv-cache`.
 
@@ -47,7 +47,7 @@ The measure of progress is the conformance suite: a feature is done when its pro
 | Kind | Where | Run with | What it shows |
 |---|---|---|---|
 | Conformance programs | `tests/conformance/` | `tests/conformance/run.sh` | One small program per feature, each compared with its `.expected` output. 133 of 133 pass. |
-| Unit tests | `tests/unit/` | `./gradlew build` | JUnit tests of the lexer, parser, elaborator, emitter, runtime, formatter, language server and CLI. 1154 pass. |
+| Unit tests | `tests/unit/` | `./gradlew build` | JUnit tests of the lexer, parser, elaborator, emitter, runtime, formatter, language server, editor support and CLI. 1173 pass. |
 | Examples | `examples/` | `examples/run.sh` | Every example runs; where an `.expected` file exists the output is compared. 27 of 27 pass. |
 | Proofs | `tests/proofs/` | `LeanProofTest` in the build; `tests/proofs/run.sh` | `nv prove` proves every contract in `cases/` and fails on those in `unproved/`. Skipped without Lean. |
 | Benchmarks | `tests/performance/` | `tests/performance/run.py` | Nineteen problems timed in Nordvest, C and Java. Not part of the build or CI. |
@@ -68,11 +68,11 @@ CI builds on Ubuntu (x86_64) and macOS (arm64): `./gradlew build`, the fat JAR, 
 
 ## The IntelliJ plugin
 
-The plugin is a separate Gradle build with its own wrapper (Gradle 9.4.1):
+The plugin is a Gradle build of its own. It includes the root build and links the `compiler` project, so the plugin contains the compiler it was built beside:
 
 ```bash
 cd ide/nv-intellij
 ./gradlew runIde         # a sandboxed IntelliJ with the plugin
-./gradlew test
+./gradlew test           # in a headless IDE; 22 pass
 ./gradlew buildPlugin    # a distributable ZIP
 ```

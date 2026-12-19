@@ -1,5 +1,6 @@
 package nv.intellij.lang
 
+import com.intellij.extapi.psi.ASTWrapperPsiElement
 import com.intellij.lang.ASTNode
 import com.intellij.lang.ParserDefinition
 import com.intellij.lang.PsiParser
@@ -12,22 +13,11 @@ import com.intellij.psi.tree.IFileElementType
 import com.intellij.psi.tree.TokenSet
 import nv.intellij.lexer.NordvestLexer
 import nv.intellij.lexer.NordvestTokenTypes
-import nv.intellij.psi.NordvestAstNode
-import nv.intellij.psi.NordvestElementTypes
-import nv.intellij.psi.elements.NordvestClassLikeDef
-import nv.intellij.psi.elements.NordvestFunctionDef
 
 /**
- * [ParserDefinition] for Nordvest source files (Tier 2 — PSI-backed).
- *
- * The lexer is fully implemented and drives syntax highlighting.
- * The parser ([NordvestPsiParser]) produces a structured PSI tree with named
- * composite nodes for top-level declarations; declaration bodies are kept as
- * opaque token leaves for this phase.
- *
- * [createElement] maps composite element types to their typed PSI classes so
- * that the structure view, symbol index, and inspections can access declaration
- * names and kinds via strongly-typed methods.
+ * A Nordvest file is, to IntelliJ, its tokens in a row. The structure of a program is the
+ * compiler's to know: the structure view, navigation and the rest ask it (package `analysis`)
+ * and do not read a tree built here.
  */
 class NordvestParserDefinition : ParserDefinition {
 
@@ -38,24 +28,18 @@ class NordvestParserDefinition : ParserDefinition {
 
     override fun createLexer(project: Project?): Lexer = NordvestLexer()
 
-    override fun createParser(project: Project?): PsiParser = NordvestPsiParser()
-
-    override fun getFileNodeType(): IFileElementType = FILE
-
-    override fun getWhitespaceTokens(): TokenSet = NordvestTokenTypes.WHITESPACE_SET
-
-    override fun getCommentTokens(): TokenSet = NordvestTokenTypes.COMMENTS
-
-    override fun getStringLiteralElements(): TokenSet = NordvestTokenTypes.STRINGS
-
-    override fun createElement(node: ASTNode): PsiElement = when (node.elementType) {
-        NordvestElementTypes.FN_DEF         -> NordvestFunctionDef(node)
-        NordvestElementTypes.CLASS_LIKE_DEF -> NordvestClassLikeDef(node)
-        else                                -> NordvestAstNode(node)
+    override fun createParser(project: Project?): PsiParser = PsiParser { root, builder ->
+        val file = builder.mark()
+        while (!builder.eof()) builder.advanceLexer()
+        file.done(root)
+        builder.treeBuilt
     }
 
+    override fun getFileNodeType(): IFileElementType = FILE
+    override fun getWhitespaceTokens(): TokenSet = NordvestTokenTypes.WHITESPACE_SET
+    override fun getCommentTokens(): TokenSet = NordvestTokenTypes.COMMENTS
+    override fun getStringLiteralElements(): TokenSet = NordvestTokenTypes.STRINGS
+    override fun createElement(node: ASTNode): PsiElement = ASTWrapperPsiElement(node)
     override fun createFile(viewProvider: FileViewProvider): PsiFile = NordvestFile(viewProvider)
-
-    override fun spaceExistenceTypeBetweenTokens(left: ASTNode?, right: ASTNode?) =
-        ParserDefinition.SpaceRequirements.MAY
+    override fun spaceExistenceTypeBetweenTokens(left: ASTNode?, right: ASTNode?) = ParserDefinition.SpaceRequirements.MAY
 }

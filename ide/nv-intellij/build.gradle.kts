@@ -1,3 +1,5 @@
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+
 plugins {
     id("org.jetbrains.kotlin.jvm") version "2.1.20"
     id("org.jetbrains.intellij.platform") version "2.14.0"
@@ -20,11 +22,16 @@ repositories {
 dependencies {
     intellijPlatform {
         intellijIdeaCommunity("2025.2.6.1")
-        // LSP client integration — bundles diagnostics, completion, hover,
-        // go-to-definition, references, formatting, and rename via nv-lsp.
-        plugin("com.redhat.devtools.lsp4ij:0.19.3")
+        // NordvestPluginTest opens files in a headless IDE.
+        testFramework(TestFrameworkType.Platform)
+    }
+    // The Nordvest compiler, in process: see settings.gradle.kts. The IDE brings the Kotlin library.
+    implementation("nv:compiler") {
+        exclude(group = "org.jetbrains.kotlin")
+        exclude(group = "org.jetbrains", module = "annotations")
     }
     testImplementation(kotlin("test"))
+    testImplementation("junit:junit:4.13.2")
 }
 
 intellijPlatform {
@@ -34,16 +41,18 @@ intellijPlatform {
         description = """
             IntelliJ plugin for the Nordvest programming language.
 
+            The plugin contains the Nordvest compiler and asks it directly: there is no
+            language server to start.
+
             Features:
-            - Syntax highlighting (keywords, math operators, strings, annotations)
-            - Mathematical symbol input: type \forall&lt;Space&gt; → ∀ in-place
-            - Symbol completion: Ctrl+Space after \ shows matching math symbols
-            - Alt+\ opens a searchable symbol picker for all math operators
-            - LSP integration via nv lsp: diagnostics, completion, hover,
-              go-to-definition, references, formatting, rename
+            - Syntax colouring by the compiler's own lexer, and by meaning: types,
+              functions and contextual words such as requires and ensures
+            - Mathematical symbol input: type \forall&lt;Space&gt; → ∀, or -&gt; → →
+            - Alt+\ opens a searchable symbol picker
+            - Errors with their quick fixes, hover, go to declaration, usages in the
+              file, completion and formatting
+            - Structure view, Go to Symbol and Go to Class
             - Run configurations: nv run / nv test with gutter ▶ icons
-            - Bracket matching for (), [], {}, [[]]
-            - // line commenter (Ctrl+/ / Cmd+/)
         """.trimIndent()
         ideaVersion {
             sinceBuild = "252"

@@ -208,7 +208,7 @@ More: [`examples/`](examples/) holds 26 programs, from `hello.nv` to small appli
 | `nv fmt file.nv` | The standard form, ASCII spellings turned into symbols |
 | `nv debug file.nv` | Open the program in lldb, with values shown as the language writes them |
 | `nv guide` · `nv api` · `nv example` · `nv outline` | Look things up: the language in brief, the library, a program known to run for a feature, a file's declarations |
-| `nv doc` · `nv pkg` · `nv lsp` | Documentation, packages, and the language server behind the IntelliJ plugin |
+| `nv doc` · `nv pkg` · `nv lsp` | Documentation, packages, and the language server (the IntelliJ plugin has the compiler inside and needs none) |
 
 [The toolchain](docs/toolchain.md) describes every command and its options.
 

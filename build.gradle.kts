@@ -17,6 +17,8 @@ subprojects {
         "implementation"(rootProject.libs.kotlin.stdlib)
         "testImplementation"(rootProject.libs.junit.jupiter)
         "testRuntimeOnly"(rootProject.libs.junit.jupiter.engine)
+        // Gradle 9 no longer supplies the launcher itself; its version comes from JUnit's own platform.
+        "testRuntimeOnly"("org.junit.platform:junit-platform-launcher")
     }
 
     tasks.withType<Test> {

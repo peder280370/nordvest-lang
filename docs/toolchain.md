@@ -9,7 +9,7 @@ flowchart LR
     nv --> c["<b>Check</b><br/>check · test · prove · explain"]
     nv --> a["<b>Ask</b><br/>guide · api · example · outline"]
     nv --> w["<b>Write</b><br/>fmt · doc · pkg"]
-    nv --> e["<b>Edit</b><br/>lsp → IntelliJ plugin"]
+    nv --> e["<b>Edit</b><br/>lsp · IntelliJ plugin"]
 ```
 
 ## Build
@@ -66,22 +66,37 @@ A doc comment has a fixed shape: a summary, paragraphs, then the fields `nil:`, 
 
 ## Edit
 
-`nv lsp` is a Language Server Protocol server on standard input and output. It gives diagnostics with codes and quick fixes, hover with doc comments, go to definition, find references, completion and formatting. It asks the same elaborator the compiler uses, so an editor shows what the compiler would say. Rename is not implemented.
+`nv lsp` is a Language Server Protocol server on standard input and output. It gives diagnostics with codes and quick fixes, hover with doc comments, go to definition, find references, completion, formatting, document symbols and semantic tokens. The answers come from one service in the compiler (`LanguageService`), which asks the same elaborator the compiler uses, so an editor shows what the compiler would say. Rename is not implemented.
+
+To use it from an editor that speaks the protocol, give the editor:
+
+| Setting | Value |
+|---|---|
+| Command | `nv lsp` (the full path of `nv` if the editor does not have your shell's `PATH`) |
+| Transport | standard input and output; there is no socket mode |
+| Environment | nothing, beyond a `java` (21 or newer) that `nv` can find |
+| Files | `*.nv`, language id `nordvest` |
+
+IntelliJ IDEA needs none of this: its plugin does not use the server.
 
 ### IntelliJ IDEA
 
-The plugin in [`ide/nv-intellij/`](../ide/nv-intellij/) is a separate Gradle build.
+The plugin in [`ide/nv-intellij/`](../ide/nv-intellij/) contains the compiler and calls that same service in process: it starts no language server, and editing needs no `nv` installed.
 
-- **Mathematical symbol input.** Type `\forall` and a space to get `∀` in place; Ctrl+Space gives a completion popup, and Alt+\ a searchable picker of more than 60 symbols.
-- **Syntax highlighting** of keywords, annotations, built-in types, mathematical operators, strings, numbers and comments.
-- **Language server integration**: diagnostics, completion, hover, go to definition, find usages, formatting.
+- **Mathematical symbol input.** Type `\forall` and a space to get `∀` in place, or type `->` and get `→`; Ctrl+Space after a backslash gives a completion popup, and Alt+\ a searchable picker.
+- **Colouring** by the compiler's own lexer, and by meaning once the file is analysed: types, functions, and contextual words such as `requires`.
+- **Errors with quick fixes, hover, go to declaration, usages in the file, completion and formatting**, all from the compiler.
 - **Run and test configurations** with gutter icons.
-- **Structure View**, **Go to Symbol** and **Go to Class** for top-level functions and types.
+- **Structure View**, **Go to Symbol** and **Go to Class**, from the compiler's outline, members included.
 - **An inspection with a quick fix** that turns an ASCII operator into its symbol.
 - Bracket matching, a `//` commenter, and an Enter key that knows about indentation.
 
 ```bash
-cd ide/nv-intellij && ./gradlew runIde     # a sandboxed IntelliJ with the plugin loaded
+cd ide/nv-intellij
+./gradlew buildPlugin    # build/distributions/nv-intellij-0.1.0-SNAPSHOT.zip
+./gradlew runIde         # or: a sandboxed IntelliJ with the plugin loaded
 ```
+
+Install the ZIP with **Settings › Plugins › ⚙ › Install Plugin from Disk…** and restart. Nothing else is set up.
 
 [`ide/nv-intellij/README.md`](../ide/nv-intellij/README.md) has setup and usage in full. A VS Code extension is planned ([Roadmap](roadmap.md), M9).

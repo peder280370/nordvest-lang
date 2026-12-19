@@ -6,7 +6,7 @@ What runs today, measured. The roadmap is in PLAN.txt.
 Last measured: 2026-12-19, macOS arm64, Apple Clang 21.
 
   Conformance programs    133 of 133 pass     tests/conformance/run.sh
-  Unit tests              1154 pass     ./gradlew build
+  Unit tests              1173 pass     ./gradlew build
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -551,14 +551,22 @@ TOOLS
          compares what they print with the output shown under each. It is
          written by hand, not generated from this file.
   ok     nv lsp: diagnostics, hover, definition,      unit test only
-         references, completion, formatting, quick fixes
+         references, completion, formatting, quick fixes,
+         document symbols, semantic tokens
+         The server is the protocol only. The answers are those of
+         LanguageService in the compiler (nv.compiler.editor), which the
+         IntelliJ plugin calls in process.
+         Document symbols are the outline of the file. Semantic tokens are
+         the names whose colour the characters do not show: types,
+         functions, and contextual words (requires, pure, div, …) where
+         the parser read them as words.
          A diagnostic covers the span of its error and carries the code.
          An error that has a fix offers it as a quick fix (codeAction).
          Hover on a function, method or type gives its declaration, its
          clauses and its doc comment, for the library as well.
          References and definition stay inside the open file and the files
          it imports; there is no workspace index.
-  -      nv lsp: rename, inlay hints, semantic tokens
+  -      nv lsp: rename, inlay hints
 
   The IR cache key includes the compiler build, the contract level and
   --checked, so a new compiler or another setting never reuses old IR.
@@ -618,11 +626,18 @@ program, which must exit with 0.
          test or by panicMessage keeps only its message.
   ok     A lexical error has its place in the span    unit test only
 
-  IntelliJ plugin (ide/nv-intellij): highlighting, math symbol input, LSP
-  client, run configurations, structure view, symbol index, one inspection.
-  Not started: full PSI parser, VS Code extension. Debugging in the IDE
-  goes through lldb-dap (see the plugin's README); the plugin has no
-  debugger integration of its own.
+  IntelliJ plugin (ide/nv-intellij): contains the compiler and calls it in
+  process; no language server is started. Colouring by the compiler's
+  lexer and by meaning, symbol input (\forall, and -> becoming → as it is
+  typed), errors with quick fixes, hover, go to declaration (the library
+  included), usages in the file, completion, formatting, structure view,
+  symbol index, one inspection, run configurations, an Enter key that
+  indents after a line that opens a block. 22 tests in a headless
+  IDE pass (cd ide/nv-intellij && ./gradlew test); not all of it has been
+  tried by hand in a window.
+  Not there: rename, usages across files, inlay hints, a VS Code extension.
+  Debugging in the IDE goes through lldb-dap (see the plugin's README); the
+  plugin has no debugger integration of its own.
 
 
 PLATFORMS

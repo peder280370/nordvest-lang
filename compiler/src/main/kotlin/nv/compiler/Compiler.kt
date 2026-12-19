@@ -262,7 +262,7 @@ object Compiler {
             return Position(file, span.start.line, col)
         }
         val types = analysis.types.map { (span, ty) -> TypedSpan(span.start.line, span.start.col, span.end.line, span.end.col, span.end.offset - span.start.offset, ty.zonk().show()) }
-        val uses = analysis.uses.map { u -> NameUse(u.span.start.line, u.span.start.col, u.name, nameAt(u.defFile, u.defSpan, u.name)) }
+        val uses = analysis.uses.map { u -> NameUse(u.span.start.line, u.span.start.col, u.name, nameAt(u.defFile, u.defSpan, u.name), u.kind) }
         val members = f.elab?.memberList() ?: emptyList()
         val holes = analysis.holes.map { h ->
             val ty = h.expected?.zonk()?.takeIf { it !is nv.compiler.nir.TMeta }?.show()
@@ -280,9 +280,11 @@ data class TypedSpan(val startLine: Int, val startColumn: Int, val endLine: Int,
         (line > startLine || (line == startLine && column >= startColumn)) && (line < endLine || (line == endLine && column < endColumn))
 }
 /** A name in the analysed file and where the thing it names is declared, if that has a source position. */
-data class NameUse(val line: Int, val column: Int, val name: String, val definition: Position?) {
+data class NameUse(val line: Int, val column: Int, val name: String, val definition: Position?, val kind: NameKind = NameKind.VARIABLE) {
     fun contains(l: Int, c: Int) = l == line && c >= column && c < column + name.length
 }
+/** What a name that was looked up turned out to name. */
+enum class NameKind { VARIABLE, FUNCTION, TYPE }
 /** A field, property or method of a type. */
 data class Member(val owner: String, val name: String, val type: String, val isMethod: Boolean)
 data class FileAnalysis(val errors: List<CompileError>, val types: List<TypedSpan>, val uses: List<NameUse>, val members: List<Member>,

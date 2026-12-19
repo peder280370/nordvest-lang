@@ -1,249 +1,155 @@
 # Nordvest IntelliJ Plugin
 
-IntelliJ IDEA support for the [Nordvest](../../README.md) programming language — syntax highlighting, LSP-backed diagnostics and completion, structure view and symbol navigation, run configurations, and mathematical symbol input.
+IntelliJ IDEA support for the [Nordvest](../../README.md) programming language.
 
-> **Status:** Tier 1 (LSP4IJ) and the first Tier 2 pieces (PSI for top-level declarations) are done. The plugin is built and run locally; it is not published on the Marketplace.
+The plugin contains the Nordvest compiler and calls it in process. The lexer that colours a file, the analysis behind errors and hover, the formatter and the outline are the ones `nv` runs, so the editor shows what the compiler says and there is no second front end to keep in step. No language server is started, and editing needs no `nv` on the machine; `nv` is needed only to run programs.
 
----
+> **Status:** built and run locally; not published on the Marketplace. The features below are covered by `NordvestPluginTest`, which runs them in a headless IDE. They have not all been tried by hand in a window.
+
+## Installing
+
+1. Build the ZIP: `cd ide/nv-intellij && ./gradlew buildPlugin` (Gradle must find a JDK 21; set `JAVA_HOME` to one if it says it cannot).
+2. In IntelliJ IDEA 2025.2 or later: **Settings › Plugins › ⚙ › Install Plugin from Disk…**, choose `ide/nv-intellij/build/distributions/nv-intellij-0.1.0-SNAPSHOT.zip`, and restart.
+3. Open a `.nv` file. There is nothing to configure: no language server, no path to `nv`.
+
+To update, build the ZIP again and install it over the old one.
+
+**Coming from the version that used LSP4IJ:** that plugin is no longer needed. If a "Nordvest Language Server" entry remains under **Settings › Languages & Frameworks › Language Servers**, remove it, or every error is reported twice.
 
 ## Features
 
-### Syntax highlighting
-Every Nordvest token category is coloured independently:
+### Colouring
 
-| Category | Examples |
-|---|---|
-| **Keywords** | `fn` `let` `var` `match` `sealed` `async` `await` |
-| **Annotations** | `@derive` `@builder` `@config` `@test` |
-| **Built-in types** | `int` `float` `str` `bool` `Result` `Sequence` |
-| **Math operators** | `∀ ∃ ∑ ∏ ∈ ∧ ∨ ¬ → ≤ ≥ ≠ ÷ ⊕ π ∞` |
-| **Strings** | `"hello {name}!"` `r"raw\nstring"` |
-| **Numbers** | `42` `3.14` `0xFF` `0b1010` |
-| **Comments** | `// line comment` |
+Colours come in two layers.
 
-Colours are fully configurable under **Preferences › Editor › Color Scheme › Nordvest**.
-
----
-
-### Mathematical symbol input
-
-Nordvest uses Unicode math operators as first-class syntax.  The plugin provides three complementary input mechanisms so you never have to copy-paste from a character map.
-
-#### Mechanism 1 — Live backslash substitution *(primary)*
-
-Type a LaTeX-style escape name followed by **Space** or **Tab**:
-
-```
-\forall<Space>   →   ∀ 
-\->    <Space>   →   → 
-\leq   <Space>   →   ≤ 
-\sigma <Space>   →   σ 
-\sum   <Tab>     →   ∑⇥
-```
-
-The `\name` text is replaced in-place.  If the name is not recognised, the text is left unchanged.
-
-#### Mechanism 2 — Completion popup
-
-Press **Ctrl+Space** (macOS: **Ctrl+Space**) while typing a `\`-prefixed name to see matching suggestions:
-
-```
-\fo<Ctrl+Space>  →  popup: ∀ \forall, …
-```
-
-Each suggestion shows the glyph, escape name, description, and Unicode code point.  Selecting an entry replaces `\<prefix>` with the symbol.
-
-#### Mechanism 3 — Symbol picker *(Alt+\)*
-
-Press **Alt+Backslash** (or search "Insert Math Symbol" in Find Action) to open a searchable symbol palette:
-
-- Type in the search box to filter by name or description
-- Click any symbol to insert it at the caret
-- The dialog is modeless — you can keep it open while editing
-
-#### Full escape table
-
-| Escape | Symbol | Description |
+| Layer | When | What |
 |---|---|---|
-| `\forall` | ∀ | For all (universal quantifier) |
-| `\exists` | ∃ | There exists |
-| `\sum` | ∑ | Summation |
-| `\prod` | ∏ | Product |
-| `\in` | ∈ | Element of |
-| `\and` | ∧ | Logical and |
-| `\or` | ∨ | Logical or |
-| `\not` | ¬ | Logical not |
-| `\->` | → | Return / lambda arrow |
-| `\leq` | ≤ | Less than or equal |
-| `\geq` | ≥ | Greater than or equal |
-| `\neq` | ≠ | Not equal |
-| `\div` | ÷ | Integer division |
-| `\xor` | ⊕ | Bitwise XOR |
-| `\pi` | π | Pi constant |
-| `\inf` | ∞ | Infinity |
-| `\lambda` | λ | Lambda |
-| `\alpha … \omega` | α … ω | Greek lowercase letters |
-| `\Gamma … \Omega` | Γ … Ω | Greek uppercase letters |
-| `\approx` | ≈ | Approximately equal |
-| `\equiv` | ≡ | Identical / equivalent |
-| `\sqrt` | √ | Square root |
-| `\empty` | ∅ | Empty set |
-| `\subset` | ⊂ | Subset |
-| … | … | *74 symbols in total; browse with Alt+\* |
+| By token | at once, as you type | Keywords, names, numbers, strings with their `{…}` interpolations coloured as code, comments and doc comments, symbols (`∀ → ≤` and their ASCII spellings `->` `<=`), operators, brackets, annotations, the C of an `@c` block |
+| By meaning | a moment later, when the compiler has read the file | Types, functions, and contextual words where they are words: `requires`, `ensures`, `invariant`, `pure`, `model`, `forall`, `div`, … |
 
----
+The second layer exists because the characters do not say whether `requires` is a clause or a variable; the parser does. Colours are set under **Settings › Editor › Color Scheme › Nordvest**.
 
-### LSP integration
+### Typing the symbols
 
-The plugin launches the `nv lsp` language server as a child process and connects via LSP4IJ.  Once connected, the following features are available without any extra configuration:
-
-| Feature | How to trigger |
+| Way | Example |
 |---|---|
-| **Diagnostics** | Errors shown inline and in the Problems panel |
-| **Completion** | Ctrl+Space — keywords, members, module symbols |
-| **Hover** | Mouse-over any identifier — shows inferred type |
-| **Go to definition** | Ctrl+B / Cmd+B |
-| **Find usages** | Alt+F7 |
-| **Format file** | Ctrl+Alt+L / Cmd+Alt+L (same formatter as `nv fmt`) |
+| A name after a backslash, then Space or Tab | `\forall` → `∀`, `\in` → `∈`, `\pi` → `π`, `\alpha` → `α` |
+| An ASCII operator, as its last character is typed | `->` → `→`, `<=` → `≤`, `>=` → `≥`, `!=` → `≠`, `&&` → `∧`, <code>&#124;&#124;</code> → `∨`, `==>` → `⇒` |
+| Completion after a backslash (Ctrl+Space) | `\fo` offers `∀` |
+| The picker, **Alt+\\** | a searchable palette; click to insert |
 
-Rename is not available yet: `nv lsp` does not implement it. The server analyses one file at a time, so definition and usages are limited to the current file.
+Operators are left as typed inside strings and comments, and the replacement can be turned off in the settings. Reformat Code also turns every ASCII spelling into its symbol, the words `forall`, `exists`, `sum`, `product` and `div` included.
 
-The LSP server path and arguments are configured under **Preferences › Tools › Nordvest**.
+The names after a backslash:
 
----
+| Symbol | Names | ASCII spelling |
+|---|---|---|
+| ∀ | `forall` `all` | `forall` |
+| ∃ | `exists` `ex` | `exists` |
+| ∑ | `sum` | `sum` |
+| ∏ | `prod` `product` | `product` |
+| ∈ | `in` | `in` |
+| ∉ | `notin` `!in` | `!in` |
+| ⇒ | `implies` `=>` `==>` | `==>` |
+| ∧ | `and` `&&` | `&&` |
+| ∨ | `or` <code>&#124;&#124;</code> | <code>&#124;&#124;</code> |
+| ¬ | `not` `neg` | `!` |
+| → | `to` `->` | `->` |
+| ≤ | `leq` `le` `<=` | `<=` |
+| ≥ | `geq` `ge` `>=` | `>=` |
+| ≠ | `neq` `ne` `!=` | `!=` |
+| ÷ | `div` | `div` |
+| ⊕ | `xor` `oplus` | `xor` |
+| π | `pi` | `math.pi` |
+| ∞ | `inf` `infty` | `math.inf` |
+| α … ω, Γ … Ω | `alpha` … `omega`, `Gamma` … `Omega` | (letters, usable in names) |
 
-### Structure and navigation
+The table is the compiler's (`Symbols` in `compiler/…/lexer/Symbols.kt`), so only symbols the language has are offered.
 
-These work without the language server, from the plugin's own parser and index:
+### What the compiler tells the editor
 
-| Feature | How to trigger |
+| Feature | How |
 |---|---|
-| **Structure View** | Cmd+7 / Alt+7 — top-level functions and `class`, `struct`, `record`, `interface`, `sealed`, `enum` declarations |
-| **Go to Symbol** | Cmd+Alt+O / Ctrl+Alt+Shift+N — across the project |
-| **Go to Class** | Cmd+O / Ctrl+N — across the project |
+| **Errors** | Underlined as you type, with the error code; an error in an imported file is shown above the text |
+| **Quick fixes** | Alt+Enter on an error that the compiler can repair without judgement (`elif` → `else if`, …) |
+| **Hover / Quick Documentation** | The declaration with its `requires` / `ensures` / `example` clauses and doc comment, for library functions too; on an expression, its type |
+| **Go to Declaration** | Cmd+B / Ctrl+B, into other files and into the standard library (shown read-only) |
+| **Usages in the file** | Highlight Usages (Cmd+Shift+F7 / Ctrl+Shift+F7); two variables of one name in different functions are told apart |
+| **Completion** | After a dot: the members of the receiver's type. Elsewhere: keywords, clause words (`ensures`, `invariant`, …), `result` and `old`, and the names written in the file |
+| **Reformat Code** | `nv fmt`. A file with syntax errors is left as it is |
+| **Structure view** | Declarations with their members, invariants and laws |
+| **Go to Symbol / Go to Class** | Across the project, members included |
+| **Inspection** | An ASCII operator where there is a symbol, with a fix |
 
-Only top-level declarations are indexed; members are not.
+Not there: rename, Find Usages across files (uses are known within one file and what it imports), inlay hints. Files that a file imports are read from disk, so save an imported file to see its changes elsewhere.
 
----
+### Running
 
-### Inspection: ASCII operators
+Two configuration types under **Run › Edit Configurations › Nordvest**: **nv run** and **nv test**. A ▶ appears in the gutter beside `fn main` and beside each `@test` function.
 
-`>=`, `<=`, `!=` and `->` are flagged as weak warnings with a quick-fix that replaces them with `≥`, `≤`, `≠` and `→`. Both spellings compile; the inspection can be turned off under **Preferences › Editor › Inspections › Nordvest**.
-
----
-
-### Run configurations
-
-Two configuration types are available under **Run › Edit Configurations › Nordvest**:
-
-- **nv run** — compile and run a `.nv` file; output in the Run tool window
-- **nv test** — run `nv test [filter]` on a file or directory
-
-A ▶ gutter icon appears next to `fn main(` and `@test fn` declarations.  Clicking it creates and runs a configuration for that function.
-
----
+These start the `nv` command: the one set in the settings, else `./nv` at the top of the project, else `nv` in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `~/.local/bin` or `~/bin`.
 
 ### Editing
 
-- `()`, `[]`, `{}`, and `[[]]` pairs are matched and highlighted
-- **Ctrl+/** (macOS: **Cmd+/**) toggles `//` line comments on the selected lines
-- **Enter** keeps the current indentation and indents one level after a line that opens a block
+Bracket matching, **Cmd+/** for `//` comments, and an Enter key that keeps the indentation, adds a level after a line that opens a block (`fn …`, `for …`, `if …` without `then`, a match arm ending in `:`) and takes one off after `→ value`, `break` or `continue`.
 
----
-
-## Getting started (local development)
-
-### Prerequisites
+## Building
 
 | Tool | Version |
 |---|---|
 | IntelliJ IDEA | 2025.2 or later (Community or Ultimate) |
 | JDK | 21 |
-| Gradle | 9.4.1 (via this directory's wrapper) |
-| `nv` toolchain | On `PATH`, or set its path in the plugin settings. Build it from the repository root with `./gradlew :tools:fatJar`; the `nv` script there runs the JAR. |
-
-### Build and run
+| Gradle | 9.4.1, by this directory's wrapper (the same version as the root build) |
 
 ```bash
-# Launch a sandboxed IntelliJ with the plugin loaded:
 cd ide/nv-intellij
-./gradlew runIde
+./gradlew runIde         # a sandboxed IntelliJ with the plugin loaded
+./gradlew test           # the tests, in a headless IDE
+./gradlew buildPlugin    # build/distributions/nv-intellij-0.1.0-SNAPSHOT.zip
 ```
 
-> This is a standalone Gradle build with its own wrapper. It is not a subproject of the root build, and the two use different Gradle versions, so always run `./gradlew` from this directory. The first run downloads IntelliJ IDEA Community 2025.2 and LSP4IJ.
+This is a Gradle build of its own, so run `./gradlew` from this directory. It includes the root build (`settings.gradle.kts`) and takes the `compiler` project from it, so a change to the compiler is in the plugin at the next build, and the ZIP carries `compiler.jar` with the standard library inside. The first run downloads IntelliJ IDEA Community.
 
-A new IntelliJ window opens with the plugin active.  Open any `.nv` file to see highlighting.  With `nv` on `PATH` (or configured in settings), LSP diagnostics appear as well.
+## Settings
 
-### Build a distributable ZIP
+**Settings › Tools › Nordvest**
 
-```bash
-./gradlew buildPlugin
-# Output: build/distributions/nv-intellij-0.1.0-SNAPSHOT.zip
-```
-
-Install manually: **Preferences › Plugins › ⚙ › Install Plugin from Disk…**
-
-### Run tests
-
-```bash
-./gradlew test
-```
-
-The tests are plain unit tests of the lexer, the math symbol table, the Enter-handler helpers and the symbol index. They do not start an IDE.
-
----
-
-## Configuration
-
-**Preferences › Tools › Nordvest**
-
-| Setting | Default | Description |
+| Setting | Default | |
 |---|---|---|
-| nv binary path | *(auto from PATH)* | Full path to the `nv` binary |
-| LSP arguments | `lsp` | Arguments passed after the binary |
-| Format on save | Off | Stored, but not acted on yet; use Reformat Code |
+| nv command for Run and Test | *(looked for, see Running)* | Not needed for editing |
+| Turn ASCII operators into symbols as they are typed | On | |
 
----
-
-## Project layout
+## How it is put together
 
 ```
-ide/nv-intellij/
-├── build.gradle.kts            Gradle build (IntelliJ Platform Plugin v2)
-├── settings.gradle.kts
-├── src/main/
-│   ├── kotlin/nv/intellij/
-│   │   ├── lang/               Language, FileType, PSI file, parser definition, PSI parser
-│   │   ├── lexer/              Token types, lexer, highlighter, colour settings
-│   │   ├── psi/                Element types and named PSI elements (functions, class-likes)
-│   │   ├── structure/          Structure View
-│   │   ├── index/              File-based symbol index, Go to Symbol / Class
-│   │   ├── inspections/        ASCII → Unicode operator inspection
-│   │   ├── editor/             Math symbol input, Enter handler, bracket matcher, commenter
-│   │   ├── lsp/                LSP4IJ server definition
-│   │   ├── run/                Run configurations, gutter icons
-│   │   └── settings/           Persistent settings and settings page
-│   └── resources/
-│       ├── META-INF/plugin.xml
-│       └── icons/nordvest.svg
-└── src/test/kotlin/nv/intellij/  Unit tests
+src/main/kotlin/nv/intellij/
+├── lang/          Language, file type, and a parser definition that keeps a file as its tokens
+├── lexer/         The adapter over the compiler's scanner, token types, colours
+├── analysis/      What asks the compiler: annotator, documentation, navigation, completion, formatting
+├── structure/     Structure view, from the compiler's outline
+├── index/         Symbol index from the same outline; Go to Symbol / Class
+├── editor/        Symbol input, Enter handler, bracket matcher, commenter
+├── inspections/   ASCII operator → symbol
+├── run/           Run configurations, gutter icons
+└── settings/
 ```
 
----
+What the plugin takes from the compiler, and through what:
 
-## Architecture notes
+| Plugin | Compiler |
+|---|---|
+| `NordvestLexer` | `editor.PieceScanner`: the compiler's `Lexer` in its tolerant mode, with white space and comments added so that every character is covered |
+| Everything in `analysis/` | `editor.LanguageService`: errors, hover, definition, references, completion, formatting, outline, meanings. `nv lsp` is the same service behind the Language Server Protocol |
+| Symbol input, the inspection | `lexer.Symbols` |
+| Structure view, index | `doc.Outline`, which `nv outline` and `nv doc` also read |
 
-### Tier 1 vs Tier 2
+IntelliJ's own syntax tree of a Nordvest file is flat: the tokens in a row. The structure of a program is asked of the compiler by position, not read from a tree built here.
 
-**Tier 1** is everything delegated to `nv lsp` through the LSP4IJ bridge: diagnostics, completion, hover, definition, usages and formatting. Type information comes only from the server.
+Two things follow from having the compiler inside. The plugin analyses with the compiler and library it was built with, which may be older or newer than the `nv` that runs your program: rebuild the plugin after pulling. And the compiler is not written for several threads, so `LanguageService` answers one question at a time.
 
-**Tier 2** is what the plugin understands by itself. So far that is a shallow PSI:
+### The lexer and restarting
 
-- `NordvestPsiParser` recognises top-level declarations by their column-0 position, so it needs no INDENT/DEDENT tokens. It produces `NordvestFunctionDef` and `NordvestClassLikeDef` nodes and leaves bodies unparsed.
-- `NordvestSymbolIndex` (a `FileBasedIndex`) maps declaration names to kinds and backs Go to Symbol and Go to Class.
-- The Structure View and the ASCII-operator inspection are built on the same PSI and lexer.
-
-A full PSI parser for bodies, inspections such as "missing match case" and "redundant nullable", and a debugger integration are future work.
+The editor re-lexes from a little before each edit, not from the top, and may start only where that gives the same tokens. `PieceScanner` marks those places (the start of a line outside any string, bracket or `@c` block) and `NordvestLexer` reports them as state 0. `EditorSupportTest` in the compiler's tests checks, on every conformance program, example and library module, that scanning afresh from such a place gives the pieces a full scan gives.
 
 ### Debugging
 
@@ -255,34 +161,13 @@ The plugin has no debugger of its own. A program built with `nv build -g` carrie
 
 What has been checked is the protocol: a test client driving `lldb-dap` this way stops at a breakpoint in a `.nv` file and receives the variables, with array elements as children. The setup inside the IDE has not been tried yet. Expect the variables view to show an address before each reference value, watches to take C syntax, and one breakpoint per line.
 
-### Why the lexer is standalone
+## Not done
 
-`NordvestLexer` does not depend on the compiler's `Lexer.kt`.  The compiler's lexer emits `INDENT`/`DEDENT` tokens that IntelliJ does not understand, and it is designed for full compilation rather than incremental keypress-level scanning.  The plugin's lexer is intentionally simpler: it skips `INDENT`/`DEDENT`, treats string interpolation as one token, and is tuned for the latency requirements of syntax highlighting.
-
-### Math symbol substitution
-
-`MathSymbolTypedHandler` implements `TypedHandlerDelegate` and is registered with `order="first"` to fire before IntelliJ's built-in handlers.  It is gated on `file.fileType == NordvestFileType`, so it has no effect outside `.nv` files.
-
----
-
-## Roadmap
-
-| Item | Status |
+| Item | Needs |
 |---|---|
-| Syntax highlighting | Done |
-| Math symbol input (3 mechanisms) | Done |
-| LSP4IJ wiring | Done |
-| Run / test configurations | Done |
-| Bracket matching, commenter | Done |
-| Settings page | Done |
-| `./gradlew runIde` workflow | Done |
-| Indentation-aware Enter | Done |
-| PSI for top-level declarations, Structure View | Done |
-| Symbol index, Go to Symbol / Class | Done |
-| ASCII → Unicode operator inspection | Done |
-| Rename | Pending `nv lsp` work |
-| Inlay hints (type annotations) | Pending `nv lsp` work |
-| Semantic token highlighting | Pending `nv lsp` work |
-| Full PSI parser, "missing match case" and "redundant nullable" inspections | Future |
-| Debugger | Through `lldb-dap` and a DAP client (see Debugging); an XDebugger integration is future |
-| Marketplace publication | Future |
+| Rename, Find Usages across files | A workspace index in the compiler's analysis |
+| Inlay hints for inferred types | The types are in the analysis; only the plugin side is missing |
+| Completion by scope, and of library names not yet used in the file | The analysis to report scopes; today every name written in the file is offered |
+| Unsaved changes in imported files | The compiler to be given open documents, not only paths |
+| Breakpoints and a Debug action in the IDE | Planned in the plugin itself (`docs/PLAN.txt`, M9): a breakpoint type for `.nv` and a debug process over `lldb-dap`. Until then see Debugging |
+| Marketplace publication | |

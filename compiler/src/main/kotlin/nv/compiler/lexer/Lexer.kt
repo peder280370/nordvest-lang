@@ -19,13 +19,39 @@ import java.text.Normalizer
  *  - `÷` (U+00F7) is the only integer-division operator.
  *  - `^` is exponentiation (not XOR). XOR is `⊕` or keyword `xor`.
  *  - `|>` (pipeline) is lexed by maximal munch before `|` (bitwise-OR).
+ *
+ * With [tolerant], for an editor, where the text is half-typed most of the time: nothing is thrown.
+ * What is wrong is noted in [errors], a string or comment that does not end is a token as far as
+ * it goes, and a character that begins no token is left out. The text is not normalised then, so
+ * that every offset is an offset into the text that was given.
  */
-class Lexer(source: String) {
+class Lexer(source: String, private val tolerant: Boolean = false) {
 
     // ── Source ───────────────────────────────────────────────────────────────
 
-    private val src: String = Normalizer.normalize(source, Normalizer.Form.NFC)
+    private val src: String = if (tolerant) source else Normalizer.normalize(source, Normalizer.Form.NFC)
     private val len: Int = src.length
+
+    /** With [tolerant], what would have been thrown. */
+    val errors = ArrayList<LexerError>()
+
+    /** Throws [e], or notes it when [tolerant]: the caller then carries on as best it can. */
+    private fun problem(e: LexerError) { if (!tolerant) throw e; errors += e }
+
+    /**
+     * No string, interpolation, bracket or `@c` block is open and nothing is queued: lexing the
+     * rest of the text afresh from here gives the tokens that carrying on gives, but for
+     * INDENT and DEDENT. An editor restarts at such places.
+     */
+    val atRest: Boolean get() = modeStack.size == 1 && brackets.isEmpty() && !cBlockHeader && pending.isEmpty()
+
+    /** Leaves a string that does not end on its line: back to ordinary code, with the brackets of its interpolations closed. */
+    private fun abandonString() {
+        while (modeStack.size > 1) modeStack.removeLast()
+        interpBraceDepth.clear()
+        val i = brackets.indexOfFirst { it.kind == 'I' }
+        if (i >= 0) while (brackets.size > i) close()
+    }
 
     // ── Position ─────────────────────────────────────────────────────────────
 
@@ -271,7 +297,8 @@ class Lexer(source: String) {
             if (src[pos] == '\n' || src[pos] == '\r') advanceNewline()
             else advance()
         }
-        throw LexerError.UnterminatedBlockComment(start)
+        problem(LexerError.UnterminatedBlockComment(start))
+        recordComment(start, from)
     }
 
     private fun lexDocComment(): Token {
@@ -327,6 +354,8 @@ class Lexer(source: String) {
 
     private fun lexNewline(): Token {
         val start = location()
+        // A string ends on its line, so an interpolation still open here never closes.
+        if (tolerant && modeStack.size > 1) { errors += LexerError.UnterminatedString(start); abandonString() }
         if (bracketDepth > 0) openLines += start.line
         advanceNewline()
         if (cBlockHeader && bracketDepth == 0) {
@@ -392,7 +421,7 @@ class Lexer(source: String) {
         }
 
         val (spaces, hasMixed) = countIndent()
-        if (hasMixed) throw LexerError.MixedIndentation(location())
+        if (hasMixed) problem(LexerError.MixedIndentation(location()))
 
         val current = indentStack.last()
         return when {
@@ -433,7 +462,8 @@ class Lexer(source: String) {
             dedents.add(Token(TokenKind.DEDENT, "", SourceSpan(loc, loc)))
         }
         if (indentStack.last() != target) {
-            throw LexerError.IndentMismatch(target, indentStack.toList(), loc)
+            problem(LexerError.IndentMismatch(target, indentStack.toList(), loc))
+            indentStack.addLast(target)
         }
         if (dedents.isEmpty()) return null
         // Queue all but the first
@@ -562,26 +592,29 @@ class Lexer(source: String) {
     private fun lexCharLit(): Token {
         val start = location()
         val startPos = pos
+        /** With [tolerant], what there is of the literal. */
+        fun broken(): Token { problem(LexerError.InvalidCharLiteral(start)); return Token(TokenKind.CHAR_LIT, src.substring(startPos, pos), span(start)) }
+        fun atEnd() = pos >= len || (tolerant && (src[pos] == '\n' || src[pos] == '\r'))
         advance() // consume opening '\''
-        if (pos >= len) throw LexerError.InvalidCharLiteral(start)
+        if (atEnd()) return broken()
         if (src[pos] == '\\') {
             advance() // consume '\'
-            if (pos >= len) throw LexerError.InvalidCharLiteral(start)
+            if (atEnd()) return broken()
             val esc = src[pos]
             advance()
             if (esc == 'u') {
                 // \uXXXX — consume 4 hex digits
                 repeat(4) {
-                    if (pos >= len || !src[pos].isHexDigit()) throw LexerError.InvalidCharLiteral(start)
+                    if (pos >= len || !src[pos].isHexDigit()) return broken()
                     advance()
                 }
             } else if (esc !in "ntr\\'\"0") {
-                throw LexerError.InvalidEscape(esc, location())
+                problem(LexerError.InvalidEscape(esc, location()))
             }
         } else {
             advance() // consume the character
         }
-        if (pos >= len || src[pos] != '\'') throw LexerError.InvalidCharLiteral(start)
+        if (pos >= len || src[pos] != '\'') return broken()
         advance() // consume closing '\''
         return Token(TokenKind.CHAR_LIT, src.substring(startPos, pos), span(start))
     }
@@ -601,8 +634,9 @@ class Lexer(source: String) {
     private fun lexStringContent(): Token {
         val start = location()
         if (pos >= len) {
-            // Find where the string started for a better error message
-            throw LexerError.UnterminatedString(start)
+            problem(LexerError.UnterminatedString(start))
+            abandonString()
+            return lexNormal()
         }
         return when (src[pos]) {
             '"' -> {
@@ -629,20 +663,24 @@ class Lexer(source: String) {
                             // Preserve escape sequence raw (the parser/evaluator resolves it)
                             sb.append(src[pos])
                             advance()
-                            if (pos >= len) throw LexerError.UnterminatedString(start)
+                            if (pos >= len) { problem(LexerError.UnterminatedString(start)); break@loop }
                             val esc = src[pos]
-                            if (esc !in "ntr\\'\"0{") throw LexerError.InvalidEscape(esc, location())
+                            if (tolerant && (esc == '\n' || esc == '\r')) continue@loop
+                            if (esc !in "ntr\\'\"0{") problem(LexerError.InvalidEscape(esc, location()))
                             sb.append(src[pos])
                             advance()
                             if (esc == 'u') {
                                 repeat(4) {
-                                    if (pos >= len || !src[pos].isHexDigit())
-                                        throw LexerError.UnterminatedString(start)
+                                    if (pos >= len || !src[pos].isHexDigit()) { problem(LexerError.UnterminatedString(start)); return@repeat }
                                     sb.append(src[pos]); advance()
                                 }
                             }
                         }
-                        '\n', '\r' -> throw LexerError.UnterminatedString(start)
+                        '\n', '\r' -> {
+                            problem(LexerError.UnterminatedString(start))
+                            abandonString()
+                            return if (pos > startPos) Token(TokenKind.STR_TEXT, sb.toString(), span(start)) else lexNormal()
+                        }
                         else -> { sb.append(src[pos]); advance() }
                     }
                 }
@@ -676,19 +714,16 @@ class Lexer(source: String) {
                     sb.append(src[pos])
                     advance()
                 }
-                if (pos >= len) throw LexerError.UnterminatedString(start)
+                if (pos >= len) { problem(LexerError.UnterminatedString(start)); break }
             }
             return Token(TokenKind.RAW_STRING_LIT, src.substring(startPos, pos), span(start))
         }
 
         // Single-line: r"..."
         advance() // consume '"'
-        while (pos < len && src[pos] != '"') {
-            if (src[pos] == '\n' || src[pos] == '\r') throw LexerError.UnterminatedString(start)
-            advance()
-        }
-        if (pos >= len) throw LexerError.UnterminatedString(start)
-        advance() // consume closing '"'
+        while (pos < len && src[pos] != '"' && src[pos] != '\n' && src[pos] != '\r') advance()
+        if (pos >= len || src[pos] != '"') problem(LexerError.UnterminatedString(start))
+        else advance() // consume closing '"'
         return Token(TokenKind.RAW_STRING_LIT, src.substring(startPos, pos), span(start))
     }
 
@@ -756,6 +791,7 @@ class Lexer(source: String) {
             ',' -> { brackets.lastOrNull()?.let { it.commas++ }; advance(); Token(TokenKind.COMMA, ",", span(start)) }
             ':' -> {
                 advance()
+                val colon = Token(TokenKind.COLON, ":", span(start))
                 // Directly inside an interpolation, `:` starts a format specifier: raw text up to `}`.
                 if (currentMode == LexMode.INTERP && brackets.lastOrNull()?.kind == 'I') {
                     val specStart = location()
@@ -763,7 +799,7 @@ class Lexer(source: String) {
                     while (pos < len && src[pos] != '}' && src[pos] != '"' && src[pos] != '\n') { sb.append(src[pos]); advance() }
                     if (sb.isNotEmpty()) pending.addLast(Token(TokenKind.STR_TEXT, sb.toString(), span(specStart)))
                 }
-                Token(TokenKind.COLON, ":", span(start))
+                colon
             }
             ';' -> { advance(); Token(TokenKind.SEMICOLON, ";", span(start)) }
             '@' -> { advance(); Token(TokenKind.AT, "@", span(start)) }
@@ -846,7 +882,10 @@ class Lexer(source: String) {
 
             else -> {
                 advance()
-                throw LexerError.UnexpectedChar(c, start)
+                problem(LexerError.UnexpectedChar(c, start))
+                // A run of them is left out in one step.
+                while (pos < len && !isIdentStart(src[pos]) && !src[pos].isDigit() && src[pos] !in " \t\r\n\"'()[]{}.,:;@_+-*/%^&|~<>=!?") advance()
+                lexNormal()
             }
         }
     }
@@ -910,27 +949,7 @@ class Lexer(source: String) {
      * Returns the [TokenKind] for a single-character Unicode math/logical symbol,
      * or null if the character should be lexed as an identifier character instead.
      */
-    private fun unicodeOperatorToken(c: Char): TokenKind? = when (c) {
-        '∀' -> TokenKind.FORALL
-        '∃' -> TokenKind.EXISTS
-        '∑' -> TokenKind.SUM
-        '∏' -> TokenKind.PRODUCT
-        '∈' -> TokenKind.ELEM_OF
-        '∉' -> TokenKind.NOT_ELEM_OF
-        '⇒' -> TokenKind.IMPLIES
-        '∧' -> TokenKind.AND
-        '∨' -> TokenKind.OR
-        '¬' -> TokenKind.NOT
-        '→' -> TokenKind.ARROW
-        '≤' -> TokenKind.LEQ
-        '≥' -> TokenKind.GEQ
-        '≠' -> TokenKind.NEQ
-        '÷' -> TokenKind.INT_DIV
-        '⊕' -> TokenKind.XOR_OP
-        'π' -> TokenKind.CONST_PI
-        '∞' -> TokenKind.CONST_INF
-        else -> null
-    }
+    private fun unicodeOperatorToken(c: Char): TokenKind? = Symbols.of(c)?.kind
 
     /**
      * Returns true for Unicode math symbols that the lexer handles as operator tokens

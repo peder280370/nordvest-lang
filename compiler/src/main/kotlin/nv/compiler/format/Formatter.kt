@@ -1,5 +1,7 @@
 package nv.compiler.format
 
+import nv.compiler.lexer.Symbols
+import nv.compiler.lexer.TokenKind
 import nv.compiler.parser.*
 import nv.compiler.parser.Annotation as NvAnnotation
 
@@ -135,14 +137,16 @@ class Formatter(private val asciiMode: Boolean = false) {
 
     // ── Operators ─────────────────────────────────────────────────────────
 
-    private fun arrow() = if (asciiMode) "->" else "→"
-    private fun neq()   = if (asciiMode) "!=" else "≠"
-    private fun leq()   = if (asciiMode) "<=" else "≤"
-    private fun geq()   = if (asciiMode) ">=" else "≥"
-    private fun and()   = if (asciiMode) "&&" else "∧"
-    private fun or()    = if (asciiMode) "||" else "∨"
-    private fun not()   = if (asciiMode) "!" else "¬"
-    private fun intDiv() = if (asciiMode) "div" else "÷"
+    /** A symbol as this formatter writes it: the character, or its ASCII spelling (the table is `Symbols`). */
+    private fun sym(kind: TokenKind) = Symbols.spell(kind, asciiMode)
+    private fun arrow() = sym(TokenKind.ARROW)
+    private fun neq()   = sym(TokenKind.NEQ)
+    private fun leq()   = sym(TokenKind.LEQ)
+    private fun geq()   = sym(TokenKind.GEQ)
+    private fun and()   = sym(TokenKind.AND)
+    private fun or()    = sym(TokenKind.OR)
+    private fun not()   = sym(TokenKind.NOT)
+    private fun intDiv() = sym(TokenKind.INT_DIV)
 
     // ── Declarations ──────────────────────────────────────────────────────
 
@@ -820,7 +824,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         AssignOp.MOD_ASSIGN     -> "%="
         AssignOp.AMP_ASSIGN     -> "&="
         AssignOp.PIPE_ASSIGN    -> "|="
-        AssignOp.XOR_ASSIGN     -> if (asciiMode) "xor=" else "⊕="
+        AssignOp.XOR_ASSIGN     -> sym(TokenKind.XOR_OP) + "="
         AssignOp.LSHIFT_ASSIGN  -> "<<="
         AssignOp.RSHIFT_ASSIGN  -> ">>="
     }
@@ -840,8 +844,8 @@ class Formatter(private val asciiMode: Boolean = false) {
         is NilExpr      -> "nil"
         is CharLitExpr  -> expr.text
         is RawStringExpr -> expr.text
-        is ConstPiExpr  -> if (asciiMode) "math.pi" else "π"
-        is ConstInfExpr -> if (asciiMode) "math.inf" else "∞"
+        is ConstPiExpr  -> sym(TokenKind.CONST_PI)
+        is ConstInfExpr -> sym(TokenKind.CONST_INF)
         is ConstEExpr   -> "e"
         is IdentExpr    -> expr.name
         is WildcardExpr -> "_"
@@ -935,13 +939,13 @@ class Formatter(private val asciiMode: Boolean = false) {
 
         is QuantifierExpr -> {
             val opStr = when (expr.op) {
-                QuantifierOp.FORALL  -> if (asciiMode) "forall" else "∀"
-                QuantifierOp.EXISTS  -> if (asciiMode) "exists" else "∃"
-                QuantifierOp.SUM     -> if (asciiMode) "sum" else "∑"
-                QuantifierOp.PRODUCT -> if (asciiMode) "product" else "∏"
+                QuantifierOp.FORALL  -> sym(TokenKind.FORALL)
+                QuantifierOp.EXISTS  -> sym(TokenKind.EXISTS)
+                QuantifierOp.SUM     -> sym(TokenKind.SUM)
+                QuantifierOp.PRODUCT -> sym(TokenKind.PRODUCT)
             }
             val bindPart = if (expr.binding != null && expr.iterable != null) {
-                " ${formatBinding(expr.binding)} ${if (asciiMode) "in" else "∈"} ${formatExpr(expr.iterable)}:"
+                " ${formatBinding(expr.binding)} ${sym(TokenKind.ELEM_OF)} ${formatExpr(expr.iterable)}:"
             } else ""
             val body = when (val b = expr.body) {
                 is InlineQuantifierBody -> " ${formatExpr(b.expr)}"
@@ -1030,14 +1034,14 @@ class Formatter(private val asciiMode: Boolean = false) {
         BinaryOp.POWER    -> "^"
         BinaryOp.BIT_AND  -> "&"
         BinaryOp.BIT_OR   -> "|"
-        BinaryOp.BIT_XOR  -> if (asciiMode) "xor" else "⊕"
+        BinaryOp.BIT_XOR  -> sym(TokenKind.XOR_OP)
         BinaryOp.LSHIFT   -> "<<"
         BinaryOp.RSHIFT   -> ">>"
         BinaryOp.AND      -> and()
         BinaryOp.OR       -> or()
-        BinaryOp.IMPLIES  -> if (asciiMode) "==>" else "⇒"
-        BinaryOp.ELEM_OF  -> if (asciiMode) "in" else "∈"
-        BinaryOp.NOT_ELEM_OF -> if (asciiMode) "!in" else "∉"
+        BinaryOp.IMPLIES  -> sym(TokenKind.IMPLIES)
+        BinaryOp.ELEM_OF  -> sym(TokenKind.ELEM_OF)
+        BinaryOp.NOT_ELEM_OF -> sym(TokenKind.NOT_ELEM_OF)
         BinaryOp.EQ       -> "=="
         BinaryOp.NEQ      -> neq()
         BinaryOp.LT       -> "<"

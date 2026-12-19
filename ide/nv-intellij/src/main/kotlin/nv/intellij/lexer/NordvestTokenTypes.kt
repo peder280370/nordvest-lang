@@ -3,80 +3,37 @@ package nv.intellij.lexer
 import com.intellij.psi.TokenType
 import com.intellij.psi.tree.IElementType
 import com.intellij.psi.tree.TokenSet
+import nv.compiler.editor.PieceKind
 import nv.intellij.lang.NordvestLanguage
 
-/** IElementType constants for every Nordvest token category. */
+/** One IntelliJ token type for each kind of piece the compiler's scanner gives (`PieceKind`). */
 object NordvestTokenTypes {
+    private val byKind: Map<PieceKind, IElementType> = PieceKind.entries.associateWith { kind ->
+        when (kind) {
+            PieceKind.WHITESPACE -> TokenType.WHITE_SPACE
+            PieceKind.BAD -> TokenType.BAD_CHARACTER
+            else -> IElementType(kind.name, NordvestLanguage)
+        }
+    }
 
-    // ── Structural ─────────────────────────────────────────────────────────
-    @JvmField val WHITESPACE  = TokenType.WHITE_SPACE
-    @JvmField val BAD_CHAR    = TokenType.BAD_CHARACTER
-    @JvmField val COMMENT     = IElementType("COMMENT",     NordvestLanguage)
+    fun of(kind: PieceKind): IElementType = byKind.getValue(kind)
 
-    // ── Keywords ───────────────────────────────────────────────────────────
-    @JvmField val KEYWORD     = IElementType("KEYWORD",     NordvestLanguage)
+    @JvmField val NAME = of(PieceKind.NAME)
+    @JvmField val COMMENT = of(PieceKind.COMMENT)
+    @JvmField val KEYWORD = of(PieceKind.KEYWORD)
+    @JvmField val SYMBOL = of(PieceKind.SYMBOL)
+    @JvmField val ANNOTATION = of(PieceKind.ANNOTATION)
+    @JvmField val LPAREN = of(PieceKind.LPAREN)
+    @JvmField val RPAREN = of(PieceKind.RPAREN)
+    @JvmField val LBRACKET = of(PieceKind.LBRACKET)
+    @JvmField val RBRACKET = of(PieceKind.RBRACKET)
+    @JvmField val LBRACE = of(PieceKind.LBRACE)
+    @JvmField val RBRACE = of(PieceKind.RBRACE)
 
-    // ── Annotations (@derive, @builder …) ─────────────────────────────────
-    @JvmField val ANNOTATION  = IElementType("ANNOTATION",  NordvestLanguage)
+    @JvmField val COMMENTS = TokenSet.create(of(PieceKind.COMMENT), of(PieceKind.DOC_COMMENT))
+    @JvmField val STRINGS = TokenSet.create(of(PieceKind.STRING), of(PieceKind.CHAR))
+    @JvmField val WHITESPACE_SET = TokenSet.create(TokenType.WHITE_SPACE)
 
-    // ── Built-in type names (int, float, str, bool, …) ────────────────────
-    @JvmField val BUILTIN_TYPE = IElementType("BUILTIN_TYPE", NordvestLanguage)
-
-    // ── Identifiers ────────────────────────────────────────────────────────
-    @JvmField val IDENT       = IElementType("IDENT",       NordvestLanguage)
-
-    // ── Literals ───────────────────────────────────────────────────────────
-    @JvmField val NUMBER      = IElementType("NUMBER",      NordvestLanguage)
-    /** String body text (quoted region including any {…} interpolation). */
-    @JvmField val STRING      = IElementType("STRING",      NordvestLanguage)
-
-    // ── Mathematical / logical operators (Unicode) ─────────────────────────
-    /** ∀ ∃ ∑ ∏ ∈ ∧ ∨ ¬ → ≤ ≥ ≠ ÷ ⊕ π ∞ and ASCII equivalents. */
-    @JvmField val MATH_OP     = IElementType("MATH_OP",     NordvestLanguage)
-
-    // ── Operators and punctuation ──────────────────────────────────────────
-    @JvmField val OPERATOR    = IElementType("OPERATOR",    NordvestLanguage)
-    @JvmField val PUNCTUATION = IElementType("PUNCTUATION", NordvestLanguage)
-
-    // ── Bracket tokens (distinct types required by PairedBraceMatcher) ────
-    @JvmField val LPAREN      = IElementType("LPAREN",      NordvestLanguage)
-    @JvmField val RPAREN      = IElementType("RPAREN",      NordvestLanguage)
-    @JvmField val LBRACKET    = IElementType("LBRACKET",    NordvestLanguage)
-    @JvmField val RBRACKET    = IElementType("RBRACKET",    NordvestLanguage)
-    @JvmField val LBRACE      = IElementType("LBRACE",      NordvestLanguage)
-    @JvmField val RBRACE      = IElementType("RBRACE",      NordvestLanguage)
-
-    // ── Token sets used by ParserDefinition ───────────────────────────────
-    @JvmField val COMMENTS       = TokenSet.create(COMMENT)
-    @JvmField val STRINGS        = TokenSet.create(STRING)
-    @JvmField val WHITESPACE_SET = TokenSet.create(WHITESPACE)
-
-    // ── Keywords (full set mirroring compiler TokenKind) ──────────────────
-    val KEYWORD_SET: Set<String> = setOf(
-        "module", "import", "pub", "pkg",
-        "fn", "let", "var", "return",
-        "if", "else", "then",
-        "for", "while", "break", "continue",
-        "match",
-        "class", "struct", "record", "interface", "sealed", "enum", "extend",
-        "type", "init", "self", "super",
-        "true", "false", "nil",
-        "in", "is", "as",
-        "throws", "throw", "try", "catch", "finally",
-        "defer",
-        "go", "spawn", "select",
-        "async", "await", "yield",
-        "weak", "unowned", "unsafe",
-        "where", "get", "set", "by", "xor",
-        "guard", "override",
-    )
-
-    // ── Built-in type names ────────────────────────────────────────────────
-    val BUILTIN_TYPE_SET: Set<String> = setOf(
-        "int", "float", "str", "bool", "void",
-        "Result", "Ok", "Err", "Option", "Some", "None",
-        "Sequence", "Iterator", "Iterable",
-        "Channel", "Future", "GpuBuffer",
-        "Duration",
-    )
+    /** Where text is not code: an operator typed here is left as typed. */
+    @JvmField val TEXT = TokenSet.create(of(PieceKind.STRING), of(PieceKind.CHAR), of(PieceKind.COMMENT), of(PieceKind.DOC_COMMENT), of(PieceKind.C_SOURCE))
 }

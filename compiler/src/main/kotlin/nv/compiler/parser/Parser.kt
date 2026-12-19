@@ -13,9 +13,41 @@ private val QUANTIFIER_WORDS = mapOf(
     "sum" to QuantifierOp.SUM, "product" to QuantifierOp.PRODUCT,
 )
 
+/**
+ * Every word that is a keyword only where the grammar needs it, and a name anywhere else.
+ * Whether one of them is a word at some place is the parser's to say: see [Parser.marks].
+ */
+val CONTEXTUAL_WORDS: Set<String> = FN_MODIFIERS + QUANTIFIER_WORDS.keys + setOf(
+    "requires", "ensures", "example", "invariant", "decreases", "assert", "model", "get", "set",
+    "parallel", "par", "copy", "after", "default", "from", "div",
+)
+
+/** What a name is where only the grammar can tell: a contextual word, a type, or the name of a function being declared. */
+enum class MarkKind { WORD, TYPE, FUNCTION }
+class Mark(val span: SourceSpan, val kind: MarkKind)
+
 class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
+    /** Going back over tokens (a construct that was tried and was not there) takes back what was marked on the way. */
     private var pos: Int = 0
+        set(value) {
+            if (value < field) while (marked.isNotEmpty() && marked.last().first >= value) marked.removeLast()
+            field = value
+        }
+    private val marked = ArrayList<Pair<Int, Mark>>()
+
+    /** For an editor's colouring: the names this parser read as something other than plain names, in source order. */
+    val marks: List<Mark> get() = marked.map { it.second }
+
+    private fun mark(span: SourceSpan, kind: MarkKind) {
+        if (span.start.line > 0) marked += (pos - 1) to Mark(span, kind)
+    }
+
+    /** Takes the name at the cursor as a contextual word. */
+    private fun word(): Token { val t = advance(); mark(t.span, MarkKind.WORD); return t }
+
+    /** Takes the name being declared: of a type, or of a function. */
+    private fun declared(kind: MarkKind): String { val t = expect(IDENT); mark(t.span, kind); return t.text }
     private val errors: MutableList<ParseError> = mutableListOf()
 
     companion object {
@@ -405,7 +437,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         val vis = parseVisibility()
         // `pure fn`: no effect on the world outside what it is given. A word only here.
         if (at(IDENT) && peek().text == "pure" && at(FN, 1)) {
-            val t = advance()
+            val t = word()
             return parseFunctionOrPropertyOrSubscriptDecl(docComment, annotations + Annotation(t.span, "pure", emptyList()), vis)
         }
 
@@ -563,7 +595,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         }
 
         // Operator overloading: fn +(other: T) → T  inside class/struct body
-        val name = tryParseOperatorName() ?: expect(IDENT).text
+        val name = tryParseOperatorName() ?: declared(MarkKind.FUNCTION)
         val typeParams = if (at(LT)) parseTypeParams() else emptyList()
 
         return when {
@@ -629,7 +661,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         val examples = mutableListOf<Example>()
         while (atClause(FUNCTION_CLAUSES)) {
             val from = peek().span
-            val word = advance().text
+            val word = word().text
             if (word == "example" && at(NEWLINE)) {
                 // The block form: statements, and the last line is the condition.
                 expectNewline()
@@ -675,7 +707,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         var decreases: Contract? = null
         while (atClause(LOOP_CLAUSES)) {
             val from = peek().span
-            val word = advance().text
+            val word = word().text
             val e = parseExpr()
             if (word == "invariant") invariants += Contract(spanFrom(from), e)
             else if (decreases == null) decreases = Contract(spanFrom(from), e)
@@ -720,7 +752,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         // `get` and `set` are words only here: a `get` alone on its line opens the getter block.
         if (at(IDENT) && peek().text == "get" && at(NEWLINE, 1)) {
             // Explicit get/set blocks
-            advance() // get
+            word() // get
             expectNewline()
             expectIndent("get")
             clauses = parseClauses()
@@ -728,7 +760,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             expectDedent()
             setter = if (at(IDENT) && peek().text == "set" && at(LPAREN, 1)) {
                 val setStart = peek().span
-                advance() // set
+                word() // set
                 expect(LPAREN)
                 val paramName = expect(IDENT).text
                 expect(RPAREN)
@@ -807,7 +839,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun tryParseClassMember(): Decl? {
         if (atClause(setOf("invariant", "requires"))) {
             val from = peek().span
-            val word = advance().text
+            val word = word().text
             val condition = parseExpr()
             if (!at(DEDENT) && !at(EOF)) expectNewline()
             // `requires p` in the body of a class is the precondition of its constructor.
@@ -827,14 +859,14 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         // `pure fn`, `static fn`, `override fn`: each is a word only in front of `fn`, so it stays
         // usable as a name elsewhere. They reach the tree as annotations.
         while (at(IDENT) && peek().text in FN_MODIFIERS && (at(FN, 1) || (at(IDENT, 1) && peek(1).text in FN_MODIFIERS))) {
-            val t = advance()
+            val t = word()
             annotations += Annotation(t.span, t.text, emptyList())
         }
 
         // `model → T` followed by an indented body: what the object is, for its contracts. `model`
         // is a word only at the start of such a line. It reaches the tree as a computed property.
         if (at(IDENT) && peek().text == "model" && at(ARROW, 1)) {
-            val t = advance()
+            val t = word()
             return parseComputedPropertyBody(t.span, doc, annotations + Annotation(t.span, "model", emptyList()), Visibility.PUBLIC, "model")
         }
 
@@ -862,7 +894,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseAssocTypeDecl(): Decl {
         val start = peek().span
         expect(TYPE)
-        val name = expect(IDENT).text
+        val name = declared(MarkKind.TYPE)
         val bound = if (at(COLON)) {
             advance()
             parseType()
@@ -889,7 +921,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseClassDecl(docComment: String?, annotations: List<Annotation>, vis: Visibility): Decl {
         val start = peek().span
         expect(CLASS)
-        val name = expect(IDENT).text
+        val name = declared(MarkKind.TYPE)
         val typeParams = if (at(LT)) parseTypeParams() else emptyList()
         val ctorParams = if (at(LPAREN)) {
             advance()
@@ -930,7 +962,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseStructDecl(docComment: String?, annotations: List<Annotation>, vis: Visibility): Decl {
         val start = peek().span
         expect(STRUCT)
-        val name = expect(IDENT).text
+        val name = declared(MarkKind.TYPE)
         val typeParams = if (at(LT)) parseTypeParams() else emptyList()
         val ctorParams = if (at(LPAREN)) {
             advance()
@@ -956,7 +988,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseRecordDecl(docComment: String?, annotations: List<Annotation>, vis: Visibility): Decl {
         val start = peek().span
         expect(RECORD)
-        val name = expect(IDENT).text
+        val name = declared(MarkKind.TYPE)
         val typeParams = if (at(LT)) parseTypeParams() else emptyList()
         val ctorParams = if (at(LPAREN)) {
             advance()
@@ -982,7 +1014,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseInterfaceDecl(docComment: String?, annotations: List<Annotation>, vis: Visibility): Decl {
         val start = peek().span
         expect(INTERFACE)
-        val name = expect(IDENT).text
+        val name = declared(MarkKind.TYPE)
         val typeParams = if (at(LT)) parseTypeParams() else emptyList()
         val superTypes = if (at(COLON)) {
             advance()
@@ -1000,7 +1032,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         val start = peek().span
         expect(SEALED)
         expect(CLASS)
-        val name = expect(IDENT).text
+        val name = declared(MarkKind.TYPE)
         val typeParams = if (at(LT)) parseTypeParams() else emptyList()
         val superTypes = if (at(COLON)) {
             advance()
@@ -1020,7 +1052,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     private fun parseSealedVariant(): SealedVariant {
         val start = peek().span
-        val name = expect(IDENT).text
+        val name = declared(MarkKind.TYPE)
         val params = if (at(LPAREN)) {
             advance()
             val ps = if (!at(RPAREN)) parseConstructorParamList() else emptyList()
@@ -1034,7 +1066,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseEnumDecl(docComment: String?, annotations: List<Annotation>, vis: Visibility): Decl {
         val start = peek().span
         expect(ENUM)
-        val name = expect(IDENT).text
+        val name = declared(MarkKind.TYPE)
         val rawType = if (at(COLON)) {
             advance()
             parseType()
@@ -1086,7 +1118,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseTypeAliasDecl(annotations: List<Annotation>, vis: Visibility): Decl {
         val start = peek().span
         expect(TYPE)
-        val name = expect(IDENT).text
+        val name = declared(MarkKind.TYPE)
         val typeParams = if (at(LT)) parseTypeParams() else emptyList()
         expect(ASSIGN)
         val aliasedType = parseType()
@@ -1231,7 +1263,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     private fun parseTypeParam(): TypeParam {
         val start = peek().span
-        val name = expect(IDENT).text
+        val name = declared(MarkKind.TYPE)
         val bound = if (at(COLON)) {
             advance()
             parseType()
@@ -1470,6 +1502,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseNamedType(): NamedTypeNode {
         val start = peek().span
         val name = parseQualifiedName()
+        mark(name.span, MarkKind.TYPE)
         val typeArgs = if (at(LT)) {
             advance()
             val args = mutableListOf<TypeNode>()
@@ -1563,7 +1596,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             at(YIELD) -> parseYieldStmt()
             atAssert() -> {
                 val start = peek().span
-                advance()
+                word()
                 val condition = parseExpr()
                 expectNewline()
                 AssertStmt(spanFrom(start), condition)
@@ -1825,7 +1858,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseCaptureItem(): CaptureItem {
         val start = peek().span
         val isCopy = at(IDENT) && peek().text == "copy" && at(IDENT, 1)
-        if (isCopy) advance() // copy
+        if (isCopy) word() // copy
         val name = expect(IDENT).text
         return CaptureItem(isCopy, name, spanFrom(start))
     }
@@ -1834,13 +1867,13 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseIterable(): Expr {
         val start = peek().span
         val e = parseExpr()
-        if (at(IDENT) && peek().text == "par") { advance(); return ParExpr(spanFrom(start), e) }
+        if (at(IDENT) && peek().text == "par") { word(); return ParExpr(spanFrom(start), e) }
         return e
     }
 
     private fun parseParallelStmt(): Stmt {
         val start = peek().span
-        advance() // parallel
+        word() // parallel
         expectNewline()
         expectIndent("parallel")
         val body = parseStmtList()
@@ -1896,7 +1929,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         return when {
             // `after`, `default` and `from` are words only here: anywhere else they are names.
             at(IDENT) && peek().text == "after" && !(at(IDENT, 1) && peek(1).text == "from") -> {
-                advance() // after
+                word() // after
                 val duration = parseDurationLit()
                 expect(COLON)
                 expectNewline()
@@ -1906,7 +1939,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 AfterSelectArm(spanFrom(start), duration, body)
             }
             at(IDENT) && peek().text == "default" && at(COLON, 1) -> {
-                advance() // default
+                word() // default
                 expect(COLON)
                 expectNewline()
                 expectIndent("default arm")
@@ -1916,7 +1949,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             }
             at(IDENT) || at(UNDERSCORE) -> {
                 val binding = if (at(UNDERSCORE)) { advance(); null } else advance().text
-                if (at(IDENT) && peek().text == "from") advance()
+                if (at(IDENT) && peek().text == "from") word()
                 else { errors += ParseError.UnexpectedToken(peek().kind, peek().text, "`from` and a channel: `value from channel:`", peek().span) }
                 val channel = parseExpr()
                 expect(COLON)
@@ -2152,7 +2185,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     }
 
     private fun tryParseAssignOp(): AssignOp? {
-        if (atDivAssign()) { advance(); advance(); return AssignOp.INT_DIV_ASSIGN }
+        if (atDivAssign()) { word(); advance(); return AssignOp.INT_DIV_ASSIGN }
         return when (peek().kind) {
             ASSIGN -> { advance(); AssignOp.ASSIGN }
             PLUS_ASSIGN -> { advance(); AssignOp.PLUS_ASSIGN }
@@ -2446,7 +2479,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 at(INT_DIV) || atDivWord() -> BinaryOp.INT_DIV
                 else -> BinaryOp.MOD
             }
-            advance()
+            if (atDivWord()) word() else advance()
             val right = parseUnaryExpr()
             left = BinaryExpr(spanFrom(start), op, left, right)
         }
@@ -2868,7 +2901,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     private fun parseQuantifierExpr(op: QuantifierOp): Expr {
         val start = peek().span
-        advance() // ∀/∃/∑/∏
+        if (at(IDENT)) word() else advance() // ∀/∃/∑/∏, or the word
 
         // Sum/product of iterable: ∑ expr or ∏ expr (no binding/in)
         if ((op == QuantifierOp.SUM || op == QuantifierOp.PRODUCT) && !at(IDENT) && !at(LPAREN)) {
