@@ -56,7 +56,7 @@ tests/performance/run.py        # time 19 problems in Nordvest, C and Java (not 
 - **Rebuild the JAR after any change to the compiler, the C runtime or `stdlib/std/`.** `./nv` runs the fat JAR, and the runtime and library travel inside it. `./gradlew build` does not build it.
 - **The caches key on the compiler build.** `nv run` and `nv build` cache IR in `./.nv-cache/`, and the compiled runtime lives in a per-user cache directory (`~/Library/Caches/nordvest`, `$XDG_CACHE_HOME/nordvest` or `%LOCALAPPDATA%\nordvest`). Both are rebuilt when the JAR changes. If a result looks stale anyway, `rm -rf .nv-cache`.
 
-The IntelliJ plugin is a Gradle build of its own that includes this one and links the `compiler` project (same Gradle version): `cd ide/nv-intellij && ./gradlew runIde | test | buildPlugin`. Its tests run the plugin in a headless IDE; run them after changing anything in `nv.compiler.editor`, the lexer's tolerant mode, `Symbols` or `Outline`.
+The IntelliJ plugin is a Gradle build of its own that includes this one and links the `compiler` project (same Gradle version): `cd ide/nv-intellij && ./gradlew runIde | test | buildPlugin`. Its debugger (`debug/`) builds with `nv build -g` and drives `lldb-dap` by the Debug Adapter Protocol, loading `nv_lldb.py`; `NordvestDebuggerTest` runs a session with the real `./nv`, so build the fat JAR first. Its tests run the plugin in a headless IDE; run them after changing anything in `nv.compiler.editor`, the lexer's tolerant mode, `Symbols` or `Outline`.
 
 ## Architecture
 

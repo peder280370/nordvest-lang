@@ -46,7 +46,7 @@ Open:
 - `example` clauses for the library modules that touch files, the clock, processes and chance. (The others have them: `nv test --std` runs 148.)
 - Language server: rename, inlay hints, a workspace index.
 - IntelliJ: rename, usages across files, inlay hints.
-- A debugger in the IntelliJ plugin itself: breakpoints in `.nv` files and a Debug action that builds with `-g` and drives `lldb-dap`. Today breakpoints cannot be set in the IDE; `nv debug` opens lldb in a terminal.
+- The IntelliJ debugger (breakpoints, stepping, variables through `lldb-dap`) does not yet debug `nv test`, takes watches in lldb's C syntax, and gives the program no keyboard input.
 - A VS Code extension.
 
 **M10 Proofs.** Done: `nv prove` writes pure functions as Lean 4 and Lean proves their contracts; library classes are reasoned about through their models; and the body of a class is proved against its model, which covers every method of `Stack`, `Queue` and `Set`.

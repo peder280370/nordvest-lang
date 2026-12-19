@@ -632,12 +632,14 @@ program, which must exit with 0.
   typed), errors with quick fixes, hover, go to declaration (the library
   included), usages in the file, completion, formatting, structure view,
   symbol index, one inspection, run configurations, an Enter key that
-  indents after a line that opens a block. 22 tests in a headless
+  indents after a line that opens a block, and a debugger: breakpoints in
+  .nv files, stepping, frames, variables and evaluation, by building with
+  -g and driving lldb-dap (not for nv test; expressions in lldb's C
+  syntax). 25 tests in a headless
   IDE pass (cd ide/nv-intellij && ./gradlew test); not all of it has been
   tried by hand in a window.
   Not there: rename, usages across files, inlay hints, a VS Code extension.
-  Debugging in the IDE goes through lldb-dap (see the plugin's README); the
-  plugin has no debugger integration of its own.
+  The debugger has been run in the headless test only, not by hand.
 
 
 PLATFORMS

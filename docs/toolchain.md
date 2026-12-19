@@ -87,6 +87,7 @@ The plugin in [`ide/nv-intellij/`](../ide/nv-intellij/) contains the compiler an
 - **Colouring** by the compiler's own lexer, and by meaning once the file is analysed: types, functions, and contextual words such as `requires`.
 - **Errors with quick fixes, hover, go to declaration, usages in the file, completion and formatting**, all from the compiler.
 - **Run and test configurations** with gutter icons.
+- **A debugger**: breakpoints in `.nv` files, stepping, frames, variables and evaluation. Debug builds with `nv build -g` and drives `lldb-dap`, which must be installed (Xcode's command line tools or LLVM).
 - **Structure View**, **Go to Symbol** and **Go to Class**, from the compiler's outline, members included.
 - **An inspection with a quick fix** that turns an ASCII operator into its symbol.
 - Bracket matching, a `//` commenter, and an Enter key that knows about indentation.

@@ -73,6 +73,6 @@ The plugin is a Gradle build of its own. It includes the root build and links th
 ```bash
 cd ide/nv-intellij
 ./gradlew runIde         # a sandboxed IntelliJ with the plugin
-./gradlew test           # in a headless IDE; 22 pass
+./gradlew test           # in a headless IDE; 25 pass
 ./gradlew buildPlugin    # a distributable ZIP
 ```

@@ -79,6 +79,7 @@ The table is the compiler's (`Symbols` in `compiler/…/lexer/Symbols.kt`), so o
 | **Reformat Code** | `nv fmt`. A file with syntax errors is left as it is |
 | **Structure view** | Declarations with their members, invariants and laws |
 | **Go to Symbol / Go to Class** | Across the project, members included |
+| **Debugger** | Breakpoints, stepping, variables, evaluate: see Debugging |
 | **Inspection** | An ASCII operator where there is a symbol, with a fix |
 
 Not there: rename, Find Usages across files (uses are known within one file and what it imports), inlay hints. Files that a file imports are read from disk, so save an imported file to see its changes elsewhere.
@@ -88,6 +89,24 @@ Not there: rename, Find Usages across files (uses are known within one file and 
 Two configuration types under **Run › Edit Configurations › Nordvest**: **nv run** and **nv test**. A ▶ appears in the gutter beside `fn main` and beside each `@test` function.
 
 These start the `nv` command: the one set in the settings, else `./nv` at the top of the project, else `nv` in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `~/.local/bin` or `~/bin`.
+
+### Debugging
+
+Click in the gutter of a `.nv` file to set a breakpoint, then start Debug: from the ▶ beside `fn main` (**Debug 'main'**), or with the Debug button on an **nv run** configuration.
+
+| | |
+|---|---|
+| Breakpoints | On lines, one a line, with an optional condition |
+| Stepping | Step over, into and out; resume; pause; run to cursor |
+| Frames | Every thread's stack; frames of the runtime, which have no source here, are grey |
+| Variables | Values as Nordvest writes them (`[1, 2, 3]`, `"abc"`), with elements and fields as children |
+| Evaluate and watches | Rest the mouse on a name, or type an expression |
+| Panics | The program stops where it panicked, with the message in the console and the variables still there. A panic that the program catches (`panicMessage`, a claim being shrunk) stops too: resume |
+| Console | What the program prints |
+
+Limits: expressions (watches, conditions, Evaluate) are in lldb's C syntax, not Nordvest's, so `sum + x` works and `xs.len()` does not. The program cannot read from the keyboard while debugged. Lambdas have no debug information. **nv test** configurations cannot be debugged yet.
+
+Debug needs `lldb-dap`: it comes with Xcode's command line tools and with LLVM, and is looked for there; its path can be set in the settings.
 
 ### Editing
 
@@ -116,7 +135,8 @@ This is a Gradle build of its own, so run `./gradlew` from this directory. It in
 
 | Setting | Default | |
 |---|---|---|
-| nv command for Run and Test | *(looked for, see Running)* | Not needed for editing |
+| nv command for Run, Test and Debug | *(looked for, see Running)* | Not needed for editing |
+| lldb-dap for Debug | *(looked for)* | |
 | Turn ASCII operators into symbols as they are typed | On | |
 
 ## How it is put together
@@ -131,6 +151,7 @@ src/main/kotlin/nv/intellij/
 ├── editor/        Symbol input, Enter handler, bracket matcher, commenter
 ├── inspections/   ASCII operator → symbol
 ├── run/           Run configurations, gutter icons
+├── debug/         Breakpoints and the debug process over lldb-dap
 └── settings/
 ```
 
@@ -151,15 +172,11 @@ Two things follow from having the compiler inside. The plugin analyses with the 
 
 The editor re-lexes from a little before each edit, not from the top, and may start only where that gives the same tokens. `PieceScanner` marks those places (the start of a line outside any string, bracket or `@c` block) and `NordvestLexer` reports them as state 0. `EditorSupportTest` in the compiler's tests checks, on every conformance program, example and library module, that scanning afresh from such a place gives the pieces a full scan gives.
 
-### Debugging
+### The debugger
 
-The plugin has no debugger of its own. A program built with `nv build -g` carries DWARF for lines, variables and types, so any lldb front end can debug it, and `lldb-dap` (shipped with LLVM and with Xcode's command line tools: `xcrun -f lldb-dap`) speaks the Debug Adapter Protocol. A DAP client in the IDE, such as the one in the LSP4IJ plugin, can therefore set breakpoints in `.nv` files. Give it:
+Debug builds the program with `nv build -g` into a temporary directory and starts `lldb-dap` (lldb's adapter for the Debug Adapter Protocol), which the plugin talks to over its standard input and output; no other plugin is involved. `debug/DapClient.kt` is the protocol, `NordvestDebugProcess.kt` turns the IDE's questions into requests and the adapter's events into what the session shows, and `NordvestDebugRunner.kt` builds and finds the tools. lldb loads `nv_lldb.py` (the path `nv debug --script` prints), which is what makes a string read as a string and an array as its elements.
 
-- the adapter command: the path of `lldb-dap`;
-- `*.nv` as a file type in which breakpoints may be set;
-- a launch configuration with `"program"` set to the binary built with `-g`, and `"initCommands": ["command script import \"<path>\""]`, where `<path>` is what `nv debug --script` prints. That script makes values appear as Nordvest writes them.
-
-What has been checked is the protocol: a test client driving `lldb-dap` this way stops at a breakpoint in a `.nv` file and receives the variables, with array elements as children. The setup inside the IDE has not been tried yet. Expect the variables view to show an address before each reference value, watches to take C syntax, and one breakpoint per line.
+`NordvestDebuggerTest` runs a whole session in a headless IDE with the real `nv` and `lldb-dap`: stop at a breakpoint, read the variables, evaluate, step, resume, run to the end; and stop at a panic. It skips itself where `nv.jar` or `lldb-dap` is missing.
 
 ## Not done
 
@@ -169,5 +186,5 @@ What has been checked is the protocol: a test client driving `lldb-dap` this way
 | Inlay hints for inferred types | The types are in the analysis; only the plugin side is missing |
 | Completion by scope, and of library names not yet used in the file | The analysis to report scopes; today every name written in the file is offered |
 | Unsaved changes in imported files | The compiler to be given open documents, not only paths |
-| Breakpoints and a Debug action in the IDE | Planned in the plugin itself (`docs/PLAN.txt`, M9): a breakpoint type for `.nv` and a debug process over `lldb-dap`. Until then see Debugging |
+| Debugging `@test` functions; Nordvest syntax in watches; keyboard input to a debugged program | See Debugging |
 | Marketplace publication | |

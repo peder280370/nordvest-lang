@@ -15,6 +15,7 @@
                 comments, go to declaration, usages in the file, completion, Reformat Code</li>
             <li>Structure view, Go to Symbol and Go to Class</li>
             <li>Run and test configurations with gutter ▶ icons</li>
+            <li>Debug: breakpoints, stepping, variables and evaluation, through lldb</li>
         </ul>
     ]]></description>
 
@@ -119,6 +120,9 @@
         <!-- ── Run configurations ─────────────────────────────────────────── -->
         <configurationType
             implementation="nv.intellij.run.NordvestRunConfigurationType"/>
+
+        <programRunner implementation="nv.intellij.debug.NordvestDebugRunner"/>
+        <xdebugger.breakpointType implementation="nv.intellij.debug.NordvestLineBreakpointType"/>
 
         <runLineMarkerContributor
             language="Nordvest"

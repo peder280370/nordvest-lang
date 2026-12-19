@@ -17,6 +17,8 @@ class NordvestSettings : PersistentStateComponent<NordvestSettings.State> {
         var nvBinaryPath: String = "",
         /** `->` becomes `→` as it is typed, and so on for the operators that can only be one symbol. */
         var replaceAsciiOperators: Boolean = true,
+        /** `lldb-dap`, which Debug drives. Empty: looked for where Xcode, Homebrew or a Linux package puts it. */
+        var lldbDapPath: String = "",
     )
 
     private var myState = State()

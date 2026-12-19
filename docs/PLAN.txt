@@ -202,20 +202,18 @@ M9  Tooling
     compiler and starts no server; semantic tokens and document symbols.
     - LSP: rename, inlay hints, a workspace index.
     - IntelliJ: rename, usages across files, inlay hints. VS Code extension.
-    - IntelliJ debugger (decided 2026-12-19: in the plugin itself, not left
-      to a separate DAP client, so that it needs no other plugin and works
-      in Community). What it takes:
-        a line breakpoint type for .nv files (the gutter refuses the click
-        today); a Debug action beside Run and on the gutter icons, which
-        builds with `nv build -g`; a debug process that starts lldb-dap and
-        speaks the Debug Adapter Protocol to it, loading nv_lldb.py (`nv
-        debug --script`) so that values read as Nordvest writes them;
-        frames, variables with children, stepping, evaluate.
-      Open points: finding lldb-dap (Xcode's tools, LLVM on Linux; Windows
-      waits until programs link and run there at all); watches take C syntax until the
-      script gives an expression evaluator; lambdas have no debug
-      information; one breakpoint per line. A test that drives a
-      breakpoint in a headless IDE, skipped where lldb-dap is missing.
+    Done 2026-12-19: a debugger in the IntelliJ plugin itself (no separate
+    DAP client): a line breakpoint type for .nv, Debug on an "nv run"
+    configuration and beside `fn main`, which builds with `nv build -g`
+    and drives lldb-dap with nv_lldb.py loaded; frames of every thread,
+    variables with children, stepping, run to cursor, evaluate, hover; a
+    panic stops the program where it happened.
+    A test runs a whole session in a headless IDE.
+    - IntelliJ debugger, open: debugging `nv test` (needs a way to build
+      the test runner with -g); watches and conditions in Nordvest syntax
+      (today lldb's C syntax); keyboard input to the debugged program;
+      lambdas have no debug information; Windows
+      waits until programs link and run there at all.
 
 M10 Proofs
     Done early: `nv prove` writes the pure functions of a file as Lean 4 and

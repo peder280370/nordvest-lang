@@ -4,6 +4,7 @@ import com.intellij.execution.ExecutorRegistry
 import com.intellij.execution.ProgramRunnerUtil
 import com.intellij.execution.RunManager
 import com.intellij.execution.configurations.ConfigurationTypeUtil
+import com.intellij.execution.executors.DefaultDebugExecutor
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.lineMarker.RunLineMarkerContributor
 import com.intellij.icons.AllIcons
@@ -35,7 +36,7 @@ class NordvestRunLineMarkerProvider : RunLineMarkerContributor() {
         return when {
             element.text == "main" && declares && lineText.startsWith("fn") ->
                 Info(AllIcons.RunConfigurations.TestState.Run, { "Run 'main'" },
-                    *launchActions(element, isTest = false))
+                    *launchActions(element, isTest = false), *launchActions(element, isTest = false, debug = true))
 
             declares && (lineText.startsWith("@test") || above == "@test") ->
                 Info(AllIcons.RunConfigurations.TestState.Run, { "Run test '${element.text}'" },
@@ -46,12 +47,12 @@ class NordvestRunLineMarkerProvider : RunLineMarkerContributor() {
     }
 
     /**
-     * Returns a single "Run" action that creates (or reuses) a [NordvestRunConfiguration]
-     * for the containing file and executes it via the default Run executor.
+     * One action that creates (or reuses) a [NordvestRunConfiguration] for the file and starts
+     * it: with Run, or with Debug.
      */
-    private fun launchActions(anchor: PsiElement, isTest: Boolean): Array<AnAction> {
-        val label = if (isTest) "Run Test" else "Run 'main'"
-        return arrayOf(object : AnAction(label, null, AllIcons.RunConfigurations.TestState.Run) {
+    private fun launchActions(anchor: PsiElement, isTest: Boolean, debug: Boolean = false): Array<AnAction> {
+        val label = if (isTest) "Run Test" else if (debug) "Debug 'main'" else "Run 'main'"
+        return arrayOf(object : AnAction(label, null, if (debug) AllIcons.Actions.StartDebugger else AllIcons.RunConfigurations.TestState.Run) {
             override fun actionPerformed(e: AnActionEvent) {
                 val project = anchor.project
                 val vFile   = anchor.containingFile?.virtualFile ?: return
@@ -77,7 +78,7 @@ class NordvestRunLineMarkerProvider : RunLineMarkerContributor() {
 
                 runManager.selectedConfiguration = settings
                 val executor = ExecutorRegistry.getInstance()
-                    .getExecutorById(DefaultRunExecutor.EXECUTOR_ID) ?: return
+                    .getExecutorById(if (debug) DefaultDebugExecutor.EXECUTOR_ID else DefaultRunExecutor.EXECUTOR_ID) ?: return
                 ProgramRunnerUtil.executeConfiguration(settings, executor)
             }
         })
