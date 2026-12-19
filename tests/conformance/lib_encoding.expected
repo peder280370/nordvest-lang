@@ -1,0 +1,18 @@
+Tm9yZHZlc3Qg4oiA
+-_--
+Nordvest ∀
+base64: '!' at index 2 is not a Base64 digit
+deadbeef
+[202, 254]
+true
+MZXW6YTBOI======
+true
+bl%C3%A5b%C3%A6r%20%26%20fl%C3%B8te%2F1
+blåbær & fløte/1
+percent: the '%' at index 2 is not followed by two digits
+[110, 195, 169]
+utf-8: the character at index 1 is cut short
+[97, 55357, 56832]
+hi
+true
+Hex.encode requires isBytes(bytes) (line 243)

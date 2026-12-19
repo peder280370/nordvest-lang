@@ -98,7 +98,7 @@ class OutlineEntry(
     }
 
     fun onlyPub(): OutlineEntry = OutlineEntry(kind, name, line, signature, pub, pure, doc, rawDoc, clauses,
-        members.filter { it.pub || it.kind in setOf("case", "invariant", "model") }.map { it.onlyPub() }, returns)
+        members.filter { it.pub || it.kind in setOf("case", "invariant", "requires", "model") }.map { it.onlyPub() }, returns)
 }
 
 class FileOutline(val path: String, val module: String?, val doc: DocComment?, val entries: List<OutlineEntry>) {
@@ -147,7 +147,9 @@ object Outline {
         // A doc comment reaches the parser only as the first thing in a file; anywhere else the lexer keeps it with the comments.
         val docs = tokens.filter { it.kind == TokenKind.DOC_COMMENT }.associate { it.span.end.line to it.text } +
             lexer.comments.filter { it.text.startsWith("/**") && it.ownLine }.associate { it.line + it.text.count { c -> c == '\n' } to it.text }
-        return Builder(source.lines(), docs).file(file, path)
+        // The lines that end with a bracket still open are the lexer's to say: it knows that the
+        // last `[` of `[0, n[` closes the interval, which the characters alone do not show.
+        return Builder(source.lines(), docs, lexer.openLines).file(file, path)
     }
 
     /** The outline of a library module such as `fs`, from the source packed with the compiler. */
@@ -160,7 +162,7 @@ object Outline {
     private val EXTERN = Regex("""@extern\([^)]*\)\s*""")
     private val CLAUSE = Regex("""^(requires|ensures|example)\b""")
 
-    private class Builder(val lines: List<String>, val docsByEndLine: Map<Int, String>) {
+    private class Builder(val lines: List<String>, val docsByEndLine: Map<Int, String>, val openAfter: Set<Int>) {
 
         fun line(n: Int) = lines.getOrElse(n - 1) { "" }
         fun indent(s: String) = s.length - s.trimStart().length
@@ -176,21 +178,11 @@ object Outline {
         fun header(head: Int): Pair<String, Int> {
             var n = head
             val sb = StringBuilder()
-            var depth = 0
             while (n <= lines.size) {
                 val l = code(line(n))
-                var inStr = false
-                var k = 0
-                while (k < l.length) {
-                    val c = l[k]
-                    if (c == '\\') { k += 2; continue }
-                    if (c == '"') inStr = !inStr
-                    else if (!inStr) { if (c == '(' || c == '[') depth++ else if (c == ')' || c == ']') depth-- }
-                    k++
-                }
                 if (sb.isNotEmpty()) sb.append(' ')
                 sb.append(l.trim())
-                if (depth <= 0) break
+                if (n !in openAfter) break
                 n++
             }
             return EXTERN.replace(sb.toString(), "").replace(Regex("\\(\\s+"), "(").replace(Regex(",?\\s+\\)"), ")").trim() to n
@@ -227,6 +219,7 @@ object Outline {
                 val l = line(n)
                 val t = l.trim()
                 if (t.isEmpty() || t.startsWith("//")) { n++; continue }
+                if (code(t) == "get" && out.isEmpty()) { n++; continue }      // a property with `get` and `set`: the getter's clauses open its block
                 if (indent(l) <= base || !CLAUSE.containsMatchIn(t)) break
                 val own = indent(l)
                 val sb = StringBuilder(code(t))
@@ -264,10 +257,11 @@ object Outline {
         fun decl(d: Decl): List<OutlineEntry> = when (d) {
             is FunctionDecl -> listOf(entry("fn", d.name, d, pub(d.visibility), d.annotations.any { it.name == "pure" }, d.requires.size + d.ensures.size + d.examples.size, ret = d.returnType))
             is FunctionSignatureDecl -> listOf(entry("fn", d.name, d, pub(d.visibility), d.annotations.any { it.name == "pure" }, d.requires.size + d.ensures.size + d.examples.size, ret = d.returnType))
-            is ComputedPropertyDecl -> listOf(entry(if (d.annotations.any { it.name == "model" }) "model" else "property", d.name, d, pub(d.visibility), ret = d.returnType))
-            is SubscriptDecl -> listOf(entry("subscript", if (d.isSetter) "[]=" else "[]", d, pub(d.visibility), ret = d.returnType))
+            is ComputedPropertyDecl -> listOf(entry(if (d.annotations.any { it.name == "model" }) "model" else "property", d.name, d, pub(d.visibility), d.annotations.any { it.name == "pure" }, d.requires.size + d.ensures.size + d.examples.size, ret = d.returnType))
+            is SubscriptDecl -> listOf(entry("subscript", if (d.isSetter) "[]=" else "[]", d, pub(d.visibility), d.annotations.any { it.name == "pure" }, d.requires.size + d.ensures.size + d.examples.size, ret = d.returnType))
             is FieldDecl -> listOf(entry("field", d.name, d, pub(d.visibility)))
             is InvariantDecl -> listOf(entry("invariant", "invariant", d, true))
+            is RequiresDecl -> listOf(entry("requires", "requires", d, true))
             is ClassDecl -> listOf(entry("class", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl)))
             is StructDecl -> listOf(entry("struct", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl)))
             is RecordDecl -> listOf(entry("record", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl)))

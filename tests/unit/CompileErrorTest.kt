@@ -17,8 +17,8 @@ class CompileErrorTest : NvCompilerTestBase() {
 
     // ── modules ────────────────────────────────────────────────────────────
 
-    @Test fun `importing a library module that has no implementation`() = rejects("std.csv is not available yet", """
-        import std.csv
+    @Test fun `importing a library module that has no implementation`() = rejects("std.toml is not available yet", """
+        import std.toml
 
         fn main()
             println(1)

@@ -64,7 +64,7 @@ object NordvestTokenTypes {
         "in", "is", "as",
         "throws", "throw", "try", "catch", "finally",
         "defer",
-        "go", "spawn", "select", "from", "after", "default",
+        "go", "spawn", "select",
         "async", "await", "yield",
         "weak", "unowned", "unsafe",
         "where", "get", "set", "by", "xor",

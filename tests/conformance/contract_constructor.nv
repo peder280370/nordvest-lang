@@ -1,0 +1,33 @@
+// `requires` in the body of a class, a struct or a record is the precondition of
+// its constructor: checked before the object exists, over the parameters, and
+// in a library too (an `invariant` there is not). A subclass checks its own and
+// then what its superclass requires.
+
+class Ratio(n: int, d: int)
+    requires d ≠ 0
+    var whole: int = n ÷ d          // may rely on the precondition
+
+    fn text() → str
+        → "{n}/{d}"
+
+class Unit(n: int, d: int) : Ratio
+    requires n == d
+
+struct Celsius(degrees: float)
+    requires degrees ≥ -273.15
+
+record Span(lo: int, hi: int)
+    requires lo ≤ hi
+    invariant hi - lo ≥ 0
+
+fn main()
+    let r = Ratio(7, 2)
+    println("{r.text()} {r.whole}")
+    println(Unit(3, 3).text())
+    println(Celsius(21.5).degrees)
+    println(Span(1, 4).hi)
+    println(panicMessage(() → Ratio(1, 0)) ?? "no panic")
+    println(panicMessage(() → Unit(1, 2)) ?? "no panic")
+    println(panicMessage(() → Unit(0, 0)) ?? "no panic")
+    println(panicMessage(() → Celsius(-300.0)) ?? "no panic")
+    println(panicMessage(() → Span(5, 1)) ?? "no panic")

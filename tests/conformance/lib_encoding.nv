@@ -1,0 +1,38 @@
+// std.encoding: bytes as text (Base64, Base32, hex, percent-encoding) and text
+// as bytes (UTF-8, UTF-16). A byte is an int in [0, 255]; decoders return a Result.
+
+import std.encoding
+
+fn main()
+    let data = "Nordvest ∀".bytes()
+    let b64 = Base64.encode(data)
+    println(b64)
+    println(Base64.encodeUrl([251, 255, 190]))
+    match Base64.decode(b64)
+        Ok(bytes): println(Utf8.decode(bytes) ?? "not UTF-8")
+        Err(m):    println(m)
+    match Base64.decode("ab!d")
+        Ok(bytes): println(bytes)
+        Err(m):    println(m)
+
+    println(Hex.encode([222, 173, 190, 239]))
+    println(Hex.decode("CAFE") ?? [])
+    println(Hex.decode("xyz").isErr())
+    println(Base32.encode("foobar".bytes()))
+    println(Base32.decode("MZXW6YTBOI======") == Ok("foobar".bytes()))
+
+    let q = Percent.encode("blåbær & fløte/1")
+    println(q)
+    println(Percent.decode(q) ?? "?")
+    match Percent.decode("50%")
+        Ok(s):  println(s)
+        Err(m): println(m)
+
+    println(Utf8.encode("né"))
+    match Utf8.decode([110, 195])
+        Ok(s):  println(s)
+        Err(m): println(m)
+    println(Utf16.encode("a😀"))
+    println(Utf16.decode([104, 105]) ?? "?")
+    println(isBytes([0, 255]) ∧ ¬isBytes([-1]))
+    println(panicMessage(() → Hex.encode([256])) ?? "no panic")

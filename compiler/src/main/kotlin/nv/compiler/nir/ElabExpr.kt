@@ -158,6 +158,9 @@ private fun Elaborator.ident(e: IdentExpr, expected: Ty?): X {
     if (name == "None" && expected?.head() is TNullable) return XNull(expected)
     if (autoload(name)) return ident(e, expected)
     if (name in poisoned) err(FOLLOWS_FROM_AN_ERROR, e.span)
+    if (ctorClause && cur.selfClass?.let { c -> c.fields.any { it.name == name } || name in c.properties || name in c.methods } == true)
+        err("a class's `requires` is checked before the object exists, so it can name the constructor's parameters and not '$name'; " +
+            "what must hold of the fields is an `invariant`", e.span)
     undefined("name", name, e.span)
 }
 

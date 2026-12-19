@@ -41,7 +41,7 @@ sealed class LexerError(
     class UnterminatedString(
         location: SourceLocation,
     ) : LexerError(
-        "Unterminated string literal",
+        "Unterminated string literal: a string ends on the line it starts on. Write a line break as `\\n`, or put text of several lines in a raw string, `r\"\"\"…\"\"\"`",
         location,
     )
 

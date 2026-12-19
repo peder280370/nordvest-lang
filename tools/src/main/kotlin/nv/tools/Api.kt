@@ -53,7 +53,7 @@ internal fun cmdApi(args: List<String>) {
         val w = search.lowercase()
         val hits = everything(lib).filter { f ->
             w in f.entry.name.lowercase() || w in f.entry.doc?.summary.orEmpty().lowercase() || f.entry.doc?.names("aka").orEmpty().any { w in it.lowercase() }
-        }.filter { it.entry.kind != "case" && it.entry.kind != "invariant" }
+        }.filter { it.entry.kind != "case" && it.entry.kind != "invariant" && it.entry.kind != "requires" }
         if (json) println("{\"version\":1,\"matches\":[${hits.joinToString(",") { "\n  {\"module\":${Outline.str("std." + it.module)},\"symbol\":${Outline.str(it.qualified)},\"entry\":${Outline.json(it.entry)}}" }}\n]}")
         else {
             val width = hits.maxOfOrNull { ("std." + it.module + "." + it.qualified).length } ?: 0
@@ -81,7 +81,7 @@ internal fun cmdApi(args: List<String>) {
     val hits = (if (lib.any { it.first == module }) all.filter { it.module == module && it.qualified == name.substringAfter('.') } else emptyList())
         .ifEmpty { all.filter { it.qualified == name } }
         .ifEmpty { all.filter { it.entry.name == name } }
-        .filter { it.entry.kind != "invariant" }
+        .filter { it.entry.kind != "invariant" && it.entry.kind != "requires" }
     if (hits.isEmpty()) {
         System.err.println("nv api: the library has no module or public declaration named '$what'; try `nv api --search ${what.substringAfterLast('.')}`")
         System.exit(1)

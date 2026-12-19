@@ -1,0 +1,9 @@
+7/2 3
+3/3
+21.5
+4
+Ratio requires d ≠ 0 (line 7)
+Unit requires n == d (line 14)
+Unit requires d ≠ 0 (line 7)
+Celsius requires degrees ≥ -273.15 (line 17)
+Span requires lo ≤ hi (line 20)

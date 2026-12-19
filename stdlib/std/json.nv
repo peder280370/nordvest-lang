@@ -81,6 +81,8 @@ pub class Json(pub raw: str)
      * aka: loads, decode, fromJson, deserialize
      */
     pub static fn parse(s: str) → Result<Json>
+        example Json.parse("[1, 2]").isOk()
+        example Json.parse("[1,").isErr()
         match _parse(s)
             Ok(text): → Ok(Json(text))
             Err(e): → Err(e)
@@ -91,6 +93,7 @@ pub class Json(pub raw: str)
 
     /** A JSON number from an int. */
     pub static fn ofInt(n: int) → Json
+        example Json.ofInt(3).toString() == "3"
         → Json(makeInt(n))
 
     /** A JSON number from a float. */

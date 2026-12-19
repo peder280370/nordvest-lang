@@ -16,12 +16,17 @@ module std.string
 
 /** The integer a string spells, or 0 if it does not spell one. Use s.toInt() to tell the two apart. */
 @extern(fn: "nv_str_parse_int")   pub fn parseInt(s: str) → int
+    example parseInt("42") == 42
+    example parseInt("x") == 0
 /** The number a string spells, or 0.0. */
 @extern(fn: "nv_str_parse_float") pub fn parseFloat(s: str) → float
 /** Characters start up to, not including, end. */
 @extern(fn: "nv_str_slice")       pub fn slice(s: str, start: int, end: int) → str
+    example slice("hello", 1, 3) == "el"
 /** Index of the first occurrence, or -1. */
 @extern(fn: "nv_str_index_of")    pub fn indexOf(s: str, needle: str) → int
+    example indexOf("hello", "l") == 2
+    example indexOf("hello", "z") == -1
 /** True if needle occurs in s. */
 @extern(fn: "nv_str_contains")    pub fn contains(s: str, needle: str) → bool
 /** True if s begins with prefix. */
@@ -36,15 +41,19 @@ module std.string
 @extern(fn: "nv_str_trim")        pub fn trim(s: str) → str
 /** Every occurrence of old replaced. */
 @extern(fn: "nv_str_replace")     pub fn replace(s: str, old: str, new: str) → str
+    example replace("a-b-c", "-", "+") == "a+b+c"
 /** s written n times in a row. */
 @extern(fn: "nv_str_repeat")      pub fn repeat(s: str, n: int) → str
+    example repeat("ab", 3) == "ababab"
 
 /** The parts joined with a separator between them. */
 pub fn join(parts: [str], sep: str) → str
+    example join(["a", "b"], ", ") == "a, b"
     → parts.join(sep)
 
 /** The template with each `\{}` replaced by the next argument. Extra placeholders stay as they are. */
 pub fn format(template: str, args: [str]) → str
+    example format("\{} of \{}", ["1", "2"]) == "1 of 2"
     let parts = template.split("\{}")
     var out = ""
     var i = 0

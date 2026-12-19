@@ -34,6 +34,7 @@ pub struct Duration(pub ms: int)
 
     /** A duration of n seconds, to the millisecond. */
     pub static fn seconds(n: float) → Duration
+        example Duration.seconds(1.5).toMs() == 1500
         → Duration((n * 1000.0).toInt())
 
     /** A duration of n minutes, to the millisecond. */
@@ -58,6 +59,7 @@ pub struct Duration(pub ms: int)
 
     /** Milliseconds as "250ms" below one second, seconds as "1.5s" from there. */
     pub fn toString() → str
+        example Duration.millis(250).toString() == "250ms"
         if ms < 1000
             → "{ms}ms"
         → "{ms / 1000.0}s"

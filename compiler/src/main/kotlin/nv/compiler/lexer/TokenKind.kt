@@ -15,7 +15,7 @@ enum class TokenKind {
     IN, IS, AS,
     THROWS, THROW, TRY, CATCH, FINALLY,
     DEFER,
-    SPAWN, SELECT, FROM, AFTER, DEFAULT,
+    SPAWN, SELECT,
     YIELD,
     /** The raw text of an `@c` or `@cpp` block, indentation removed. */
     C_SOURCE,
@@ -201,9 +201,6 @@ val KEYWORDS: Map<String, TokenKind> = mapOf(
     "defer"     to TokenKind.DEFER,
     "spawn"     to TokenKind.SPAWN,
     "select"    to TokenKind.SELECT,
-    "from"      to TokenKind.FROM,
-    "after"     to TokenKind.AFTER,
-    "default"   to TokenKind.DEFAULT,
     "yield"     to TokenKind.YIELD,
     "weak"      to TokenKind.WEAK,
     "unowned"   to TokenKind.UNOWNED,

@@ -37,7 +37,7 @@ Options of `nv build` (the last two also apply to `run` and `test`):
 |---|---|
 | `nv check path… [--json]` | Reports errors without building. A directory means every `.nv` file in it. Also lists each `todo()` with the type its place needs. |
 | `nv explain [code]` | Describes an error code such as `type-mismatch`, with a wrong program and the right one. Without a code, lists them all. |
-| `nv test [path]` | Runs `@test` functions, `example` clauses and laws, and compile-checks other files. Output is TAP. |
+| `nv test [path]` | Runs `@test` functions, `example` clauses and laws, and compile-checks other files. Output is TAP. `nv test --std [module…]` runs the `example` clauses of the library. |
 | `nv prove file.nv [--emit] [--assumptions] [--json]` | Proves the contracts of the pure functions with Lean 4. `--emit` prints the Lean; `--assumptions` lists what each proof relied on. Needs `elan`. See [Contracts and proofs](proofs.md). |
 
 With `--json`, each error from `nv check` has a code, a span, the types expected and found, and fixes as text edits.

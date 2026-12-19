@@ -1,0 +1,5 @@
+6 7 4
+Grid.[] requires 0 ≤ x ∧ x < w (line 28)
+Grid.[]= requires 0 ≤ x ∧ x < w ∧ 0 ≤ y ∧ y < h (line 38)
+Grid.set:zoom requires z ≠ 0 (line 23)
+Grid.set:zoom invariant scale ≥ 1 (line 11)

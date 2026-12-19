@@ -15,7 +15,7 @@ Ask the compiler before guessing. Each of these answers in well under a second.
 | `nv api` | The library's modules. `nv api fs` lists a module, `nv api Path.readText` gives one declaration with its doc comment and contracts, `nv api --search upper` looks through all of them |
 | `nv example` | Small programs that are known to run, by feature: `nv example loop invariant`, or `nv example contract_old` by name. Each comes with what it prints |
 | `nv outline <path> [--json]` | The declarations of a file or directory without their bodies: signatures, contracts, and the first sentence of each doc comment. `--pub` leaves out what is private |
-| `nv test [path]` | Runs `@test` functions, `example` clauses and laws |
+| `nv test [path]` | Runs `@test` functions, `example` clauses and laws. `nv test --std [module]` runs the examples of the library |
 | `nv prove file.nv` | Proves the contracts of `pure` functions, or prints the goal that is left |
 | `nv fmt file.nv` | Rewrites a file in the standard form, ASCII spellings into symbols |
 
@@ -453,12 +453,13 @@ What a program states about itself, and when each is checked:
 
 | Written | Where | Holds |
 |---|---|---|
-| `requires p` | top of a function body | on entry |
-| `ensures p` | top of a function body | on every return; `result` is the value, `old(e)` what `e` was on entry |
+| `requires p` | top of the body of a function, method, property, setter or subscript | on entry |
+| `requires p` | a class, struct or record body | when it is constructed, before the object exists: over the constructor's parameters |
+| `ensures p` | top of the same bodies | on every return; `result` is the value, `old(e)` what `e` was on entry |
 | `example f(2) == 4` | top of a function body | when `nv test` runs it; a block form ends in the condition |
-| `invariant p` | top of a `while` or `for` body | each time round; in a `for`, `seen` and `rest` are the elements visited and still to come |
+| `invariant p` | top of a `while` or `for` body | each time round; in a `for`, `seen` and `rest` are the elements visited and still to come; `old(e)` is what `e` was when the function was entered |
 | `decreases e` | top of a `while` body | `e` is an int, never negative in the body, smaller each time |
-| `invariant p` | a class, struct or record body | after construction and after every `pub` method |
+| `invariant p` | a class, struct or record body | after construction and after every `pub` method, setter and `[]=` |
 | `assert p` | a statement | there |
 | `∀ x ∈ xs: p` | a statement, or the top level of a file (a law) | there; a law when `nv test` runs it |
 

@@ -1,0 +1,36 @@
+// std.bytes: Bytes is a byte buffer that grows; integers are written and read
+// in either byte order, and ByteReader walks a buffer from the front.
+
+import std.bytes
+
+fn read(b: Bytes, i: int) → int
+    → b[i]
+
+fn main()
+    let b = Bytes()
+    b.appendStr("NV")
+    b.appendU16(513)
+    b.appendU32(1, ByteOrder.Little)
+    b.appendInt(-2, 2)
+    b.append(255)
+    println(b.toArray())
+    println("{b.length} {b[0]} {b.u16(2)} {b.u16(2, ByteOrder.Little)} {b.u32(4, ByteOrder.Little)} {b.i16(8)}")
+    b[10] = 0
+    println(b.toHex())
+    println(b.startsWith("NV".bytes()))
+    println(b.indexOf([1, 0]) ?? -1)
+    println(b.indexOf([9]) ?? -1)
+    println(b.slice(0, 2).toStr() ?? "?")
+    println(Bytes.of([255]).toStr().isErr())
+
+    let r = ByteReader(b)
+    let magic = r.take(2)
+    println(magic?.toStr() ?? Ok("?"))
+    println("{r.u16() ?? -1} {r.remaining} {r.position}")
+    let little = ByteReader(b.slice(4, 8), ByteOrder.Little)
+    println(little.u32() ?? -1)
+    println(little.u8() == nil)
+
+    println(panicMessage(() → b.append(256)) ?? "no panic")
+    println(panicMessage(() → Bytes.of([1, -1])) ?? "no panic")
+    println(panicMessage(() → read(b, 99)) ?? "no panic")

@@ -1,0 +1,416 @@
+/**
+ * A byte buffer: binary data that is built, searched, sliced and read as integers.
+ *
+ * A byte is an `int` from 0 to 255. `Bytes` holds a sequence of them that can
+ * grow; `ByteReader` walks one from the front.
+ *
+ *     make                  Bytes(), Bytes.of([1, 2, 3]), Bytes.ofStr("text")
+ *     one byte              b[i], b[i] = 255, b.append(7), b.length
+ *     integers              b.appendU16(n), b.appendU32(n, ByteOrder.Little), b.u32(at)
+ *     parts                 b.slice(2, 6), b.indexOf([13, 10]) → int?, b.startsWith(magic)
+ *     read front to back    let r = ByteReader(b); r.u8() → int?, r.u32(), r.take(n) → Bytes?
+ *     out                   b.toArray(), b.toStr()? → str, b.toHex()
+ *
+ * Integers are written most significant byte first (`ByteOrder.Big`, the order of
+ * network protocols) unless `ByteOrder.Little` is given.
+ */
+module std.bytes
+
+import std.encoding
+
+/** Which end of an integer comes first in the bytes. */
+pub enum ByteOrder
+    Big, Little
+
+/** A sequence of bytes that can grow. Two buffers are equal when `a.toArray() == b.toArray()`. */
+pub class Bytes
+    var data: [int] = []
+
+    /** A buffer is the list of its bytes. */
+    model → [int]
+        → data
+
+    invariant ∀ b ∈ data: 0 ≤ b ∧ b ≤ 255
+
+    /**
+     * A buffer holding the given bytes.
+     *
+     * panics: an element is outside [0, 255].
+     */
+    pub static fn of(values: [int]) → Bytes
+        requires isBytes(values)
+        example Bytes.of([1, 2]).toArray() == [1, 2]
+        let b = Bytes()
+        b.appendAll(values)
+        → b
+
+    /** The UTF-8 bytes of a string. */
+    pub static fn ofStr(s: str) → Bytes
+        example Bytes.ofStr("hi").toArray() == [104, 105]
+        → Bytes.of(s.bytes())
+
+    /** A buffer of count bytes, all zero. */
+    pub static fn zeros(count: int) → Bytes
+        requires count ≥ 0
+        example Bytes.zeros(3).toArray() == [0, 0, 0]
+        → Bytes.of([0 for i in [0, count[])
+
+    /** The number of bytes. */
+    pub pure fn length → int
+        ensures result == len(model)
+        → len(data)
+
+    /** True if there are no bytes. */
+    pub pure fn isEmpty() → bool
+        ensures model == old(model)
+        ensures result == (len(model) == 0)
+        → len(data) == 0
+
+    /**
+     * The byte at index i.
+     *
+     * panics: i is outside [0, length[.
+     */
+    pub pure fn [](i: int) → int
+        requires 0 ≤ i ∧ i < len(data)
+        ensures model == old(model)
+        ensures result == model[i]
+        → data[i]
+
+    /**
+     * Replace the byte at index i.
+     *
+     * panics: i is outside [0, length[, or value is outside [0, 255].
+     */
+    pub pure fn []=(i: int, value: int)
+        requires 0 ≤ i ∧ i < len(data)
+        requires 0 ≤ value ∧ value ≤ 255
+        ensures model == old(model).take(i) + [value] + old(model).drop(i + 1)
+        data[i] = value
+
+    /**
+     * Add one byte at the end.
+     *
+     * panics: value is outside [0, 255].
+     */
+    pub pure fn append(value: int)
+        requires 0 ≤ value ∧ value ≤ 255
+        ensures model == old(model) + [value]
+        data.push(value)
+
+    /**
+     * Add bytes at the end.
+     *
+     * panics: an element is outside [0, 255].
+     */
+    pub pure fn appendAll(values: [int])
+        requires isBytes(values)
+        ensures model == old(model) + values
+        for v in values
+            invariant data == old(data) + seen
+            data.push(v)
+
+    /** Add the bytes of another buffer at the end. */
+    pub fn appendBytes(other: Bytes)
+        for v in other.toArray()
+            data.push(v)
+
+    /** Add the UTF-8 bytes of a string at the end. */
+    pub fn appendStr(s: str)
+        for v in s.bytes()
+            data.push(v)
+
+    /**
+     * Add the low `width` bytes of value at the end. A negative value is
+     * written in two's complement, so this writes signed integers too.
+     *
+     * panics: width is outside [1, 8].
+     */
+    pub fn appendInt(value: int, width: int, order: ByteOrder = ByteOrder.Big)
+        requires 1 ≤ width ∧ width ≤ 8
+        example
+            let b = Bytes()
+            b.appendInt(-2, 2)
+            b.appendInt(0x0102, 2, ByteOrder.Little)
+            b.toArray() == [255, 254, 2, 1]
+        for k in [0, width[
+            let shift = if order == ByteOrder.Big then 8 * (width - 1 - k) else 8 * k
+            data.push((value >> shift) & 255)
+
+    /** Add value as 2 bytes. */
+    pub fn appendU16(value: int, order: ByteOrder = ByteOrder.Big)
+        appendInt(value, 2, order)
+
+    /** Add value as 4 bytes. */
+    pub fn appendU32(value: int, order: ByteOrder = ByteOrder.Big)
+        appendInt(value, 4, order)
+
+    /** Add value as 8 bytes. */
+    pub fn appendU64(value: int, order: ByteOrder = ByteOrder.Big)
+        appendInt(value, 8, order)
+
+    /**
+     * The `width` bytes from index `at` as an integer that is not negative
+     * (with a width of 8 the top bit is the sign, as an `int` has 64 bits).
+     *
+     * panics: width is outside [1, 8], or the bytes are not all inside the buffer.
+     */
+    pub fn unsigned(at: int, width: int, order: ByteOrder = ByteOrder.Big) → int
+        requires 1 ≤ width ∧ width ≤ 8
+        requires 0 ≤ at ∧ at + width ≤ len(data)
+        example Bytes.of([1, 2]).unsigned(0, 2) == 258
+        example Bytes.of([1, 2]).unsigned(0, 2, ByteOrder.Little) == 513
+        var v = 0
+        for k in [0, width[
+            let b = if order == ByteOrder.Big then data[at + k] else data[at + width - 1 - k]
+            v = (v << 8) | b
+        → v
+
+    /**
+     * The `width` bytes from index `at` as a two's complement integer.
+     *
+     * panics: width is outside [1, 8], or the bytes are not all inside the buffer.
+     */
+    pub fn signed(at: int, width: int, order: ByteOrder = ByteOrder.Big) → int
+        requires 1 ≤ width ∧ width ≤ 8
+        requires 0 ≤ at ∧ at + width ≤ len(data)
+        example Bytes.of([255, 254]).signed(0, 2) == -2
+        example Bytes.of([127]).signed(0, 1) == 127
+        let v = unsigned(at, width, order)
+        if width == 8
+            → v
+        let top = 1 << (8 * width - 1)
+        → if v ≥ top then v - 2 * top else v
+
+    /**
+     * The byte at index `at`.
+     *
+     * panics: `at` is outside the buffer.
+     */
+    pub fn u8(at: int) → int
+        → unsigned(at, 1)
+
+    /**
+     * The 2 bytes from index `at`, in [0, 65535].
+     *
+     * panics: the bytes are not all inside the buffer.
+     */
+    pub fn u16(at: int, order: ByteOrder = ByteOrder.Big) → int
+        → unsigned(at, 2, order)
+
+    /**
+     * The 4 bytes from index `at`, in [0, 2^32[.
+     *
+     * panics: the bytes are not all inside the buffer.
+     */
+    pub fn u32(at: int, order: ByteOrder = ByteOrder.Big) → int
+        → unsigned(at, 4, order)
+
+    /**
+     * The 8 bytes from index `at` as an `int`.
+     *
+     * panics: the bytes are not all inside the buffer.
+     */
+    pub fn u64(at: int, order: ByteOrder = ByteOrder.Big) → int
+        → unsigned(at, 8, order)
+
+    /**
+     * The 2 bytes from index `at` as a signed integer, in [-32768, 32767].
+     *
+     * panics: the bytes are not all inside the buffer.
+     */
+    pub fn i16(at: int, order: ByteOrder = ByteOrder.Big) → int
+        → signed(at, 2, order)
+
+    /**
+     * The 4 bytes from index `at` as a signed integer.
+     *
+     * panics: the bytes are not all inside the buffer.
+     */
+    pub fn i32(at: int, order: ByteOrder = ByteOrder.Big) → int
+        → signed(at, 4, order)
+
+    /**
+     * A new buffer of the bytes from index start up to, not including, end.
+     * Both are limited to the buffer, so a slice past the end is shorter, not an error.
+     */
+    pub fn slice(start: int, end: int) → Bytes
+        example Bytes.of([1, 2, 3, 4]).slice(1, 3).toArray() == [2, 3]
+        example Bytes.of([1, 2]).slice(1, 9).toArray() == [2]
+        let out = Bytes()
+        var i = if start < 0 then 0 else start
+        while i < end ∧ i < len(data)
+            out.append(data[i])
+            i += 1
+        → out
+
+    /**
+     * The index of the first place at or after `start` where the pattern occurs.
+     *
+     * nil: the pattern does not occur there. An empty pattern occurs at `start` when `start` is inside the buffer or at its end.
+     * aka: find, search
+     */
+    pub fn indexOf(pattern: [int], start: int = 0) → int?
+        example Bytes.of([1, 13, 10, 2]).indexOf([13, 10]) == 1
+        example Bytes.of([1, 2]).indexOf([3]) == nil
+        let n = len(pattern)
+        var i = if start < 0 then 0 else start
+        while i + n ≤ len(data)
+            var k = 0
+            while k < n ∧ data[i + k] == pattern[k]
+                k += 1
+            if k == n
+                → i
+            i += 1
+        → nil
+
+    /** True if the pattern occurs somewhere in the buffer. */
+    pub fn contains(pattern: [int]) → bool
+        → indexOf(pattern) ≠ nil
+
+    /** True if the buffer begins with the bytes of prefix. */
+    pub fn startsWith(prefix: [int]) → bool
+        example Bytes.of([137, 80, 78, 71]).startsWith([137, 80])
+        if len(prefix) > len(data)
+            → false
+        for k in [0, len(prefix)[
+            if data[k] ≠ prefix[k]
+                → false
+        → true
+
+    /** A copy of the bytes as an array. */
+    pub pure fn toArray() → [int]
+        ensures model == old(model)
+        ensures result == model
+        → data.copy()
+
+    /**
+     * The bytes read as UTF-8.
+     *
+     * Err: the bytes are not well-formed UTF-8; the message gives the index.
+     */
+    pub fn toStr() → Result<str>
+        example Bytes.ofStr("blåbær").toStr() == Ok("blåbær")
+        → Utf8.decode(data)
+
+    /** Two lower-case hexadecimal digits for each byte. */
+    pub fn toHex() → str
+        example Bytes.of([0, 255]).toHex() == "00ff"
+        → Hex.encode(data)
+
+/**
+ * Reads a `Bytes` from the front: each call gives the next value and moves past
+ * it, or gives nil and stays where it is when too few bytes are left.
+ */
+pub class ByteReader(source: Bytes, pub order: ByteOrder = ByteOrder.Big)
+    /** The index of the next byte to be read. */
+    pub var position: int = 0
+
+    /** How many bytes are left. */
+    pub fn remaining → int
+        → source.length - position
+
+    /**
+     * The next `width` bytes as an integer that is not negative.
+     *
+     * nil: fewer than `width` bytes are left.
+     * panics: width is outside [1, 8].
+     */
+    pub fn unsigned(width: int) → int?
+        requires 1 ≤ width ∧ width ≤ 8
+        if source.length - position < width
+            → nil
+        let v = source.unsigned(position, width, order)
+        position += width
+        → v
+
+    /**
+     * The next `width` bytes as a two's complement integer.
+     *
+     * nil: fewer than `width` bytes are left.
+     * panics: width is outside [1, 8].
+     */
+    pub fn signed(width: int) → int?
+        requires 1 ≤ width ∧ width ≤ 8
+        if source.length - position < width
+            → nil
+        let v = source.signed(position, width, order)
+        position += width
+        → v
+
+    /**
+     * The next byte.
+     *
+     * nil: no byte is left.
+     */
+    pub fn u8() → int?
+        example
+            let r = ByteReader(Bytes.of([7, 1, 2]))
+            r.u8() == 7 ∧ r.u16() == 258 ∧ r.u8() == nil ∧ r.position == 3
+        → unsigned(1)
+
+    /**
+     * The next 2 bytes, in [0, 65535].
+     *
+     * nil: fewer than 2 bytes are left.
+     */
+    pub fn u16() → int?
+        → unsigned(2)
+
+    /**
+     * The next 4 bytes, in [0, 2^32[.
+     *
+     * nil: fewer than 4 bytes are left.
+     */
+    pub fn u32() → int?
+        → unsigned(4)
+
+    /**
+     * The next 8 bytes as an `int`.
+     *
+     * nil: fewer than 8 bytes are left.
+     */
+    pub fn u64() → int?
+        → unsigned(8)
+
+    /**
+     * The next 2 bytes as a signed integer.
+     *
+     * nil: fewer than 2 bytes are left.
+     */
+    pub fn i16() → int?
+        → signed(2)
+
+    /**
+     * The next 4 bytes as a signed integer.
+     *
+     * nil: fewer than 4 bytes are left.
+     */
+    pub fn i32() → int?
+        → signed(4)
+
+    /**
+     * The next count bytes as a buffer of their own.
+     *
+     * nil: fewer than count bytes are left.
+     * panics: count is negative.
+     */
+    pub fn take(count: int) → Bytes?
+        requires count ≥ 0
+        example
+            let r = ByteReader(Bytes.ofStr("abcd"))
+            r.take(3)?.toArray() == [97, 98, 99] ∧ r.take(2) == nil ∧ r.remaining == 1
+        if source.length - position < count
+            → nil
+        let out = source.slice(position, position + count)
+        position += count
+        → out
+
+    /**
+     * Move past count bytes.
+     *
+     * panics: count is negative, or fewer than count bytes are left.
+     */
+    pub fn skip(count: int)
+        requires 0 ≤ count ∧ count ≤ source.length - position
+        position += count

@@ -1,0 +1,39 @@
+// std.csv: rows of text fields. Quoted fields may hold the separator, quotes
+// and line breaks; a table has a header row.
+
+import std.csv
+
+fn main()
+    let text = "name,city,note\nAda,London,\"wrote \"\"notes\"\"\"\nNiels,\"Copenhagen, DK\",\"two\nlines\"\n"
+    match Csv.parse(text)
+        Ok(rows):
+            println(len(rows))
+            for r in rows
+                println(r)
+        Err(m): println(m)
+
+    match Csv.table(text)
+        Ok(t):
+            println(t.header)
+            println(t.column("city") ?? [])
+            println(t.column("age") == nil)
+            println(t.records()[0]["name"] ?? "?")
+        Err(m): println(m)
+
+    match Csv.parse("a,\"b\nc")
+        Ok(rows): println(rows)
+        Err(m):   println(m)
+    match Csv.table("a,b\n1\n")
+        Ok(t):  println(t.rows)
+        Err(m): println(m)
+
+    let r = CsvReader("1;2\r\n3;\r\n", ';')
+    while r.hasNext()
+        println("{r.line}: {r.next() ?? []}")
+
+    let w = CsvWriter()
+    w.write(["id", "text"])
+    w.write(["1", "a, b"])
+    w.write(["2", " padded "])
+    write(w.text())
+    println(Csv.parse(w.text()) == Ok([["id", "text"], ["1", "a, b"], ["2", " padded "]]))

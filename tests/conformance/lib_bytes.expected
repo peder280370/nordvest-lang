@@ -1,0 +1,15 @@
+[78, 86, 2, 1, 1, 0, 0, 0, 255, 254, 255]
+11 78 513 258 1 -2
+4e56020101000000fffe00
+true
+4
+-1
+NV
+true
+Ok("NV")
+513 7 4
+1
+true
+Bytes.append requires 0 ≤ value ∧ value ≤ 255 (line 97)
+Bytes.of requires isBytes(values) (line 41)
+Bytes.[] requires 0 ≤ i ∧ i < len(data) (line 75)

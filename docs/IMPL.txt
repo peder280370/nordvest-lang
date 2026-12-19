@@ -5,9 +5,9 @@ What runs today, measured. The roadmap is in PLAN.txt.
 
 Last measured: 2026-12-19, macOS arm64, Apple Clang 21.
 
-  Conformance programs    124 of 124 pass     tests/conformance/run.sh
-  Unit tests              1128 pass     ./gradlew build
-  Examples                26 of 26 pass     examples/run.sh
+  Conformance programs    133 of 133 pass     tests/conformance/run.sh
+  Unit tests              1154 pass     ./gradlew build
+  Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
 and compared with its expected output. The same programs pass on Linux arm64
@@ -113,10 +113,15 @@ Functions
          e is evaluated on entry, after the requires checks. An array is
          copied; a map or an instance of a class is a compile error (take
          old of the values needed). Not inside a lambda.
+  ok     old(e) in a loop invariant and in assert     contract_old_loop
+         The same value: what e was when the function was entered.
   ok     example clauses                              contract_example
          `example f(2) == 4`, or a block whose last line is the condition.
          Type-checked in every build, run only by nv test, where a failed
-         `==` reports what the left side was. Library examples are not run.
+         `==` reports what the left side was. A program does not run the
+         examples of the library it uses; `nv test --std [module…]` runs
+         them (148 in 13 of the 21 modules), and a unit test keeps them
+         passing.
   ok     assert p                                     contract_assert
          A statement when a condition follows the word; `assert(p)` and
          `assert(p, "why")` are still the calls of std.test.
@@ -129,7 +134,16 @@ Functions
          first put in an array, and each check costs O(n).
   ok     invariant in a class, struct or record       contract_class_invariant
          Checked at the end of the constructor and on return from every
-         `pub` method; not assumed or checked on entry.
+         `pub` method, `pub` setter and `pub` `[]=`; not assumed or
+         checked on entry, and not after a getter or `[]`.
+  ok     requires in a class, struct or record        contract_constructor
+         The precondition of the constructor: checked before the object
+         exists, so over its parameters (naming a field is an error), and
+         in a dependency too. A subclass checks its superclasses' as well.
+  ok     Clauses on properties, setters, subscripts   contract_property_subscript
+         requires, ensures and example at the top of the body of a
+         computed property (or of its `get` block), a setter (no
+         example) and `fn []` / `fn []=`. They may be `pure`.
   ok     Contracts on interface methods, inherited    contract_interface
          Also from a method to what overrides it. The implementation must
          use the same parameter names.
@@ -275,6 +289,8 @@ Concurrency
   ok     par on for, comprehensions and quantifiers   conc_par
   ok     Channels, iteration until closed             conc_channel
   ok     select with after and default                conc_select
+  ok     from, after, default as names                syntax_select_words
+         Words only in the arms of a select; names anywhere else.
   ok     Mutex, WaitGroup                             conc_mutex_waitgroup
          `spawn f(x)` passes the values its arguments have at the spawn. A
          spawned block may not capture a `var`; it takes `[copy name]`.
@@ -353,8 +369,30 @@ compiler and loaded on `import std.x` or on first use of one of their names.
 
   Classes     File  Path  Duration  Instant  Regex  Match  Json  Logger  Env
               Stack  Queue  Set  BitSet  Mutex  WaitGroup
+              Base64  Base32  Hex  Percent  Utf8  Utf16  Bytes  ByteReader
+              Csv  CsvReader  CsvWriter  CsvTable  Histogram
   Modules     core  string  math  collections  iter  fmt  io  fs  process
               time  rand  hash  json  regex  log  test  concurrent
+              encoding  bytes  stats  csv
+
+  ok     std.encoding                                 lib_encoding
+         Base64 (both alphabets), Base32, hex, percent-encoding, UTF-8
+         and UTF-16. A byte is an int in [0, 255] and binary data a
+         [int]; encoders require that, decoders return a Result.
+  ok     std.bytes                                    lib_bytes
+         Bytes: a buffer that grows, with integers of 1 to 8 bytes in
+         either byte order, slices and search. ByteReader reads one from
+         the front and gives nil when too few bytes are left.
+  ok     std.stats                                    lib_stats
+         mean, median, percentile, variance and stddev (sample and
+         population), covariance, correlation, histogram, over [float].
+         Too little data is a broken `requires`.
+  ok     std.csv                                      lib_csv
+         RFC 4180: quoted fields with separators, quotes and line breaks;
+         a separator of choice; a table with a header row; a reader and a
+         writer a row at a time. Text in memory only, not a file stream.
+
+  These four are written in Nordvest with no runtime code of their own.
 
   lib_file_path and lib_regex_json exercise File, Path, Regex and Json, and
   lib_bitset exercises BitSet; lib_autoload uses library classes with no
@@ -364,8 +402,8 @@ compiler and loaded on `import std.x` or on first use of one of their names.
 Planned and not written (PLAN.txt, M11); importing one is a compile error
 that says so:
 
-  archive  bignum  bytes  csv  debug  encoding  html  mime  net  signal  sql
-  stats  template  toml  unicode  xml
+  archive  bignum  debug  html  mime  net  signal  sql  template  toml
+  unicode  xml
 
 
 TOOLS
@@ -382,6 +420,8 @@ TOOLS
          strings and comments, and the result reads back as the same
          program (every conformance program and example, in the tests).
   ok     nv test: runs @test functions, examples and laws; compile-checks other files; TAP output
+         nv test --std [module…] does the same for the library's modules,
+         each as a program's own file, so that all its clauses run.
          A false claim or a broken contract fails the test it happens in.
          std.test has panicMessage(body) and assertPanics(body).
          nv pkg: not measured since the back end was replaced. It does
@@ -410,7 +450,7 @@ TOOLS
          What the doc comments of public declarations lack: a summary;
          `nil:` on a function that returns T?, `Err:` on one that returns
          a Result or throws; a `see:` that names nothing; `@param` and
-         `@return`. Exit status 1 when there is any. The 17 library
+         `@return`. Exit status 1 when there is any. The 21 library
          modules pass, and a test keeps it so. The format: a summary, any
          paragraphs, then the fields nil, Err, panics, aka, see, each of
          which may run over lines (DocComment in doc/Outline.kt).
@@ -465,11 +505,18 @@ TOOLS
          A class of the file that states a `model` is proved from its
          body: each pure method does to the fields what its contract says
          of the model, with the class invariant assumed on entry to a pub
-         method and proved on return, and for a new object. Fields may
+         method and proved on return, and for a new object (given the
+         class's `requires`). A computed property, a setter and the
+         subscripts are proved and used as methods are. Fields may
          be arrays and maps (has, m[k] = v, remove, keys, len). On
          stdlib/std/collections.nv: 20 proved (every method of Stack,
          Queue and Set, and listAppend, listMap, listFilter, listFold),
-         4 skipped, no hints.
+         4 skipped, no hints. On stdlib/std/bytes.nv: 7 proved (a new
+         Bytes, isEmpty, get, set, append, appendAll, toArray, each with
+         the invariant that every element is a byte); the methods that
+         shift bits or call another method are not pure and are skipped.
+         On stdlib/std/encoding.nv: isBytes. `old(e)` in a loop invariant
+         of a method is the field as `self` holds it.
          <file>.hints.lean, if there is one, goes in front of the
          program's definitions: `hint f => tactics` closes what Lean
          leaves of the contract of f.
@@ -488,7 +535,7 @@ TOOLS
          panics or overflows (tier 2). PLAN.txt M10 lists them.
          A program that uses a library class still takes its contract on
          trust: the proof is made by nv prove on the library's file.
-         34 tests in LeanProofTest; the 15 programs of tests/proofs/cases
+         37 tests in LeanProofTest; the 16 programs of tests/proofs/cases
          that compile, and std.collections, are proved by Lean in the
          build when it is installed.
   ok     nv explain [code]                            unit test only

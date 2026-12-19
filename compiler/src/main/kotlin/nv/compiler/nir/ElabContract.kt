@@ -33,7 +33,7 @@ internal fun Elaborator.contractCheck(c: Contract, message: X): S {
 private fun Elaborator.concat(a: X, b: X): X = XBin(BinaryOp.PLUS, a, b, TStr, null)
 
 /** Each check stands at the line of its clause, which is where a panic from it is reported. */
-private fun Elaborator.checks(word: String, clauses: List<Contract>): List<S> {
+internal fun Elaborator.checks(word: String, clauses: List<Contract>): List<S> {
     val f = written()
     val out = clauses.flatMap { inClause(word) { listOf(SLine(it.span.start.line), contractCheck(it, XStr(contractText(f, word, it)))) } }
     return if (checksOn(word)) out else emptyList()
@@ -95,6 +95,12 @@ internal fun Elaborator.inherited(f: FnInfo): Pair<List<Contract>, List<Contract
 internal fun classInvariants(ci: ClassInfo): List<Contract> = generateSequence(ci) { it.parent }.toList().reversed().flatMap { c ->
     val members = when (val d = c.decl) { is ClassDecl -> d.members; is StructDecl -> d.members; is RecordDecl -> d.members; else -> emptyList() }
     members.filterIsInstance<InvariantDecl>().map { Contract(it.span, it.condition) }
+}
+
+/** The `requires` lines in the body of [ci] itself: the precondition of its constructor. */
+internal fun classRequires(ci: ClassInfo): List<Contract> {
+    val members = when (val d = ci.decl) { is ClassDecl -> d.members; is StructDecl -> d.members; is RecordDecl -> d.members; else -> emptyList() }
+    return members.filterIsInstance<RequiresDecl>().map { Contract(it.span, it.condition) }
 }
 
 /** What a constructor checks before it hands the object over. */

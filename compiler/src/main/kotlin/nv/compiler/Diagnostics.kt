@@ -31,6 +31,7 @@ object ErrorCodes {
     const val OTHER = "other"
 
     private val byMessage: List<Pair<Regex, String>> = listOf(
+        "is checked before the object exists" to "requires-names-field",
         "^type mismatch" to "type-mismatch",
         "^undefined name" to "undefined-name",
         "^undefined function" to "undefined-function",
@@ -84,6 +85,12 @@ object ErrorCodes {
             main("let a = true", "if a and a", "    print(1)"), main("let a = true", "if a && a", "    print(1)")),
         Explanation("fn-keyword", "A function is declared with `fn`, its parameters with types, and its result after `→` (or `->`).",
             "def twice(a: int) → int\n    → a * 2\n" + main("print(twice(2))"), "fn twice(a: int) → int\n    → a * 2\n" + main("print(twice(2))")),
+        Explanation("reserved-word", "A word the language uses in its grammar cannot name a variable, a parameter or a field: `in`, `is`, `as`, `match`, `type`, `xor` and the other words of declarations and statements. Many words are not reserved and are ordinary names outside their one place: those of contracts (`requires`, `ensures`, `example`, `invariant`, `model`, `old`, `result`), of `select` (`from`, `after`, `default`), and `static`, `override`, `get`, `set`.",
+            "fn copy(in: str) → str\n    → in\n" + main("print(copy(\"a\"))"), "fn copy(source: str) → str\n    → source\n" + main("print(copy(\"a\"))")),
+        Explanation("requires-names-field", "`requires` in the body of a class is the precondition of its constructor. It is checked before the object exists, so it can name the constructor's parameters and nothing of the object: not a field of the body, a property or a method. What must hold of the fields is an `invariant`, checked once they are set and after each `pub` method.",
+            "class Tank(size: int)\n    requires level ≤ size\n    var level: int = 0\n" + main("print(Tank(3).level)"), "class Tank(size: int)\n    requires size ≥ 0\n    var level: int = 0\n    invariant level ≤ size\n" + main("print(Tank(3).level)")),
+        Explanation("contract-misplaced", "`requires`, `ensures` and `example` open a body, before its first statement: of a function, a method, a computed property, a setter or a subscript. In the body of a class, `requires` is the precondition of the constructor and `invariant` what holds of the fields; `ensures` and `example` belong to a member. For a condition that holds in the middle of a body, write `assert`.",
+            "fn half(n: int) → int\n    let h = n ÷ 2\n    ensures result == h\n    → h\n" + main("print(half(4))"), "fn half(n: int) → int\n    ensures result == n ÷ 2\n    → n ÷ 2\n" + main("print(half(4))")),
         Explanation("no-elif", "There is no `elif`; write `else if`.",
             main("let a = 1", "if a > 1", "    print(1)", "elif a > 0", "    print(2)"), main("let a = 1", "if a > 1", "    print(1)", "else if a > 0", "    print(2)")),
         Explanation("no-try-catch", "There is no `try`, `catch` or `finally`. A function that can fail returns a `Result` (or is declared `throws E`, which is the same thing), and the caller looks at what it got: `match f()` with the arms `Ok(v):` and `Err(e):` handles both cases, and `f()?` passes a failure to the caller. One handler for several calls is a function that holds the calls, each with `?`, and one `match` where it is called. What must run on the way out of a function goes in `defer`.",
@@ -126,7 +133,7 @@ object ErrorCodes {
             main("let xs = [1, 2]", "print(xs.lenght)"), main("let xs = [1, 2]", "print(xs.length)")),
         Explanation("type-as-value", "The name of a type stands where a value is needed. A value of a class is made by calling it: `Point(1, 2)`.",
             "class Point(x: int)\n" + main("let p = Point", "print(1)"), "class Point(x: int)\n" + main("let p = Point(1)", "print(1)")),
-        Explanation("unknown-module", "The module of an `import` was not found. A library module is `std.name`; any other is a file beside the importing one: `import a.b` reads `a/b.nv`, then `b.nv`. Some library modules are planned and not written yet (`std.csv`, `std.net`, `std.sql` and others); the error names them.",
+        Explanation("unknown-module", "The module of an `import` was not found. A library module is `std.name`; any other is a file beside the importing one: `import a.b` reads `a/b.nv`, then `b.nv`. Some library modules are planned and not written yet (`std.toml`, `std.net`, `std.sql` and others); the error names them.",
             "import nosuch.thing\n" + main("print(1)"), main("print(1)")),
         Explanation("not-visible", "The declaration exists in another file and is not exported. Without `pub` a declaration belongs to its file; `pub(pkg)` shares it with the files of its directory; `pub` exports it."),
         Explanation("duplicate-declaration", "Two declarations in one scope have the same name: two functions, two types, two parameters, or a field and a parameter.",

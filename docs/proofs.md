@@ -31,7 +31,7 @@ pure fn isqrt(n: int) → int
 | Clause | Where | Meaning |
 |---|---|---|
 | `requires cond` | Opens a function body | What the caller must provide |
-| `ensures cond` | Opens a function body | What the function promises; `result` is the value returned and `old(e)` what `e` was on entry |
+| `ensures cond` | Opens a function body | What the function promises; `result` is the value returned and `old(e)` what `e` was on entry (also in a loop `invariant` and an `assert`) |
 | `example cond` | Opens a function body | A use that must hold; run by `nv test` |
 | `invariant cond` | Opens a loop body | Holds before the loop and after each iteration; in a `for`, `seen` and `rest` are the items passed and those to come |
 | `decreases e` | Opens a `while` body | A measure that shrinks, so the loop ends |

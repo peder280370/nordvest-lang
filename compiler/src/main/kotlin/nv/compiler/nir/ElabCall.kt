@@ -179,7 +179,7 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
     when (val c = e.callee) {
         is IdentExpr -> {
             val name = c.name
-            if (name == "old" && oldSink != null && args.size == 1 && lookupVar(name) == null && fns[name]?.takeIf { it in userFns } == null)
+            if (name == "old" && oldSink != null && (clause == "ensures" || clause == "invariant" || clause == "assert") && args.size == 1 && lookupVar(name) == null && fns[name]?.takeIf { it in userFns } == null)
                 return oldValue(args[0].expr, e.span)
             lookupVar(name)?.let { recordUse(c.span, name, it); return callClosure(readVar(it), args, e.span) }
             fns[name]?.takeIf { it in userFns }?.let { recordUse(c.span, name, it); return callFn(it, null, args, expected, e.span, emptyMap(), typeArgs) }

@@ -1,6 +1,6 @@
 # Roadmap
 
-Nordvest is built in eleven milestones. Each is finished when its conformance programs pass. This page is the overview; [`PLAN.txt`](PLAN.txt) holds the roadmap in full, with the design decisions behind it, and [`IMPL.txt`](IMPL.txt) says what runs today.
+Nordvest is planned as twelve milestones. Each is finished when its conformance programs pass. This page is the overview; [`PLAN.txt`](PLAN.txt) holds the roadmap in full, with the design decisions behind it, and [`IMPL.txt`](IMPL.txt) says what runs today.
 
 ```mermaid
 flowchart LR
@@ -14,13 +14,14 @@ flowchart LR
     M5 --> M9["<b>M9</b><br/>Tooling"]
     M5 --> M10["<b>M10</b><br/>Proofs"]
     M5 --> M11["<b>M11</b><br/>Library, second tier"]
+    M9 --> M12["<b>M12</b><br/>Projects and packages"]
 
     classDef done fill:#d9f2e3,stroke:#2f855a,color:#1c4532
     classDef part fill:#fdf1cf,stroke:#b7791f,color:#5f370e
     classDef open fill:#eeeeee,stroke:#888888,color:#333333
     class M1,M2,M3,M4,M5,M6,M7 done
-    class M9,M10 part
-    class M8,M11 open
+    class M9,M10,M11 part
+    class M8,M12 open
 ```
 
 Green is implemented, yellow is implemented in part, grey is not started. The arrows show the order the milestones were planned in, not strict dependencies.
@@ -42,7 +43,7 @@ Green is implemented, yellow is implemented in part, grey is not started. The ar
 **M9 Tooling.** Done: the language server on the elaborator, with diagnostics that carry codes and quick fixes, hover, definition, references and completion; a formatter that keeps comments; and the commands that answer questions (`nv check`, `explain`, `guide`, `outline`, `api`, `example`, and the doc-comment lint).
 
 Open:
-- `example` clauses on library functions, run by `nv test` for a library module.
+- `example` clauses for the library modules that touch files, the clock, processes and chance. (The others have them: `nv test --std` runs 148.)
 - Language server: rename, inlay hints, semantic tokens, a workspace index.
 - IntelliJ: a full PSI parser, more inspections, a debugger integration of its own.
 - A VS Code extension.
@@ -62,16 +63,28 @@ Open:
 
 **M8 GPU.** Element-wise kernels over arrays, compiled to SPIR-V, with explicit buffer types for moving data between CPU and GPU. SPIR-V is chosen because it is portable and belongs to no single vendor.
 
-**M11 Library, second tier.** Sixteen more modules, grouped by what each needs. Importing one today is a compile error that says the module is planned.
+**M11 Library, second tier.** Sixteen more modules, grouped by what each needs. Four are written, in Nordvest alone: `encoding`, `bytes`, `stats` and `csv`. Importing one of the others is a compile error that says the module is planned.
 
 | Needs | Modules |
 |---|---|
-| Nothing new: written in Nordvest | `encoding`, `bytes`, `csv`, `stats`, `mime`, `toml`, `template`, `html`, `xml` |
+| Nothing new: written in Nordvest | `mime`, `toml`, `template`, `html`, `xml` |
 | Runtime C | `bignum`, `unicode`, `archive` |
 | The platform layer, on POSIX and Windows | `net`, `signal` |
 | A decision first | `sql` (which database, linked how), `debug` (most of it now exists elsewhere) |
 
 Each is designed afresh as classes in the style of the existing library, with doc comments, contracts and a conformance program. `PLAN.txt` says what each covers.
+
+**M12 Projects and packages.** What it takes to write a program outside this repository. Today `nv` runs only from this checkout, an import is looked up beside the entry file and in the library, and `nv pkg install` writes a placeholder.
+
+| Step | What it adds |
+|---|---|
+| An installable toolchain | A release archive with the JAR and launchers that work from any directory. |
+| A project | `nv.pkg` marks the package root; imports resolve from it; `nv build`, `run` and `test` need no argument. |
+| Dependencies by path | Another package on disk, named in `nv.pkg` and imported by name. |
+| Dependencies by version | Packages from git tags, minimum versions, checksums. No registry. |
+| The toolchain version | `nv.pkg` states the oldest compiler, and so the oldest library, the package builds with. |
+
+`nv` is the build tool and `nv.pkg` a declarative file; versions are stated there and never in an import. `PLAN.txt` decision D21 gives the reasons.
 
 ## Where the implementation departs from the plan
 

@@ -1,0 +1,57 @@
+// A computed property, its setter and the subscripts `[]` and `[]=` take
+// `requires`, `ensures` and `example` at the top of their bodies, as a function
+// does. A class invariant is checked again after a `pub` setter and `[]=`.
+
+class Grid(w: int, h: int)
+    requires w > 0 ∧ h > 0
+    var cells: [int] = [0 for i in [0, w * h[]
+    var scale: int = 1
+
+    invariant len(cells) == w * h
+    invariant scale ≥ 1
+
+    pub fn area → int
+        ensures result == w * h
+        example Grid(2, 3).area == 6
+        → len(cells)
+
+    pub fn zoom → int
+        get
+            ensures result ≥ 1
+            → scale
+        set(z)
+            requires z ≠ 0
+            ensures scale == old(scale) * z
+            scale = scale * z
+
+    pub fn [](x: int, y: int) → int
+        requires 0 ≤ x ∧ x < w
+        requires 0 ≤ y ∧ y < h
+        ensures result == cells[y * w + x]
+        example
+            let g = Grid(2, 2)
+            g[1, 1] = 5
+            g[1, 1] == 5
+        → cells[y * w + x]
+
+    pub fn []=(x: int, y: int, value: int)
+        requires 0 ≤ x ∧ x < w ∧ 0 ≤ y ∧ y < h
+        ensures cells[y * w + x] == value
+        ensures len(cells) == old(len(cells))
+        cells[y * w + x] = value
+
+fn put(g: Grid, x: int, y: int)
+    g[x, y] = 1
+
+fn setZoom(g: Grid, z: int)
+    g.zoom = z
+
+fn main()
+    let g = Grid(3, 2)
+    g[2, 1] = 7
+    g.zoom = 4
+    println("{g.area} {g[2, 1]} {g.zoom}")
+    println(panicMessage(() → g[3, 0]) ?? "no panic")
+    println(panicMessage(() → put(g, 0, 2)) ?? "no panic")
+    println(panicMessage(() → setZoom(g, 0)) ?? "no panic")
+    println(panicMessage(() → setZoom(g, -1)) ?? "no panic")

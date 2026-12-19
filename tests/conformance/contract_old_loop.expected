@@ -1,0 +1,3 @@
+3
+6
+broken invariant len(xs) == old(len(xs)) (line 26)

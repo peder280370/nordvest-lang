@@ -1,0 +1,27 @@
+// `from`, `after` and `default` are words only in the arms of a `select`.
+// Anywhere else they are names, also inside an arm's own body.
+
+fn slice(xs: [int], from: int, after: int = 0) → [int]
+    let default = [x for x in xs if x ≥ from ∧ (after == 0 ∨ x < after)]
+    → default
+
+struct Window(from: int, after: int)
+
+fn main()
+    println(slice([1, 2, 3, 4, 5], 2, after: 5))
+    let w = Window(from: 3, after: 9)
+    println(w.after - w.from)
+
+    let from = Channel<int>(1)
+    from.send(42)
+    select
+        after from from:
+            let default = after + 1
+            println(default)
+        after 50ms:
+            println("timeout")
+    select
+        v from from:
+            println(v)
+        default:
+            println("nothing waiting")

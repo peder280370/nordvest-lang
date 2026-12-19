@@ -118,18 +118,19 @@ Law           <- <ForallExpr> <_> <Newline>
 ComputedProperty <- <VisibilityMod>? 'fn' <_> <Ident>
                     <_> ('→' / '->') <_> <Type>
                     <_> <Newline>
-                    <INDENT> (<GetBlock> <SetBlock>? / <Stmt>+) <DEDENT>
+                    <INDENT> (<GetBlock> <SetBlock>? / <Contract>* <Stmt>+) <DEDENT>
 
-GetBlock <- 'get' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
-SetBlock <- 'set' <_> '(' <_> <Ident> <_> ')' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
+# A getter, a setter and a subscript take clauses as a function does (a setter no `example`).
+GetBlock <- 'get' <_> <Newline> <INDENT> <Contract>* <Stmt>+ <DEDENT>
+SetBlock <- 'set' <_> '(' <_> <Ident> <_> ')' <_> <Newline> <INDENT> <Contract>* <Stmt>+ <DEDENT>
 
 SubscriptDecl <- <VisibilityMod>? 'fn' <_> '[' ']' <_> '(' <_> <ParamList> <_> ')'
                  (<_> <ReturnTypeAnnot>)?
                  <_> <Newline>
-                 <INDENT> <Stmt>+ <DEDENT>
+                 <INDENT> <Contract>* <Stmt>+ <DEDENT>
               /  <VisibilityMod>? 'fn' <_> '[' ']' '=' <_> '(' <_> <ParamList> <_> ')'   # the last parameter is the value
                  <_> <Newline>
-                 <INDENT> <Stmt>+ <DEDENT>
+                 <INDENT> <Contract>* <Stmt>+ <DEDENT>
 
 ReturnTypeAnnot <- ('→' / '->') <_> <Type>
 ThrowsClause    <- 'throws' <_> <Type>
@@ -162,6 +163,10 @@ ClassMember   <- <AnnotatedDecl>
                / <InitBlock>
                / <FieldDecl>
                / <AssocTypeDecl>
+               / <CtorRequires>
+
+# The precondition of the constructor: over its parameters, checked before the object exists.
+CtorRequires  <- 'requires' <_> <Expr> <_> <Newline>
 
 InitBlock     <- 'init' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
 
@@ -603,6 +608,7 @@ ParallelStmt  <- 'parallel' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
 # select: multiplex over channels and timeouts
 SelectStmt    <- 'select' <_> <Newline> <INDENT> <SelectArm>+ <DEDENT>
 
+# `from`, `after` and `default` are words here only; anywhere else they are names.
 SelectArm     <- <Ident> <_> 'from' <_> <Expr> <_> ':' <_> <Newline>
                  <INDENT> <Stmt>+ <DEDENT>                           # receive → binding
                / '_' <_> 'from' <_> <Expr> <_> ':' <_> <Newline>
@@ -723,7 +729,7 @@ Keyword <- 'module' / 'import' / 'pub' / 'fn' / 'let' / 'var' / 'return'
          / 'enum' / 'extend' / 'type' / 'init' / 'self' / 'super'
          / 'true' / 'false' / 'nil' / 'in' / 'is' / 'as'
          / 'throws' / 'throw' / 'try' / 'catch' / 'finally'
-         / 'defer' / 'spawn' / 'parallel' / 'par' / 'select' / 'from' / 'after' / 'default'
+         / 'defer' / 'spawn' / 'parallel' / 'par' / 'select'
          / 'yield'
          / 'weak' / 'unowned' / 'unsafe'
          / 'where' / 'get' / 'set'

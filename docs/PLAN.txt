@@ -129,11 +129,14 @@ the .exe suffix, and run the conformance suite.
 Each milestone is finished when its conformance programs pass. M1 to M7 are
 implemented, and parts of M9 and M10; what each left open is listed under it and in IMPL.txt.
 
-M1  Honest baseline. DONE, except the last item.
+M1  Honest baseline. DONE.
     - tests/conformance/ runs in CI; the pass count is the progress measure.
     - The emitter rejects any construct it cannot compile.
     - The IR cache key includes the compiler version.
-    Open: examples get .expected output and are compared, not just run.
+    - Every example has .expected output and is compared. examples/run.sh
+      runs each with an environment of PATH, HOME and TMPDIR only, so that
+      app_config.nv, which reads environment variables, prints the same
+      everywhere.
 
 M2  Core correctness on NIR. DONE.
 
@@ -188,8 +191,12 @@ M9  Tooling
     references, completion); nv fmt keeps comments; and what ADR-006 asks
     for so that a coding agent can find things out: nv check, explain,
     guide, outline, api, example, and the doc-comment lint.
-    - `example` clauses on library functions, and `nv test` running them
-      for a library module (today only for a program's own files).
+    Done 2026-12-19: `example` clauses on library functions, run by
+    `nv test --std [module…]` and by LibraryExampleTest: 148 examples in
+    13 of the 21 modules. A program that uses the library runs none.
+    Open: examples for the modules that touch files, the clock, processes
+    and chance (fs, io, process, rand, log, concurrent), which need a
+    place to work in; `nv api` showing whether an example was run.
     - LSP: rename, inlay hints, semantic tokens, a workspace index.
     - IntelliJ: full PSI, more inspections, a debugger integration of
       its own (today: lldb-dap through a DAP client). VS Code extension.
@@ -237,21 +244,34 @@ M11 Library, second tier
     sketches predate `throws`, contracts and the doc-comment fields, and
     are a list of what to cover, not an API to keep.
 
-    Written in Nordvest, no new runtime code. Do these first:
-      encoding   base64, base32, hex, percent-encoding, UTF-16
-      bytes      a byte buffer: slices, search, reading and writing
-                 integers of each width and byte order
-      csv        parse and format, with a header row; a reader and a
-                 writer a row at a time
-      stats      mean, median, variance, percentiles, histogram,
-                 correlation; a use of ∑ and the quantifiers
+    DONE 2026-12-19, written in Nordvest with no new runtime code:
+      encoding   Base64, Base32, Hex, Percent, Utf8, Utf16
+      bytes      Bytes, a buffer that grows, with integers of each width
+                 and byte order, slices and search; ByteReader
+      csv        Csv.parse, table, format; CsvReader and CsvWriter a row
+                 at a time; CsvTable with a header row. Text in memory:
+                 reading a file row by row waits for a stream in std.io.
+      stats      mean, median, percentile, variance, stddev, covariance,
+                 correlation, histogram
+    Each states `example` clauses, and Bytes states a model and an
+    invariant: `nv prove stdlib/std/bytes.nv` proves get, set, append,
+    appendAll, isEmpty and toArray from their bodies, and isBytes of
+    std.encoding from its loop. The rest of the four is outside what
+    nv prove covers (strings, floats, bit operations, a method that
+    calls another of its class): M10.
+
+    Written in Nordvest, no new runtime code. Next:
       mime       types from an extension or from magic bytes; Content-Type
       toml       parse and serialise; typed lookup by path
       template   text templates with partials and helpers; HTML escaping
       html       parse to a tree, query by selector, serialise
       xml        a document tree, and a reader and writer of events
 
-    Need runtime C (portable, no system headers):
+    Need runtime C (portable, no system headers). The runtime's object
+    files are linked whole into every program (about 160 KB today), so
+    before tables and codecs of this size go in, link the runtime as an
+    archive of one object per module, or with unused sections removed,
+    so that a program pays only for what it calls:
       bignum     BigInt and Decimal with rounding modes
       unicode    normalisation, graphemes, categories, case folding; needs
                  the Unicode tables (ADR-002 sets the policy)
@@ -275,6 +295,42 @@ M11 Library, second tier
     Each module is finished as M5's were: its name moves from
     PLANNED_MODULES to STD_MODULES, `nv doc --check --std <module>` is
     clean, and IMPL.txt has its row.
+
+M12 Projects and packages
+    What it takes to write a program outside this repository. Today the
+    `nv` script finds its JAR only inside this checkout; an import is
+    looked up beside the entry file and in the library, and nowhere else,
+    so nothing under .nv-packages/ can be imported; `nv build` needs a
+    file argument; and nv.pkg is read by `nv pkg` alone, whose `install`
+    writes a placeholder. The design is D21. In this order, each step
+    useful without the next:
+    1. An installable toolchain. A release archive, built in CI, holding
+       nv.jar and the launchers `nv` and `nv.cmd`, which find the JAR
+       beside themselves (also through a symbolic link). `nv version`
+       prints a release number. Clang remains a prerequisite. Later: a
+       bundled Java runtime or a native image, so that Java is not one.
+    2. A project. `nv` looks for nv.pkg in the current directory and
+       upwards; where it is found is the package root. Imports resolve
+       from the root, whichever file is compiled. nv.pkg names the entry
+       file, and `nv build`, `nv run`, `nv test` and `nv check` work with
+       no argument. `pub(pkg)` then reaches the whole package, not one
+       directory. The language server reads the same file.
+    3. Dependencies by path: `geometry = { path = "../geometry" }` in
+       nv.pkg, and `import geometry.shapes` finds it. No versions yet;
+       this is enough to split a program into packages and to develop
+       two side by side.
+    4. Dependencies by version, from git: a URL and a minimum version,
+       fetched from the tag of that name into a per-user cache.
+       Resolution by minimal version selection, checksums in nv.sum, and
+       `nv pkg add`, `install` and `list` rewritten on top of it.
+    5. The toolchain version: `nv = "0.3"` in nv.pkg is the oldest
+       compiler the package builds with, and so the oldest library.
+       `@since` and `@deprecated` on library declarations, so that the
+       compiler can say that a name needs a newer nv than nv.pkg states,
+       and `nv api` can show when a name arrived.
+    Finished when a package in a directory of its own, depending on a
+    second by path and a third by version, builds and passes its tests
+    with an installed `nv`, on macOS and Linux, in CI.
 
 
 6. DESIGN DECISIONS
@@ -454,3 +510,66 @@ D20 Unary minus and ^. DECIDED 2026-12-19, implemented. `^` binds tighter
     then the grammar had it the other way round, and `-x^2` was 9 for
     x = 3 with no error: a program that looked like the formula computed
     something else. Unary minus still binds tighter than `*` and `+`.
+
+D21 Projects, packages and versions. PROPOSED 2026-12-19, not implemented
+    (M12). `nv` is the build tool and nv.pkg its only input: a
+    declarative file of keys and values, with no rules, scripts, phases or
+    plugins. The compiler already knows the dependency graph from the
+    imports, caches what it compiled, and builds C through `@c`,
+    `@include` and `@extern(lib:)`, so a Makefile would have nothing to
+    describe; and a file without logic can be rewritten by `nv pkg add`,
+    the language server and a coding agent. Given up: a way to generate
+    code or run a step of one's own during a build; to be added when a
+    real program needs it.
+    Versions are stated in nv.pkg and never in an import: a version
+    belongs to the program, and written in each file two files would
+    come to disagree. Version numbers follow Semantic Versioning 2.0.0.
+    A requirement is a minimum, with no ranges, and the build takes the
+    highest minimum that any package in the graph asks for (minimal
+    version selection, as Go does): the result is the same on every
+    machine without a lock file and needs no solver. A new major version
+    is a new package name. Packages come from git by tag, so no registry
+    is needed, and section 1 still stands. The library has no version of
+    its own: it travels in the compiler and is versioned with it.
+    Considered and declined: `import std.concurrent:1.0.2+` (the library
+    cannot be chosen apart from the compiler, and `+` already means build
+    metadata in Semantic Versioning); version ranges with a solver, as
+    Cargo and npm have (more machinery, and a lock file to get back the
+    reproducibility that minimums give for nothing).
+    Open: the syntax of nv.pkg beyond what `nv pkg init` writes today;
+    how a package states the C libraries it links; whether a single file
+    without nv.pkg may name its dependencies in a comment at its top;
+    private git hosts and credentials.
+
+D22 Where a contract can stand. DECIDED and implemented 2026-12-19,
+    found while writing std.bytes. A clause opens a body, and every body
+    that a caller reaches takes one:
+      - `requires p` in the body of a class, struct or record is the
+        precondition of its constructor. It is checked on entry, before
+        the object exists, so it names the parameters only (a field is
+        the error `requires-names-field`: what holds of the fields is an
+        `invariant`), and field initialisers may rely on it. Being a
+        `requires` it runs in a dependency too, where an invariant does
+        not. A subclass checks what its superclasses require as well:
+        on entry where it takes parameters of the same names, otherwise
+        once the inherited fields are set. A line in the body was chosen
+        over a clause on the declaration line (which is already long)
+        and over an `init` block (a second place for the same thing).
+      - A computed property, its setter, and the subscripts `[]` and
+        `[]=` take `requires`, `ensures` and `example` at the top of
+        their bodies, exactly as a method does (a getter written as a
+        `get` block takes them there; a setter takes no `example`), and
+        may be `pure`.
+      - A class invariant is checked after a `pub` method, a `pub`
+        setter and a `pub` `[]=`: the members that change the object.
+        Not after a getter or `[]`, which an invariant may itself call.
+      - nv prove treats a property, a setter and a subscript as methods:
+        proved from the body in a class that states a model, used
+        through `ensures result == …` and `ensures model == …` by a
+        client (`b.length`, `b[i]`, `b[i] = v`). A class's `requires`
+        is the hypothesis under which a new object meets the invariant.
+    std.bytes states its contracts on `[]`, `[]=` and `length`, and
+    BitSet requires `capacity ≥ 0`.
+    Decided with it: `from`, `after` and `default` are words only in
+    the arms of a `select`, and names anywhere else, as the contract
+    words are words only in their places.

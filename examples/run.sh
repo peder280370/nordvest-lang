@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Runs every example. Each must exit 0; one with an .expected file beside it must
 # also print exactly that. (Examples whose output depends on the clock, the
-# machine or chance have no .expected file.)
+# machine or chance have no .expected file.) Each runs with an environment of
+# PATH, HOME and TMPDIR only, so that one that reads environment variables
+# (app_config.nv) prints the same for everyone.
 # Usage: examples/run.sh            (needs ./gradlew :tools:fatJar first)
 #        examples/run.sh --record   write .expected for the examples that print the same twice
 set -u
@@ -11,6 +13,8 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK" || exit 1          # keep .nv-cache out of the repository
 
+run() { env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" perl -e 'alarm 60; exec @ARGV' "$NV" run "$1" 2>/dev/null </dev/null; }
+
 sources=("$DIR"/*.nv)
 count=${#sources[@]}
 pass=0; total=0
@@ -19,10 +23,10 @@ for src in "${sources[@]}"; do
     expected="${src%.nv}.expected"
     total=$((total + 1))
     at="$(printf '[%*d/%d]' ${#count} $total $count)"   # progress: [ 12/102]
-    actual="$(perl -e 'alarm 60; exec @ARGV' "$NV" run "$src" 2>/dev/null </dev/null)"
+    actual="$(run "$src")"
     rc=$?
     if [ "${1:-}" == "--record" ] && [ $rc -eq 0 ]; then
-        again="$(perl -e 'alarm 60; exec @ARGV' "$NV" run "$src" 2>/dev/null </dev/null)"
+        again="$(run "$src")"
         if [ "$actual" == "$again" ]; then printf '%s\n' "$actual" > "$expected"; else rm -f "$expected"; fi
     fi
     if [ $rc -ne 0 ]; then

@@ -16,19 +16,25 @@ module std.fmt
 
 /** An integer in a radix from 2 to 36, padded on the left to width. */
 @extern(fn: "nv_fmt_int")       pub fn formatInt(n: int, width: int, padChar: str, radix: int) → str
+    example formatInt(255, 4, "0", 16) == "00ff"
 /** A float with a precision; notation is "f", "e" or "g". */
 @extern(fn: "nv_fmt_float")     pub fn formatFloat(x: float, precision: int, notation: str) → str
+    example formatFloat(3.14159, 2, "f") == "3.14"
 /** s cut to width characters, ending in suffix if it was cut. */
 @extern(fn: "nv_fmt_truncate")  pub fn truncate(s: str, width: int, suffix: str) → str
 /** "512 B", "2.0 KB", "3.4 MB". */
 @extern(fn: "nv_fmt_file_size") pub fn fileSize(bytes: int) → str
+    example fileSize(512) == "512 B"
 /** "500ms", "2s", "2m 5s", "1h 3m". */
 @extern(fn: "nv_fmt_duration")  pub fn duration(ms: int) → str
+    example duration(125000) == "2m 5s"
 /** Digits grouped in threes: thousands(1234567, ",") is "1,234,567". */
 @extern(fn: "nv_fmt_thousands") pub fn thousands(n: int, sep: str) → str
+    example thousands(1234567, ",") == "1,234,567"
 
 /** s padded on the left to width characters. */
 pub fn padLeft(s: str, width: int, padChar: str) → str
+    example padLeft("7", 3, "0") == "007"
     var out = s
     var i = len(s)
     while i < width
@@ -38,6 +44,7 @@ pub fn padLeft(s: str, width: int, padChar: str) → str
 
 /** s padded on the right to width characters. */
 pub fn padRight(s: str, width: int, padChar: str) → str
+    example padRight("ab", 4, ".") == "ab.."
     var out = s
     var i = len(s)
     while i < width
@@ -47,6 +54,7 @@ pub fn padRight(s: str, width: int, padChar: str) → str
 
 /** s centred in width characters. */
 pub fn center(s: str, width: int, padChar: str) → str
+    example center("ab", 6, "*") == "**ab**"
     let total = width - len(s)
     if total <= 0
         → s

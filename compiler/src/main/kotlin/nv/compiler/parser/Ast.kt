@@ -100,7 +100,13 @@ data class LawDecl(override val span: SourceSpan, val claim: Expr) : Decl()
 /** `invariant p` in the body of a class, struct or record: p holds after construction and after every `pub` method. */
 data class InvariantDecl(override val span: SourceSpan, val condition: Expr) : Decl()
 
-data class SetterBlock(override val span: SourceSpan, val paramName: String, val body: List<Stmt>) : Node()
+/** `requires p` in the body of a class, struct or record: what its constructor needs of its arguments. */
+data class RequiresDecl(override val span: SourceSpan, val condition: Expr) : Decl()
+
+data class SetterBlock(
+    override val span: SourceSpan, val paramName: String, val body: List<Stmt>,
+    val requires: List<Contract> = emptyList(), val ensures: List<Contract> = emptyList(),
+) : Node()
 
 data class ComputedPropertyDecl(
     override val span: SourceSpan,
@@ -110,6 +116,10 @@ data class ComputedPropertyDecl(
     val returnType: TypeNode,
     val getter: List<Stmt>,
     val setter: SetterBlock?,
+    /** The clauses of the getter. */
+    val requires: List<Contract> = emptyList(),
+    val ensures: List<Contract> = emptyList(),
+    val examples: List<Example> = emptyList(),
 ) : Decl()
 
 data class SubscriptDecl(
@@ -121,6 +131,9 @@ data class SubscriptDecl(
     val isSetter: Boolean,
     val setterValueParam: Param?,
     val body: List<Stmt>,
+    val requires: List<Contract> = emptyList(),
+    val ensures: List<Contract> = emptyList(),
+    val examples: List<Example> = emptyList(),
 ) : Decl()
 
 data class ClassDecl(

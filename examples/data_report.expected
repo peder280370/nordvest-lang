@@ -1,0 +1,16 @@
+9 readings from 3 stations
+temperature: mean -2.37, median -2.00, stddev 8.75
+wind:        mean 6.76, 90th percentile 12.44
+warmer days are windier: r = 0.933
+   -15.0 to   -9.2  ###
+    -9.2 to   -3.4  
+    -3.4 to    2.3  ###
+     2.3 to    8.1  ###
+station,mean
+Bergen,7.50
+Tromsø,-2.17
+"Røros, sentrum",-12.43
+4e560004004b0051ffecff6a
+TlYABABLAFH/7P9q
+[75, 81, -20, -150]
+true

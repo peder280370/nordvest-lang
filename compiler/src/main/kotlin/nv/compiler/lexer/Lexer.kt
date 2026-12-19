@@ -241,6 +241,9 @@ class Lexer(source: String) {
     /** Every `//` and `/* */` comment met so far, in source order. Doc comments are tokens instead. */
     val comments = ArrayList<Comment>()
 
+    /** The lines that end with a bracket still open: what is written there goes on, on the next line. */
+    val openLines = HashSet<Int>()
+
     private fun recordComment(start: SourceLocation, from: Int) {
         var i = from - 1
         while (i >= 0 && (src[i] == ' ' || src[i] == '\t')) i--
@@ -324,6 +327,7 @@ class Lexer(source: String) {
 
     private fun lexNewline(): Token {
         val start = location()
+        if (bracketDepth > 0) openLines += start.line
         advanceNewline()
         if (cBlockHeader && bracketDepth == 0) {
             cBlockHeader = false

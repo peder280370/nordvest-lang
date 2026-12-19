@@ -1,0 +1,97 @@
+// data_report — a CSV file read into a table, summarised with std.stats, and
+// packed into a binary record with std.bytes and std.encoding.
+//
+// Demonstrates: Csv.table and CsvWriter, mean / median / stddev / correlation /
+// histogram, Bytes and ByteReader, Base64 and Hex.
+//   nv run examples/data_report.nv
+
+import std.csv
+import std.stats
+import std.bytes
+import std.encoding
+
+let readings = r"""station,day,temperature,wind
+Bergen,1,7.5,12.0
+Bergen,2,8.1,9.5
+Bergen,3,6.9,14.2
+Tromsø,1,-2.0,6.1
+Tromsø,2,-3.4,4.0
+Tromsø,3,-1.1,8.3
+"Røros, sentrum",1,-12.5,2.0
+"Røros, sentrum",2,-15.0,1.2
+"Røros, sentrum",3,-9.8,3.5
+"""
+
+fn numbers(t: CsvTable, name: str) → Result<[float]>
+    guard let column = t.column(name) else
+        → Err("no column '{name}'")
+    var out: [float] = []
+    for field in column
+        guard let x = field.toFloat() else
+            → Err("'{field}' in column '{name}' is not a number")
+        out.push(x)
+    → Ok(out)
+
+fn report(text: str) → Result<str>
+    let table = Csv.table(text)?
+    let temperature = numbers(table, "temperature")?
+    let wind = numbers(table, "wind")?
+    println("{len(table.rows)} readings from {setOf(table.column("station") ?? []).length} stations")
+    println("temperature: mean {mean(temperature):.2f}, median {median(temperature):.2f}, stddev {stddev(temperature):.2f}")
+    println("wind:        mean {mean(wind):.2f}, 90th percentile {percentile(wind, 90.0):.2f}")
+    println("warmer days are windier: r = {correlation(temperature, wind):.3f}")
+
+    let h = histogram(temperature, 4)
+    for k in [0, len(h.counts)[
+        println("  {h.edge(k):>6.1f} to {h.edge(k + 1):>6.1f}  {"#".repeat(h.counts[k])}")
+
+    // One line for each station: its name and its mean temperature.
+    let summary = CsvWriter()
+    summary.write(["station", "mean"])
+    var names: [str] = []
+    for row in table.records()
+        let name = row["station"] ?? ""
+        if name ∉ names
+            names.push(name)
+    for name in names
+        let own = [r["temperature"] ?? "" for r in table.records() if r["station"] == name]
+        let values = [s.toFloat() ?? 0.0 for s in own]
+        summary.write([name, "{mean(values):.2f}"])
+    → Ok(summary.text())
+
+// A binary record: "NV", a count, then each temperature in tenths of a degree as a signed 16-bit integer.
+fn pack(tenths: [int]) → Bytes
+    let b = Bytes.ofStr("NV")
+    b.appendU16(len(tenths))
+    for t in tenths
+        b.appendInt(t, 2)
+    → b
+
+fn unpack(b: Bytes) → [int]?
+    let r = ByteReader(b)
+    guard let magic = r.take(2) else
+        → nil
+    if magic.toArray() ≠ "NV".bytes()
+        → nil
+    guard let count = r.u16() else
+        → nil
+    var out: [int] = []
+    for k in [0, count[
+        guard let t = r.i16() else
+            → nil
+        out.push(t)
+    → out
+
+fn main()
+    match report(readings)
+        Ok(summary): write(summary)
+        Err(m):      println("failed: {m}")
+
+    let packed = pack([75, 81, -20, -150])
+    println(packed.toHex())
+    let text = Base64.encode(packed.toArray())
+    println(text)
+    match Base64.decode(text)
+        Ok(bytes): println(unpack(Bytes.of(bytes)) ?? [])
+        Err(m):    println(m)
+    println(unpack(Bytes.ofStr("NV")) == nil)

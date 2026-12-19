@@ -65,6 +65,10 @@ class Elaborator(
     internal val literalIntervals = java.util.IdentityHashMap<RangeExpr, Boolean>()
     /** While the `ensures` clauses of a function are elaborated: where the statements that evaluate `old(…)` on entry go. */
     internal var oldSink: MutableList<S>? = null
+    /** True while the `requires` of a class is elaborated: the object does not exist yet. */
+    internal var ctorClause = false
+    /** The setters of `pub` properties: a class invariant is checked when one returns. */
+    internal val publicSetters: MutableSet<SetterBlock> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
     /** The kind of clause being elaborated (`requires`, `ensures`, `invariant`, …), or null in ordinary code. */
     internal var clause: String? = null
     internal fun <T> inClause(word: String, block: () -> T): T { val saved = clause; clause = word; try { return block() } finally { clause = saved } }
@@ -562,22 +566,31 @@ class Elaborator(
                 val ty = resolveType(m.returnType, scope)
                 val g = FnInfo("get:${m.name}", "nv.m.${ci.name}.get.${m.name}", emptyList(), emptyList(), ty, ci, m)
                 fileOf[g] = currentFile; ci.properties[m.name] = g
+                val pure = m.annotations.any { it.name == "pure" }
+                if (pure) g.isPure = true
                 if (ci.kind == ClassKind.INTERFACE && m.getter.isEmpty()) g.isAbstract = true else pendingOrUser(g)
                 m.setter?.let { sb ->
                     val s = FnInfo("set:${m.name}", "nv.m.${ci.name}.set.${m.name}", emptyList(), listOf(ParamInfo(sb.paramName, ty, null)), TUnit, ci, sb)
+                    if (pure) s.isPure = true
+                    if (m.visibility == Visibility.PUBLIC) publicSetters += sb
                     fileOf[s] = currentFile; ci.setters[m.name] = s; pendingOrUser(s)
                 }
+                if (!declaringLibraryNow()) declareExamples("${ci.name}.${m.name}", m.examples)
             }
             is SubscriptDecl -> {
                 val name = if (m.isSetter) "[]=" else "[]"
                 val ps = m.params.map { ParamInfo(it.name, resolveType(it.type, scope), it.default) } +
                     (m.setterValueParam?.let { listOf(ParamInfo(it.name, resolveType(it.type, scope), null)) } ?: emptyList())
                 val f = FnInfo(name, "nv.m.${ci.name}.$name", emptyList(), ps, m.returnType?.let { resolveType(it, scope) } ?: TUnit, ci, m)
+                if (m.annotations.any { it.name == "pure" }) f.isPure = true
                 fileOf[f] = currentFile
                 ci.methods.getOrPut(name) { mutableListOf() } += f
                 pendingOrUser(f)
+                if (!declaringLibraryNow()) declareExamples("${ci.name}.$name", m.examples)
             }
             is InitBlock -> inits += m
+            is RequiresDecl -> if (ci.kind !in setOf(ClassKind.CLASS, ClassKind.STRUCT, ClassKind.RECORD))
+                err("`requires` here is the precondition of a constructor: it belongs in the body of a class, a struct or a record", m.span)
             is InvariantDecl -> if (ci.kind !in setOf(ClassKind.CLASS, ClassKind.STRUCT, ClassKind.RECORD))
                 err("an invariant belongs in the body of a class, a struct or a record", m.span)
             else -> {}
@@ -984,13 +997,13 @@ class Elaborator(
         /** Functions that live in library modules and are loaded on first use. */
         val LIBRARY_NAMES = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Library modules that are planned (PLAN.txt, M11) and do not exist yet: importing one says so. */
-        val PLANNED_MODULES = setOf("archive", "bignum", "bytes", "csv", "debug", "encoding", "html", "mime", "net",
-            "signal", "sql", "stats", "template", "toml", "unicode", "xml")
+        val PLANNED_MODULES = setOf("archive", "bignum", "debug", "html", "mime", "net",
+            "signal", "sql", "template", "toml", "unicode", "xml")
         /** Runtime functions that return a `T?` and have a twin `<name>_into(…, nv_word *out) → bool`. */
         val INTO = setOf("nv_map_lookup", "nv_chan_recv", "nv_chan_try_recv", "nv_gen_next")
         val STD_MODULES = listOf(
             "core", "string", "math", "collections", "iter", "fmt", "io", "fs", "process", "time", "rand", "hash",
-            "json", "regex", "log", "test", "concurrent",
+            "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv",
         )
     }
 }

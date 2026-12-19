@@ -1,0 +1,197 @@
+/**
+ * Comma-separated values (RFC 4180): reading and writing rows of text fields.
+ *
+ *     all rows              Csv.parse(text)? → [[str]]
+ *     with a header row     let t = Csv.table(text)?; t.header, t.rows, t.column("name"), t.records()
+ *     a row at a time       let r = CsvReader(text); while r.hasNext() … r.next()?
+ *     write                 Csv.format(rows), Csv.formatRow(fields)
+ *     build up              let w = CsvWriter(); w.write(fields); w.text()
+ *
+ * A field is quoted when it holds the separator, a quote, a line break, or space
+ * at either end; a quote inside a quoted field is written twice. Lines end in
+ * LF or CRLF when read and in LF when written. Another separator is given as a
+ * char: `Csv.parse(text, ';')`, `Csv.parse(text, '\t')`.
+ */
+module std.csv
+
+fn joined(chars: [char]) → str
+    → chars.map(c → c.toString()).join("")
+
+/**
+ * Reads rows from CSV text, one at a time. A quoted field may hold line breaks,
+ * so a row can span several lines.
+ */
+pub class CsvReader(text: str, separator: char = ',')
+    var chars: [char] = text.chars()
+    var at: int = 0
+
+    /** The number of the line the next row starts on, counted from 1. */
+    pub var line: int = 1
+
+    /** True if another row can be read. A line break at the very end does not start a row. */
+    pub fn hasNext() → bool
+        → at < len(chars)
+
+    /**
+     * The fields of the next row. An empty line is a row of one empty field.
+     *
+     * Err: there is no row left, a quoted field is not closed, or something other than the separator follows a closing quote. The message gives the line.
+     */
+    pub fn next() → Result<[str]>
+        example CsvReader("a,b\n").next() == Ok(["a", "b"])
+        example
+            let r = CsvReader("x;\"1;2\"\ny;3", ';')
+            r.next() == Ok(["x", "1;2"]) ∧ r.line == 2 ∧ r.next() == Ok(["y", "3"]) ∧ ¬r.hasNext()
+        example CsvReader("").next().isErr()
+        if at ≥ len(chars)
+            → Err("csv: no row left at line {line}")
+        var fields: [str] = []
+        var field: [char] = []
+        let started = line
+        while true
+            // One field: quoted, or plain up to the separator or the end of the line.
+            if at < len(chars) ∧ chars[at] == '"'
+                at += 1
+                var closed = false
+                while at < len(chars) ∧ ¬closed
+                    let c = chars[at]
+                    if c == '"'
+                        if at + 1 < len(chars) ∧ chars[at + 1] == '"'
+                            field.push('"')
+                            at += 2
+                        else
+                            closed = true
+                            at += 1
+                    else
+                        if c == '\n'
+                            line += 1
+                        field.push(c)
+                        at += 1
+                if ¬closed
+                    → Err("csv: the quoted field that starts on line {started} is not closed")
+                if at < len(chars) ∧ chars[at] ≠ separator ∧ chars[at] ≠ '\n' ∧ chars[at] ≠ '\r'
+                    → Err("csv: '{chars[at]}' follows a closing quote on line {line}; a quote inside a quoted field is written twice")
+            else
+                while at < len(chars) ∧ chars[at] ≠ separator ∧ chars[at] ≠ '\n' ∧ chars[at] ≠ '\r'
+                    field.push(chars[at])
+                    at += 1
+            fields.push(joined(field))
+            field = []
+            if at < len(chars) ∧ chars[at] == separator
+                at += 1
+            else
+                // The end of the row: LF, CRLF, a lone CR, or the end of the text.
+                if at < len(chars) ∧ chars[at] == '\r'
+                    at += 1
+                if at < len(chars) ∧ chars[at] == '\n'
+                    at += 1
+                line += 1
+                → Ok(fields)
+        → Ok(fields)
+
+/** Rows under a header row: each row has one field for each name in the header. */
+pub class CsvTable(pub header: [str], pub rows: [[str]])
+    /**
+     * The fields under a name of the header, one for each row.
+     *
+     * nil: the header has no such name.
+     */
+    pub fn column(name: str) → [str]?
+        let k = header.indexOf(name)
+        if k < 0
+            → nil
+        → rows.map(r → r[k])
+
+    /** Each row as a map from the names of the header to its fields. */
+    pub fn records() → [[str: str]]
+        var out: [[str: str]] = []
+        for r in rows
+            var m: [str: str] = [:]
+            for k in [0, len(header)[
+                m[header[k]] = r[k]
+            out.push(m)
+        → out
+
+/** Reading and writing whole CSV texts. */
+pub class Csv
+    /**
+     * Every row of the text, each as its fields.
+     *
+     * Err: a quoted field is not closed, or something other than the separator follows a closing quote. The message gives the line.
+     * aka: read, loads, reader
+     */
+    pub static fn parse(text: str, separator: char = ',') → Result<[[str]]>
+        example Csv.parse("a,b\n1,2\n") == Ok([["a", "b"], ["1", "2"]])
+        example Csv.parse("\"say \"\"hi\"\"\",\"two\nlines\"") == Ok([["say \"hi\"", "two\nlines"]])
+        example Csv.parse("a,\"b").isErr()
+        let reader = CsvReader(text, separator)
+        var rows: [[str]] = []
+        while reader.hasNext()
+            rows.push(reader.next()?)
+        → Ok(rows)
+
+    /**
+     * The text as a table: its first row is the header.
+     *
+     * Err: the text has no rows, a row has more or fewer fields than the header (the message gives the row), or the text is not CSV as `parse` reads it.
+     * aka: DictReader, readTable
+     */
+    pub static fn table(text: str, separator: char = ',') → Result<CsvTable>
+        example Csv.table("name,age\nAda,36\n")!.column("age") == ["36"]
+        example Csv.table("name,age\nAda\n").isErr()
+        let all = Csv.parse(text, separator)?
+        if len(all) == 0
+            → Err("csv: no header row")
+        let header = all[0]
+        var rows: [[str]] = []
+        for k in [1, len(all)[
+            if len(all[k]) ≠ len(header)
+                let fields = if len(all[k]) == 1 then "1 field" else "{len(all[k])} fields"
+                → Err("csv: row {k + 1} has {fields} and the header has {len(header)}")
+            rows.push(all[k])
+        → Ok(CsvTable(header, rows))
+
+    /** One row as a line of CSV, without a line break. A field is quoted only when it has to be. */
+    pub static fn formatRow(fields: [str], separator: char = ',') → str
+        example Csv.formatRow(["a", "b c", "d,e", "say \"hi\""]) == "a,b c,\"d,e\",\"say \"\"hi\"\"\""
+        example Csv.formatRow(["1", " 2"], ';') == "1;\" 2\""
+        var out: [str] = []
+        let sep = separator.toString()
+        for f in fields
+            let quote = f.contains(sep) ∨ f.contains("\"") ∨ f.contains("\n") ∨ f.contains("\r") ∨ f.startsWith(" ") ∨ f.endsWith(" ")
+            out.push(if quote then "\"" + f.replace("\"", "\"\"") + "\"" else f)
+        → out.join(sep)
+
+    /**
+     * The rows as CSV text, each line ended by LF.
+     *
+     * aka: write, dumps, writer
+     */
+    pub static fn format(rows: [[str]], separator: char = ',') → str
+        example Csv.format([["a", "b"], ["1", "2"]]) == "a,b\n1,2\n"
+        example Csv.parse(Csv.format([["x, y", ""], ["\"", "\n"]])) == Ok([["x, y", ""], ["\"", "\n"]])
+        var out: [str] = []
+        for r in rows
+            out.push(Csv.formatRow(r, separator) + "\n")
+        → out.join("")
+
+/** Builds CSV text a row at a time. */
+pub class CsvWriter(separator: char = ',')
+    var lines: [str] = []
+
+    /** How many rows have been written. */
+    pub fn rows → int
+        → len(lines)
+
+    /** Add a row. */
+    pub fn write(fields: [str])
+        example
+            let w = CsvWriter()
+            w.write(["id", "name"])
+            w.write(["1", "Ada, Countess"])
+            w.text() == "id,name\n1,\"Ada, Countess\"\n" ∧ w.rows == 2
+        lines.push(Csv.formatRow(fields, separator))
+
+    /** Everything written so far, each row ended by LF. */
+    pub fn text() → str
+        → lines.map(l → l + "\n").join("")

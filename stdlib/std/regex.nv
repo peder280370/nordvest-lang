@@ -121,6 +121,8 @@ pub class Regex(handle: str)
      * Err: the pattern is not valid; the message gives the reason.
      */
     pub static fn compile(pattern: str) → Result<Regex>
+        example Regex.compile(r"(\d+)-(\d+)").unwrap().replaceAll("10-20", "$2-$1") == "20-10"
+        example Regex.compile("(").isErr()
         match _compile(pattern)
             Ok(h): → Ok(Regex(h))
             Err(e): → Err(e)

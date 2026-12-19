@@ -30,27 +30,33 @@ module std.math
 @extern(fn: "tanh")  pub fn tanh(x: float) → float
 /** Cube root. */
 @extern(fn: "cbrt")  pub fn cbrt(x: float) → float
+    example cbrt(27.0) == 3.0
 /** e^x - 1, accurate for x near 0. */
 @extern(fn: "expm1") pub fn expm1(x: float) → float
 /** ln(1 + x), accurate for x near 0. */
 @extern(fn: "log1p") pub fn log1p(x: float) → float
 /** x without its fraction: rounded towards zero. */
 @extern(fn: "trunc") pub fn trunc(x: float) → float
+    example trunc(-2.7) == -2.0
 
 /** x limited to the interval [lo, hi]. */
 pub fn clamp(x: float, lo: float, hi: float) → float
+    example clamp(12.0, 0.0, 10.0) == 10.0
     → if x < lo then lo else if x > hi then hi else x
 
 /** -1.0, 0.0 or 1.0. */
 pub fn sign(x: float) → float
+    example sign(-2.5) == -1.0
     → if x > 0.0 then 1.0 else if x < 0.0 then -1.0 else 0.0
 
 /** Linear interpolation from a (t = 0) to b (t = 1). */
 pub fn lerp(a: float, b: float, t: float) → float
+    example lerp(0.0, 10.0, 0.25) == 2.5
     → a + (b - a) * t
 
 /** Greatest common divisor. */
 pub fn gcd(a: int, b: int) → int
+    example gcd(12, 18) == 6
     var x = abs(a)
     var y = abs(b)
     while y != 0
@@ -61,6 +67,7 @@ pub fn gcd(a: int, b: int) → int
 
 /** Least common multiple. */
 pub fn lcm(a: int, b: int) → int
+    example lcm(4, 6) == 12
     if a == 0 || b == 0
         → 0
     → abs(a ÷ gcd(a, b) * b)
@@ -71,4 +78,5 @@ pub fn toRadians(degrees: float) → float
 
 /** An angle in radians as degrees. */
 pub fn toDegrees(radians: float) → float
+    example toDegrees(π) == 180.0
     → radians * 180.0 / π

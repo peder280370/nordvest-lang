@@ -75,6 +75,25 @@ class LeanProofTest {
         assertTrue(report.trusted.none { it.name.startsWith("Queue") }, report.toText(true))
     }
 
+    @Test fun `Bytes is proved from its body and isBytes from its loop`() {
+        val lake = Prover.lake(); assumeTrue(lake != null, "Lean is not installed")
+        for ((file, names) in listOf("bytes" to listOf("Bytes()", "Bytes.length", "Bytes.isEmpty", "Bytes.[]", "Bytes.[]=", "Bytes.append", "Bytes.appendAll", "Bytes.toArray"), "encoding" to listOf("isBytes"))) {
+            val f = File(root, "stdlib/std/$file.nv")
+            val module = (Prover.translate(f) as LeanResult.Module).module
+            val report = Prover.check(f, module, lake!!, axioms = true)!!
+            assertTrue(report.ok, report.toText(false))
+            assertTrue(report.axioms.values.none { "sorryAx" in it }, report.toText(true))
+            val proved = report.proved.map { it.name }.toSet()
+            for (name in names) assertTrue(name in proved, "$name is not proved:\n" + report.toText(false))
+        }
+    }
+
+    @Test fun `a name that is a word of Lean is quoted`() {
+        val m = lean("pure fn first(prefix: [int]) → int\n    requires len(prefix) > 0\n    ensures result == prefix[0]\n    → prefix[0]\n\nfn main()\n    print(first([1]))\n")
+        assertTrue(m.text.contains("«prefix»"), m.text)
+        assertFalse(Regex("\\(prefix :").containsMatchIn(m.text), m.text)
+    }
+
     private val counter = "class Counter(start: int)\n    var n: int = 0\n\n    model → int\n        → start + n\n\n    invariant n ≥ 0\n\n"
 
     @Test fun `a class with a model becomes a structure of its fields and a contract for each method`() {

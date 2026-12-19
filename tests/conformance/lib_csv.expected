@@ -1,0 +1,17 @@
+3
+["name", "city", "note"]
+["Ada", "London", "wrote "notes""]
+["Niels", "Copenhagen, DK", "two
+lines"]
+["name", "city", "note"]
+["London", "Copenhagen, DK"]
+true
+Ada
+csv: the quoted field that starts on line 1 is not closed
+csv: row 2 has 1 field and the header has 2
+1: ["1", "2"]
+2: ["3", ""]
+id,text
+1,"a, b"
+2," padded "
+true

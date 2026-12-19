@@ -9,7 +9,7 @@ How the language is implemented, and why it is the way it is. For an introductio
 | [Contracts and proofs](proofs.md) | `requires`, `ensures`, claims, models, and how `nv prove` turns them into Lean 4 theorems. |
 | [The toolchain](toolchain.md) | Every `nv` command, the language server and the IntelliJ plugin. |
 | [Building and testing](building.md) | Building from source, and the kinds of test and what each is for. |
-| [Roadmap](roadmap.md) | The eleven milestones and where each stands. |
+| [Roadmap](roadmap.md) | The twelve milestones and where each stands. |
 | [Influences](influences.md) | Where the ideas come from, and where Nordvest goes its own way. |
 
 ## The sources these are written from

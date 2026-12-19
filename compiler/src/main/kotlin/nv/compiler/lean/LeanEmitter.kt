@@ -152,12 +152,12 @@ internal class LeanEmitter(
         "theorem", "example", "by", "where", "instance", "class", "structure", "inductive", "namespace", "section", "variable", "universe",
         "import", "Type", "Prop", "Sort", "forall", "exists", "return", "mut", "for", "while", "unless", "try", "catch", "finally", "macro",
         "syntax", "deriving", "extends", "private", "protected", "partial", "unsafe", "set_option", "attribute", "local", "using", "calc",
-        "obtain", "suffices", "nomatch", "nofun", "termination_by", "decreasing_by", "invariant", "requires", "ensures", "decreasing", "assert")
+        "obtain", "suffices", "nomatch", "nofun", "prefix", "infix", "infixl", "infixr", "postfix", "notation", "macro", "elab", "universe", "termination_by", "decreasing_by", "invariant", "requires", "ensures", "decreasing", "assert")
 
     /** What the prelude defines: a name of the program that is one of these gets a mark, since both are in scope. */
     private val prelude = setOf("len", "range", "idiv", "imod", "firstIndexOf", "mapSet", "mapRemove")
 
-    private fun id(n: String): String = if (n in reserved) "«$n»" else if (n in prelude) "$n'" else n
+    private fun id(n: String): String = if (n in reserved || n.any { !(it.isLetterOrDigit() || it == '_' || it == '\'') }) "«$n»" else if (n in prelude) "$n'" else n
 
     // ── Types ─────────────────────────────────────────────────────────────────────────────────
 
@@ -550,10 +550,25 @@ internal class LeanEmitter(
     }
 
     /** An `int` where Lean counts with a natural number. A literal is written as it is. */
-    private fun toNat(o: Out): String = if (o.text.all { it.isDigit() }) o.text else atom(o) + ".toNat"
+    /**
+     * An `int` as the natural number Lean indexes with. Digits and `+` alone are one already (as when a
+     * literal has taken the place of a parameter: `i + 1` with 1 for i), and `.toNat` would not apply.
+     */
+    private fun toNat(o: Out): String = when {
+        o.text.all { it.isDigit() } -> o.text
+        o.text.all { it.isDigit() || it == ' ' || it == '+' } -> "(${o.text})"
+        else -> atom(o) + ".toNat"
+    }
 
     private fun index(e: IndexExpr): Out {
         val rt = ty(e.receiver)
+        // `b[i]` on an object that is its model: what the contract of `fn [](…)` says it returns.
+        modelledReceiver(e.receiver)?.let { (n, m) ->
+            val call = CallExpr(e.span, MemberAccessExpr(e.span, e.receiver, "[]"), e.indices.map { CallArg(null, it.expr ?: no("this index has no model in Lean yet", e.span), it.span) }, null)
+            val (after, result) = methodCall(m, id(n), "[]", call, rt)
+            if (after != null) no("reading '$n[…]' changes '$n'", e.span)
+            return result ?: no("'${m.decl.name}.[]' does not say what it returns (`ensures result == …`)", e.span)
+        }
         if (rt !is TArray) no("indexing ${rt?.show() ?: "this type"} has no model in Lean yet", e.span)
         val xs = value(e.receiver)
         if (e.indices.size != 1) no("this index has no model in Lean yet", e.span)
@@ -572,6 +587,14 @@ internal class LeanEmitter(
     private fun member(e: MemberAccessExpr): Out {
         val rt = ty(e.receiver)
         if (e.member == "model") modelledReceiver(e.receiver)?.let { return Out(id(it.first), ATOM) }
+        // A computed property of an object that is its model: what the property's contract says it is.
+        modelledReceiver(e.receiver)?.let { (n, m) ->
+            if (m.methods[e.member]?.let { it.params.isEmpty() && asMethod.values.any { l -> l.any { f -> f === it } } } == true) {
+                val (after, result) = methodCall(m, id(n), e.member, CallExpr(e.span, e, emptyList(), null), rt)
+                if (after != null) no("the property '${e.member}' changes '$n'", e.span)
+                return result ?: no("'${m.decl.name}.${e.member}' does not say what it is (`ensures result == …`)", e.span)
+            }
+        }
         if ((e.receiver as? IdentExpr)?.name == "self" && "self" !in locals) impl?.let { im ->
             if (e.member in im.fields) return names[e.member]?.let { Out(it, ATOM) } ?: Out(if (e.member in locals) id(e.member) else "self.${id(e.member)}", ATOM)
             if (e.member == "model") names["model"]?.let { return Out(it, ATOM) }
@@ -780,8 +803,33 @@ internal class LeanEmitter(
      * A class that states a `model`. In Lean an object of it is its model, and a method is what its
      * `ensures model == …` and `ensures result == …` clauses say: the fields and bodies are not read.
      */
-    private class Modelled(val decl: ClassDecl, val file: String, val model: ComputedPropertyDecl) {
-        val methods = decl.members.filterIsInstance<FunctionDecl>().associateBy { it.name }
+    private class Modelled(val decl: ClassDecl, val file: String, val model: ComputedPropertyDecl, all: List<FunctionDecl>) {
+        val methods = all.associateBy { it.name }
+    }
+
+    /**
+     * The members of a class that have a body and may have a contract, each as a method: a
+     * computed property is one without parameters under its own name, its setter `set:name`, and
+     * the subscripts `[]` and `[]=`. Proofs and clients treat them all as they treat a method.
+     */
+    private val asMethod = java.util.IdentityHashMap<Decl, List<FunctionDecl>>()
+
+    /** The name a member goes by in Lean, in a definition and in a hint: `b[i]` is `get_index`, `b[i] = v` is `set_index`, a setter `set_name`. */
+    private fun memberName(n: String): String = when { n == "[]" -> "get_index"; n == "[]=" -> "set_index"; n.startsWith("set:") -> "set_" + n.removePrefix("set:"); else -> n }
+    private fun methodsOf(d: ClassDecl): List<FunctionDecl> = d.members.flatMap { m ->
+        when (m) {
+            is FunctionDecl -> listOf(m)
+            is ComputedPropertyDecl -> if (m.annotations.any { it.name == "model" }) emptyList() else asMethod.getOrPut(m) {
+                listOf(FunctionDecl(m.span, null, m.annotations, m.visibility, m.name, emptyList(), emptyList(), m.returnType, null, m.getter, m.requires, m.ensures, m.examples)) +
+                    listOfNotNull(m.setter?.let { s -> FunctionDecl(s.span, null, m.annotations, m.visibility, "set:${m.name}", emptyList(),
+                        listOf(Param(s.paramName, m.returnType, null, false, s.span)), null, null, s.body, s.requires, s.ensures, emptyList()) })
+            }
+            is SubscriptDecl -> asMethod.getOrPut(m) {
+                listOf(FunctionDecl(m.span, null, m.annotations, m.visibility, if (m.isSetter) "[]=" else "[]", emptyList(), m.params + listOfNotNull(m.setterValueParam),
+                    m.returnType, null, m.body, m.requires, m.ensures, m.examples))
+            }
+            else -> emptyList()
+        }
     }
 
     private val modelledCache = HashMap<ClassInfo, Modelled?>()
@@ -792,7 +840,7 @@ internal class LeanEmitter(
         return modelledCache.getOrPut(info) {
             val d = info.decl as? ClassDecl ?: return@getOrPut null
             val m = d.members.filterIsInstance<ComputedPropertyDecl>().firstOrNull { p -> p.annotations.any { it.name == "model" } } ?: return@getOrPut null
-            Modelled(d, elab.fileOf[info] ?: return@getOrPut null, m)
+            Modelled(d, elab.fileOf[info] ?: return@getOrPut null, m, methodsOf(d))
         }
     }
 
@@ -853,13 +901,19 @@ internal class LeanEmitter(
 
     /** The model of a new object: the model's expression over the fields as the class first sets them. */
     private fun newModel(m: Modelled, call: CallExpr): String {
-        val args = ordered(call, m.decl.constructorParams.map { it.name }).map { atom(value(it)) }
+        val ps = m.decl.constructorParams
+        val byName = call.args.filter { it.name != null }.associate { it.name!! to it.expr }
+        val positional = call.args.filter { it.name == null }.map { it.expr }
+        val given = ps.mapIndexed { i, p -> (positional.getOrNull(i) ?: byName[p.name])?.let { atom(value(it)) } }
         val saved = saveState(); val savedArgs = typeArgs
         val tyArgs = argsOf(m, ty(call))
         try {
             resetState(m.file, null)
             typeArgs = tyArgs
-            m.decl.constructorParams.zip(args).forEach { (p, a) -> names[p.name] = a }
+            // A parameter the call leaves out is its default, which is written where the class is.
+            ps.zip(given).forEach { (p, a) ->
+                names[p.name] = a ?: "(${value(p.default ?: no("the call gives no '${p.name}'", call.span)).text} : ${leanType(p.type)})"
+            }
             for (fd in m.decl.members.filterIsInstance<FieldDecl>()) {
                 val init = fd.initializer ?: no("the field '${fd.name}' of '${m.decl.name}' has no first value", call.span)
                 names[fd.name] = "(${value(init).text} : ${leanType(fd.typeAnnotation)})"
@@ -1053,7 +1107,8 @@ internal class LeanEmitter(
      * text refers to these: where the class is used, an object is its model.
      */
     private fun classBody(d: ClassDecl) {
-        val methodsOf = d.members.filterIsInstance<FunctionDecl>()
+        val methodsOf = methodsOf(d)
+        val needs = d.members.filterIsInstance<RequiresDecl>()
         val invariants = d.members.filterIsInstance<InvariantDecl>()
         fun toProve(m: FunctionDecl) = m.ensures.isNotEmpty() || (invariants.isNotEmpty() && m.visibility == Visibility.PUBLIC)
         val info = elab.classes[d.name]
@@ -1108,10 +1163,10 @@ internal class LeanEmitter(
         if (hasInv) {
             resetState(main.sourcePath, d)
             attempt("${d.name}()", d.span) {
-                val params = d.constructorParams.joinToString("") { p ->
-                    if (p.default != null) no("a constructor parameter with a default has no model in Lean yet", p.span)
-                    locals += p.name; " (${id(p.name)} : ${leanType(p.type)})"
-                }
+                // A default is what a call leaves out; the definition takes the parameter either way.
+                val params = d.constructorParams.joinToString("") { p -> locals += p.name; " (${id(p.name)} : ${leanType(p.type)})" }
+                // What the constructor requires of its arguments is what a new object may rely on.
+                val given = spec { needs.map { at(prop(it.condition), AND + 1) } }.let { if (it.isEmpty()) "" else " (h : ${it.joinToString(" ∧ ")})" }
                 val first = d.constructorParams.map { id(it.name) } + fieldDecls.map { fd ->
                     "(${value(fd.initializer ?: no("the field '${fd.name}' has no first value", fd.span)).text} : ${leanType(fd.typeAnnotation)})"
                 }
@@ -1123,13 +1178,14 @@ internal class LeanEmitter(
                 lines(buf)
                 val start = lineNo
                 line("/-- A new `${d.name}` meets ${invariants.joinToString("; ") { "`invariant ${sourceOf(it.condition)}`" }}. -/")
-                line("theorem $lname.new.spec$tps$params : $made.inv := by")
+                line("theorem $lname.new.spec$tps$params$given : $made.inv := by")
                 line("  first")
                 line("    | (nv_hint ${d.name}.new; done)")
                 line("    | (simp; done)")
+                line("    | (simp_all; done)")
                 line("    | grind")
                 items += LeanItem("${d.name}()", "theorem", main.sourcePath, d.span.start.line, start, lineNo - 1,
-                    invariants.map { "invariant " + sourceOf(it.condition) }, listOf("$lname.new.spec"),
+                    needs.map { "requires " + sourceOf(it.condition) } + invariants.map { "invariant " + sourceOf(it.condition) }, listOf("$lname.new.spec"),
                     SourceSpan(invariants.first().span.start, invariants.last().span.end))
                 line("")
             }
@@ -1155,7 +1211,7 @@ internal class LeanEmitter(
         anyStmt(f.body) { s -> if (s is WhileStmt && s.decreases == null) no("the while loop on line ${s.span.start.line} has no `decreases`, which a proof of the contract needs", s.span); false }
         val im = Impl(cls, fields, changedFields(f.body, fields), unit = f.returnType == null, keepsInv = hasInv && f.visibility == Visibility.PUBLIC, ident = ::id)
         impl = im
-        val lname = "$cls.${id(f.name)}"
+        val lname = "$cls.${id(memberName(f.name))}"
         val tps = classTps + f.typeParams.joinToString("") { " {${id(it.name)} : Type} [Inhabited ${id(it.name)}] [DecidableEq ${id(it.name)}]" }
         val params = f.params.joinToString("") { p ->
             if (p.default != null || p.isVariadic) no("a default or variadic parameter has no model in Lean yet", p.span)
@@ -1181,7 +1237,7 @@ internal class LeanEmitter(
             buf += block(f.body, 1, tail = true)
         } finally { oldModel = null }
         if (!ends(f.body)) buf += "  return ${if (im.changes) im.now() else "()"}"
-        buf += "where finally"; buf += "  | spec => nv_hint ${d.name}.${f.name}"
+        buf += "where finally"; buf += "  | spec => nv_hint ${d.name}.${memberName(f.name)}"
         val start = lineNo
         lines(buf)
         val clauses = clauses(f) + (if (im.keepsInv) d.members.filterIsInstance<InvariantDecl>().map { "invariant " + sourceOf(it.condition) } else emptyList())
@@ -1660,6 +1716,24 @@ internal class LeanEmitter(
             return id(n)
         }
         if (s.op == AssignOp.ASSIGN && s.target is IdentExpr) changing(s.value, depth) { r -> listOf("$p${local(s.target)} := $r") }?.let { return it }
+        // `b[i] = v` and `o.p = v` on an object that is its model: the model afterwards is what `[]=` or the setter says.
+        val through = when (val t = s.target) {
+            is IndexExpr -> modelledReceiver(t.receiver)?.let { (n, m) ->
+                Triple(n, m, CallExpr(s.span, MemberAccessExpr(s.span, t.receiver, "[]="),
+                    t.indices.map { CallArg(null, it.expr ?: no("this index has no model in Lean yet", s.span), it.span) } + CallArg(null, s.value, s.value.span), null))
+            }
+            is MemberAccessExpr -> modelledReceiver(t.receiver)?.let { (n, m) ->
+                Triple(n, m, CallExpr(s.span, MemberAccessExpr(s.span, t.receiver, "set:${t.member}"), listOf(CallArg(null, s.value, s.value.span)), null))
+            }
+            else -> null
+        }
+        through?.let { (n, m, call) ->
+            if (s.op != AssignOp.ASSIGN) no("this assignment has no model in Lean yet: write `x = x + …` in full", s.span)
+            val (after, _) = methodCall(m, id(n), (call.callee as MemberAccessExpr).member, call, ty((call.callee as MemberAccessExpr).receiver))
+            if (after == null) return emptyList()
+            if (n !in mutable) no("it changes '$n', which it did not create: only what a function returns is modelled", s.span)
+            return listOf("$p${id(n)} := $after")
+        }
         return when (val t = s.target) {
             is IdentExpr -> listOf("$p${local(t)} := ${rhs(t)}")
             is IndexExpr -> {

@@ -49,6 +49,9 @@ object AstPrinter {
                 append("\n${pad}  returnType="); printNode(node.returnType, indent + 1)
                 append("\n${pad}  getter="); printStmts(node.getter, indent + 1)
                 node.setter?.let { append("\n${pad}  setter=(SetterBlock param=${q(it.paramName)})") }
+                for (c in node.requires) { append("\n${pad}  requires="); printNode(c.condition, indent + 1) }
+                for (c in node.ensures) { append("\n${pad}  ensures="); printNode(c.condition, indent + 1) }
+                for (x in node.examples) { append("\n${pad}  example="); printNode(x, indent + 1) }
                 append(")")
             }
 
@@ -56,6 +59,9 @@ object AstPrinter {
                 append("(SubscriptDecl vis=${node.visibility}${if (node.isSetter) " setter" else ""}")
                 for (p in node.params) { append("\n${pad}  "); printParam(p, indent + 1) }
                 node.returnType?.let { append("\n${pad}  returnType="); printNode(it, indent + 1) }
+                for (c in node.requires) { append("\n${pad}  requires="); printNode(c.condition, indent + 1) }
+                for (c in node.ensures) { append("\n${pad}  ensures="); printNode(c.condition, indent + 1) }
+                for (x in node.examples) { append("\n${pad}  example="); printNode(x, indent + 1) }
                 append(")")
             }
 
@@ -95,6 +101,7 @@ object AstPrinter {
             }
 
             is InvariantDecl -> { append("(Invariant "); printNode(node.condition, indent + 1); append(")") }
+            is RequiresDecl -> { append("(Requires "); printNode(node.condition, indent + 1); append(")") }
             is LawDecl -> { append("(Law "); printNode(node.claim, indent + 1); append(")") }
             is LetDecl -> {
                 append("(LetDecl name=${q(node.name)} vis=${node.visibility}${if (node.isWeak) " weak" else ""}")

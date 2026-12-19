@@ -907,12 +907,14 @@ fn isqrt(n: int) → int
 
 The same holds for the other clauses, all checked while the program runs and left out of a release build:
 
-- `old(e)` in an `ensures` condition is the value `e` had on entry, evaluated after the `requires` checks. An array is copied. `old` of a map or of an instance of a class is an error: take `old` of the values the clause needs.
+- `old(e)` in an `ensures` condition, a loop `invariant` or an `assert` is the value `e` had on entry to the function, evaluated after the `requires` checks. An array is copied. `old` of a map or of an instance of a class is an error: take `old` of the values the clause needs.
 - `example cond` stands with `requires` and `ensures`. It is a use of the function that must hold: `example half(7) == 3`. As a block, its statements run first and its last line is the condition. Examples are type-checked in every build and run by `nv test`, each as a test named after its function and line.
 - A declaration without a body (`@extern`, an interface method) takes its clauses as an indented block. A class that implements an interface method, or overrides a method, takes over its `requires` and `ensures`, and must name its parameters the same.
 - `invariant cond` lines open the body of a loop. On a `while` they are checked each time the condition is about to be tested. On a `for` they are checked before each iteration and, unless they mention the loop variable, once after the loop; `seen` is an array of the elements already visited and `rest` of those still to come. A loop left by `break` or `return` is not checked again.
 - `decreases e` opens the body of a `while`. `e` is an `int` that is not negative when the body runs and smaller each time round.
-- `invariant cond` in the body of a class, struct or record is checked at the end of the constructor and on return from every `pub` method.
+- `invariant cond` in the body of a class, struct or record is checked at the end of the constructor and on return from every `pub` method, `pub` property setter and `pub` `[]=`. It is not checked after a getter or `[]`, which an invariant may call.
+- `requires cond` in the body of a class, struct or record is the precondition of its constructor. It is checked first, before the object exists, so it may name the constructor's parameters and nothing of the object, and the field initialisers may rely on it. A subclass also checks what its superclasses require.
+- A computed property, its setter (`set(v)`) and the subscripts `fn [](…)` and `fn []=(…)` take `requires`, `ensures` and `example` at the top of their bodies as a method does; with an explicit `get` block the getter's clauses open that block. A setter takes no `example`. They may be declared `pure`.
 - `assert cond` is a statement.
 - A `∀ x ∈ xs: p` claim at the top level of a file is a law: type-checked in every build, run by `nv test`.
 

@@ -1,0 +1,429 @@
+/**
+ * Bytes as text and text as bytes: Base64, Base32, hex, percent-encoding, UTF-8 and UTF-16.
+ *
+ * A byte is an `int` from 0 to 255 and binary data is a `[int]` of them, which
+ * is what `s.bytes()` gives for a string.
+ *
+ *     binary data in text   Base64.encode(bytes), Base64.decode(text)? → [int]
+ *     in a URL or file name Base64.encodeUrl(bytes), Percent.encode(s), Percent.decode(s)?
+ *     for people to read    Hex.encode(bytes), Hex.decode(text)?, Base32.encode(bytes)
+ *     bytes to a string     Utf8.decode(bytes)? → str, Utf8.encode(s) → [int]
+ *     16-bit units          Utf16.encode(s) → [int], Utf16.decode(units)? → str
+ */
+module std.encoding
+
+// Every encoder requires bytes in [0, 255]; every decoder returns an Err that
+// names the place where the text stopped being what it should be.
+
+/** True if every element is a byte: in [0, 255]. */
+pub pure fn isBytes(values: [int]) → bool
+    ensures result == ∀ v ∈ values: 0 ≤ v ∧ v ≤ 255
+    example isBytes([0, 127, 255])
+    example ¬isBytes([256])
+    for v in values
+        invariant ∀ u ∈ seen: 0 ≤ u ∧ u ≤ 255
+        if v < 0 ∨ v > 255
+            → false
+    → true
+
+fn joined(chars: [char]) → str
+    → chars.map(c → c.toString()).join("")
+
+// ── Base64 ────────────────────────────────────────────────────────────────────
+
+fn base64Digit(v: int, url: bool) → char
+    if v < 26
+        → (65 + v).toChar()
+    if v < 52
+        → (71 + v).toChar()
+    if v < 62
+        → (v - 4).toChar()
+    if v == 62
+        → if url then '-' else '+'
+    → if url then '_' else '/'
+
+// The value of a digit of either alphabet, or -1.
+fn base64Value(c: char) → int
+    let k = c.toInt()
+    if k ≥ 65 ∧ k ≤ 90
+        → k - 65
+    if k ≥ 97 ∧ k ≤ 122
+        → k - 71
+    if k ≥ 48 ∧ k ≤ 57
+        → k + 4
+    if c == '+' ∨ c == '-'
+        → 62
+    if c == '/' ∨ c == '_'
+        → 63
+    → -1
+
+fn base64Text(bytes: [int], url: bool) → str
+    var out: [char] = []
+    let n = len(bytes)
+    var i = 0
+    while i + 2 < n
+        let w = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2]
+        out.push(base64Digit(w >> 18, url))
+        out.push(base64Digit((w >> 12) & 63, url))
+        out.push(base64Digit((w >> 6) & 63, url))
+        out.push(base64Digit(w & 63, url))
+        i += 3
+    if n - i == 1
+        let w = bytes[i] << 16
+        out.push(base64Digit(w >> 18, url))
+        out.push(base64Digit((w >> 12) & 63, url))
+        if ¬url
+            out.push('=')
+            out.push('=')
+    else if n - i == 2
+        let w = (bytes[i] << 16) | (bytes[i + 1] << 8)
+        out.push(base64Digit(w >> 18, url))
+        out.push(base64Digit((w >> 12) & 63, url))
+        out.push(base64Digit((w >> 6) & 63, url))
+        if ¬url
+            out.push('=')
+    → joined(out)
+
+/** Base64 (RFC 4648): three bytes as four characters. */
+pub class Base64
+    /**
+     * The bytes in the standard alphabet (`+` and `/`), padded with `=` to a multiple of four.
+     *
+     * panics: an element is outside [0, 255].
+     * aka: b64encode, btoa, toBase64
+     */
+    pub static fn encode(bytes: [int]) → str
+        requires isBytes(bytes)
+        example Base64.encode("hello".bytes()) == "aGVsbG8="
+        example Base64.encode([]) == ""
+        → base64Text(bytes, false)
+
+    /**
+     * The bytes in the alphabet that is safe in URLs and file names (`-` and `_`), without padding.
+     *
+     * panics: an element is outside [0, 255].
+     * aka: urlsafe_b64encode, base64url
+     */
+    pub static fn encodeUrl(bytes: [int]) → str
+        requires isBytes(bytes)
+        example Base64.encodeUrl([251, 255]) == "-_8"
+        → base64Text(bytes, true)
+
+    /**
+     * The bytes that Base64 text stands for. Both alphabets are read, padding
+     * may be left out, and white space is skipped.
+     *
+     * Err: a character is not a Base64 digit, something follows the padding, or the digits end in the middle of a byte.
+     * aka: b64decode, atob, fromBase64
+     */
+    pub static fn decode(text: str) → Result<[int]>
+        example Base64.decode("aGVsbG8=") == Ok("hello".bytes())
+        example Base64.decode("-_8") == Ok([251, 255])
+        example Base64.decode("a").isErr()
+        var out: [int] = []
+        var acc = 0
+        var bits = 0
+        var digits = 0
+        var padded = false
+        var i = 0
+        for c in text.chars()
+            if c == '='
+                padded = true
+            else if ¬c.isWhitespace()
+                let v = base64Value(c)
+                if v < 0
+                    → Err("base64: '{c}' at index {i} is not a Base64 digit")
+                if padded
+                    → Err("base64: '{c}' at index {i} follows the padding")
+                acc = ((acc << 6) | v) & 0xFFFF
+                bits += 6
+                digits += 1
+                if bits ≥ 8
+                    bits -= 8
+                    out.push((acc >> bits) & 255)
+            i += 1
+        if digits % 4 == 1
+            → Err("base64: {digits} digits end in the middle of a byte")
+        → Ok(out)
+
+// ── Base32 ────────────────────────────────────────────────────────────────────
+
+/** Base32 (RFC 4648): five bytes as eight characters from `A`–`Z` and `2`–`7`. */
+pub class Base32
+    /**
+     * The bytes as Base32 in upper case, padded with `=` to a multiple of eight.
+     *
+     * panics: an element is outside [0, 255].
+     */
+    pub static fn encode(bytes: [int]) → str
+        requires isBytes(bytes)
+        example Base32.encode("hi".bytes()) == "NBUQ===="
+        example Base32.encode([]) == ""
+        var out: [char] = []
+        var acc = 0
+        var bits = 0
+        for b in bytes
+            acc = ((acc << 8) | b) & 0xFFFF
+            bits += 8
+            while bits ≥ 5
+                bits -= 5
+                let v = (acc >> bits) & 31
+                out.push((if v < 26 then 65 + v else 24 + v).toChar())
+        if bits > 0
+            let v = (acc << (5 - bits)) & 31
+            out.push((if v < 26 then 65 + v else 24 + v).toChar())
+        while len(out) % 8 ≠ 0
+            out.push('=')
+        → joined(out)
+
+    /**
+     * The bytes that Base32 text stands for. Lower case is read as upper case,
+     * padding may be left out, and white space is skipped.
+     *
+     * Err: a character is not a Base32 digit, or something follows the padding.
+     */
+    pub static fn decode(text: str) → Result<[int]>
+        example Base32.decode("NBUQ====") == Ok("hi".bytes())
+        example Base32.decode("nbuq") == Ok("hi".bytes())
+        example Base32.decode("1").isErr()
+        var out: [int] = []
+        var acc = 0
+        var bits = 0
+        var padded = false
+        var i = 0
+        for c in text.chars()
+            if c == '='
+                padded = true
+            else if ¬c.isWhitespace()
+                let k = c.toUpper().toInt()
+                var v = -1
+                if k ≥ 65 ∧ k ≤ 90
+                    v = k - 65
+                else if k ≥ 50 ∧ k ≤ 55
+                    v = k - 24
+                if v < 0
+                    → Err("base32: '{c}' at index {i} is not a Base32 digit")
+                if padded
+                    → Err("base32: '{c}' at index {i} follows the padding")
+                acc = ((acc << 5) | v) & 0xFFFF
+                bits += 5
+                if bits ≥ 8
+                    bits -= 8
+                    out.push((acc >> bits) & 255)
+            i += 1
+        → Ok(out)
+
+// ── Hex ───────────────────────────────────────────────────────────────────────
+
+fn hexDigit(v: int, upper: bool) → char
+    if v < 10
+        → (48 + v).toChar()
+    → ((if upper then 55 else 87) + v).toChar()
+
+// The value of a hexadecimal digit, or -1.
+fn hexValue(c: char) → int
+    let k = c.toInt()
+    if k ≥ 48 ∧ k ≤ 57
+        → k - 48
+    if k ≥ 97 ∧ k ≤ 102
+        → k - 87
+    if k ≥ 65 ∧ k ≤ 70
+        → k - 55
+    → -1
+
+/** Hexadecimal: each byte as two digits. */
+pub class Hex
+    /**
+     * Two lower-case digits for each byte.
+     *
+     * panics: an element is outside [0, 255].
+     * aka: hexlify, toHex, hexdigest
+     */
+    pub static fn encode(bytes: [int]) → str
+        requires isBytes(bytes)
+        example Hex.encode([0, 171, 255]) == "00abff"
+        var out: [char] = []
+        for b in bytes
+            out.push(hexDigit(b >> 4, false))
+            out.push(hexDigit(b & 15, false))
+        → joined(out)
+
+    /**
+     * The bytes that pairs of hexadecimal digits stand for, in either case.
+     *
+     * Err: the number of digits is odd, or a character is not a hexadecimal digit.
+     * aka: unhexlify, fromHex
+     */
+    pub static fn decode(text: str) → Result<[int]>
+        example Hex.decode("00ABff") == Ok([0, 171, 255])
+        example Hex.decode("abc").isErr()
+        let cs = text.chars()
+        if len(cs) % 2 ≠ 0
+            → Err("hex: {len(cs)} digits is not a whole number of bytes")
+        var out: [int] = []
+        var i = 0
+        while i < len(cs)
+            let hi = hexValue(cs[i])
+            let lo = hexValue(cs[i + 1])
+            if hi < 0
+                → Err("hex: '{cs[i]}' at index {i} is not a hexadecimal digit")
+            if lo < 0
+                → Err("hex: '{cs[i + 1]}' at index {i + 1} is not a hexadecimal digit")
+            out.push(hi * 16 + lo)
+            i += 2
+        → Ok(out)
+
+// ── UTF-8 ─────────────────────────────────────────────────────────────────────
+
+/** UTF-8: a string as bytes. Strings are held as UTF-8, so encoding is a copy and decoding a check. */
+pub class Utf8
+    /** The bytes of a string. The same as `s.bytes()`. */
+    pub static fn encode(s: str) → [int]
+        example Utf8.encode("é") == [195, 169]
+        → s.bytes()
+
+    /**
+     * The string that bytes spell.
+     *
+     * Err: the bytes are not well-formed UTF-8: a stray or missing continuation byte, a longer form than the character needs, half of a surrogate pair, or a value past U+10FFFF. The message gives the index.
+     * aka: fromBytes, bytesToString, decode
+     */
+    pub static fn decode(bytes: [int]) → Result<str>
+        example Utf8.decode([104, 105]) == Ok("hi")
+        example Utf8.decode([226, 136, 128]) == Ok("∀")
+        example Utf8.decode([255]).isErr()
+        example Utf8.decode([192, 128]).isErr()
+        var out: [char] = []
+        let n = len(bytes)
+        var i = 0
+        while i < n
+            let b = bytes[i]
+            var more = 0
+            var cp = 0
+            var least = 0
+            if b ≥ 0 ∧ b < 128
+                cp = b
+            else if b ≥ 194 ∧ b < 224
+                more = 1
+                cp = b & 31
+                least = 128
+            else if b ≥ 224 ∧ b < 240
+                more = 2
+                cp = b & 15
+                least = 2048
+            else if b ≥ 240 ∧ b < 245
+                more = 3
+                cp = b & 7
+                least = 65536
+            else
+                → Err("utf-8: byte {b} at index {i} cannot start a character")
+            if i + more ≥ n
+                → Err("utf-8: the character at index {i} is cut short")
+            for k in [1, more]
+                let c = bytes[i + k]
+                if c < 128 ∨ c > 191
+                    → Err("utf-8: byte {c} at index {i + k} is not a continuation byte")
+                cp = (cp << 6) | (c & 63)
+            if cp < least ∨ cp > 0x10FFFF ∨ (cp ≥ 0xD800 ∧ cp ≤ 0xDFFF)
+                → Err("utf-8: the bytes at index {i} do not spell a character")
+            out.push(cp.toChar())
+            i += more + 1
+        → Ok(joined(out))
+
+// ── UTF-16 ────────────────────────────────────────────────────────────────────
+
+/** UTF-16: a string as 16-bit units, each an `int` in [0, 65535]. Use `Bytes` to write the units in a byte order. */
+pub class Utf16
+    /** The units of a string. A character past U+FFFF becomes a surrogate pair. */
+    pub static fn encode(s: str) → [int]
+        example Utf16.encode("a∀") == [97, 8704]
+        example Utf16.encode("😀") == [0xD83D, 0xDE00]
+        var out: [int] = []
+        for c in s.chars()
+            let cp = c.toInt()
+            if cp < 0x10000
+                out.push(cp)
+            else
+                let v = cp - 0x10000
+                out.push(0xD800 + (v >> 10))
+                out.push(0xDC00 + (v & 1023))
+        → out
+
+    /**
+     * The string that 16-bit units spell.
+     *
+     * Err: a unit is outside [0, 65535], or a surrogate has no partner. The message gives the index.
+     */
+    pub static fn decode(units: [int]) → Result<str>
+        example Utf16.decode([97, 8704]) == Ok("a∀")
+        example Utf16.decode([0xD83D, 0xDE00]) == Ok("😀")
+        example Utf16.decode([0xD83D]).isErr()
+        var out: [char] = []
+        let n = len(units)
+        var i = 0
+        while i < n
+            let u = units[i]
+            if u < 0 ∨ u > 0xFFFF
+                → Err("utf-16: {u} at index {i} is not a 16-bit unit")
+            if u ≥ 0xD800 ∧ u ≤ 0xDBFF
+                if i + 1 ≥ n ∨ units[i + 1] < 0xDC00 ∨ units[i + 1] > 0xDFFF
+                    → Err("utf-16: the high surrogate at index {i} has no low surrogate after it")
+                out.push((0x10000 + ((u - 0xD800) << 10) + (units[i + 1] - 0xDC00)).toChar())
+                i += 2
+            else if u ≥ 0xDC00 ∧ u ≤ 0xDFFF
+                → Err("utf-16: the low surrogate at index {i} has no high surrogate before it")
+            else
+                out.push(u.toChar())
+                i += 1
+        → Ok(joined(out))
+
+// ── Percent-encoding ──────────────────────────────────────────────────────────
+
+/** Percent-encoding (RFC 3986): text made safe for a part of a URL. */
+pub class Percent
+    /**
+     * s with every byte except letters, digits and `-` `.` `_` `~` written as `%XX`.
+     * For one component of a URL: a `/` or `&` in s is encoded too.
+     *
+     * aka: urlencode, encodeURIComponent, quote, escape
+     */
+    pub static fn encode(s: str) → str
+        example Percent.encode("a b/ø") == "a%20b%2F%C3%B8"
+        example Percent.encode("A-z_0.9~") == "A-z_0.9~"
+        var out: [char] = []
+        for b in s.bytes()
+            let keep = (b ≥ 65 ∧ b ≤ 90) ∨ (b ≥ 97 ∧ b ≤ 122) ∨ (b ≥ 48 ∧ b ≤ 57) ∨ b == 45 ∨ b == 46 ∨ b == 95 ∨ b == 126
+            if keep
+                out.push(b.toChar())
+            else
+                out.push('%')
+                out.push(hexDigit(b >> 4, true))
+                out.push(hexDigit(b & 15, true))
+        → joined(out)
+
+    /**
+     * s with each `%XX` replaced by the byte it names. A `+` stays a `+`.
+     *
+     * Err: a `%` is not followed by two hexadecimal digits, or the bytes are not UTF-8.
+     * aka: urldecode, decodeURIComponent, unquote, unescape
+     */
+    pub static fn decode(s: str) → Result<str>
+        example Percent.decode("a%20b%2F%C3%B8") == Ok("a b/ø")
+        example Percent.decode("100%").isErr()
+        let bs = s.bytes()
+        var out: [int] = []
+        var i = 0
+        while i < len(bs)
+            if bs[i] == 37
+                if i + 2 ≥ len(bs)
+                    → Err("percent: the '%' at index {i} is not followed by two digits")
+                let hi = hexValue(bs[i + 1].toChar())
+                let lo = hexValue(bs[i + 2].toChar())
+                if hi < 0 ∨ lo < 0
+                    → Err("percent: the '%' at index {i} is not followed by two hexadecimal digits")
+                out.push(hi * 16 + lo)
+                i += 3
+            else
+                out.push(bs[i])
+                i += 1
+        → Utf8.decode(out)

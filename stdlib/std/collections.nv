@@ -32,6 +32,7 @@ pub pure fn listAppend<T>(list: [T], item: T) → [T]
 
 /** The list without the element at index. */
 pub pure fn listRemove<T>(list: [T], index: int) → [T]
+    example listRemove([1, 2, 3], 1) == [1, 3]
     var out: [T] = []
     var i = 0
     for x in list
@@ -102,6 +103,7 @@ pub pure fn listLast<T>(list: [T]) → T?
 
 /** Elements start up to, not including, end. */
 pub pure fn listSlice<T>(list: [T], start: int, end: int) → [T]
+    example listSlice([1, 2, 3, 4], 1, 3) == [2, 3]
     var out: [T] = []
     var i = start
     while i < end && i < len(list)
@@ -112,6 +114,7 @@ pub pure fn listSlice<T>(list: [T], start: int, end: int) → [T]
 
 /** The elements of the inner lists, in order, as one list. */
 pub pure fn listFlatten<T>(nested: [[T]]) → [T]
+    example listFlatten([[1], [2, 3]]) == [1, 2, 3]
     var out: [T] = []
     for inner in nested
         for x in inner
@@ -122,6 +125,7 @@ pub pure fn listFlatten<T>(nested: [[T]]) → [T]
 
 /** The items without duplicates, in first-seen order. */
 pub pure fn setOf<T>(items: [T]) → [T]
+    example setOf([1, 2, 1]) == [1, 2]
     → items.distinct()
 
 /** True if item is among the items. */
@@ -144,6 +148,7 @@ pub pure fn setRemove<T>(items: [T], item: T) → [T]
 
 /** What is in a or in b, without duplicates: a first, then what b adds. */
 pub pure fn setUnion<T>(a: [T], b: [T]) → [T]
+    example setUnion([1, 2], [2, 3]) == [1, 2, 3]
     var out = a.distinct()
     for x in b
         if !out.contains(x)
@@ -152,6 +157,7 @@ pub pure fn setUnion<T>(a: [T], b: [T]) → [T]
 
 /** What is in both, without duplicates, in the order of a. */
 pub pure fn setIntersect<T>(a: [T], b: [T]) → [T]
+    example setIntersect([1, 2, 3], [2, 3, 4]) == [2, 3]
     var out: [T] = []
     for x in a
         if b.contains(x) && !out.contains(x)
@@ -160,6 +166,7 @@ pub pure fn setIntersect<T>(a: [T], b: [T]) → [T]
 
 /** What is in a and not in b, without duplicates. */
 pub pure fn setDiff<T>(a: [T], b: [T]) → [T]
+    example setDiff([1, 2, 3], [2]) == [1, 3]
     var out: [T] = []
     for x in a
         if !b.contains(x) && !out.contains(x)
@@ -189,6 +196,11 @@ pub class Stack<T>
     pub pure fn pop() → T?
         ensures model == old(model).take(max(len(old(model)) - 1, 0))
         ensures result == old(model).last()
+        example
+            let s = Stack<int>()
+            s.push(1)
+            s.push(2)
+            s.pop() == 2 ∧ s.size() == 1
         if len(items) == 0
             → nil
         → items.pop()
@@ -241,6 +253,11 @@ pub class Queue<T>
     pub pure fn dequeue() → T?
         ensures model == old(model).drop(1)
         ensures result == old(model).first()
+        example
+            let q = Queue<str>()
+            q.enqueue("a")
+            q.enqueue("b")
+            q.dequeue() == "a" ∧ q.size() == 1
         if head >= len(items)
             → nil
         let x = items[head]
@@ -286,6 +303,9 @@ pub class Set<T>
     pub pure fn add(item: T) → bool
         ensures result == (item ∉ old(model))
         ensures model == (if item ∈ old(model) then old(model) else old(model) + [item])
+        example
+            let s = Set<int>()
+            s.add(3) ∧ ¬s.add(3) ∧ s.toArray() == [3]
         if members.has(item)
             → false
         members[item] = true
@@ -319,6 +339,7 @@ pub class Set<T>
  * `[bool]`. `s[i]` reads and writes membership.
  */
 pub class BitSet(pub capacity: int)
+    requires capacity ≥ 0
     var words: [int] = [0 for i in [0, (capacity + 63) ÷ 64[]
 
     /**

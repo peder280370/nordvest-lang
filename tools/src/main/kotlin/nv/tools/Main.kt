@@ -61,7 +61,8 @@ private fun printUsage() {
           nv api [module | symbol] [--search word] [--json]  the library: a module's declarations, or one in full
           nv example [program | words]    a small program that is known to run, for a feature
           nv fmt   <file.nv> [--check] [--stdout] [--ascii]  format source
-          nv test  [path]                 run .nv files, emit TAP output
+          nv test  [path]                 run @test functions, example clauses and laws; TAP output
+          nv test  --std [module…]        run the example clauses of the library
           nv doc   [path] [--html]        generate documentation
           nv doc --check <path>… | --std [module…]  what the doc comments of public declarations lack
           nv pkg   <cmd>                  package management (init, add, install, list, new)
@@ -261,8 +262,22 @@ private fun cmdFmt(args: List<String>) {
 
 // ── nv test ───────────────────────────────────────────────────────────────────
 
-private fun cmdTest(args: List<String>) {
-    val searchPath = if (args.isNotEmpty()) File(args[0]) else File(".")
+/** The library modules named (all of them when none is), written out as files so that they are tested as a program's own. */
+private fun libraryModulesIn(dir: File, names: List<String>): File {
+    val wanted = names.map { it.removePrefix("std.") }
+    wanted.firstOrNull { it !in nv.compiler.nir.Elaborator.STD_MODULES }?.let { System.err.println("nv test: the library has no module '$it'"); System.exit(2) }
+    val std = File(dir, "std").also { it.mkdirs() }
+    for (m in nv.compiler.nir.Elaborator.STD_MODULES) if (wanted.isEmpty() || m in wanted)
+        Compiler::class.java.getResourceAsStream("/std/$m.nv")?.use { File(std, "$m.nv").writeBytes(it.readBytes()) }
+    return std
+}
+
+private fun cmdTest(allArgs: List<String>) {
+    // `--std [module…]`: the `example` clauses and laws of the library, each module tested as a file of its own.
+    val stdDir = if ("--std" in allArgs) Files.createTempDirectory("nv_std_").toFile() else null
+    val args = allArgs.filter { it != "--std" }
+    val searchPath = if (stdDir != null) libraryModulesIn(stdDir, args) else if (args.isNotEmpty()) File(args[0]) else File(".")
+    fun shown(f: File): String = if (stdDir != null) "std.${f.nameWithoutExtension}" else f.path
     if (!searchPath.exists()) {
         System.err.println("nv test: path not found: ${searchPath.path}")
         System.exit(1)
@@ -304,7 +319,7 @@ private fun cmdTest(args: List<String>) {
         testFiles.forEach { (file, source, hasTests) ->
             testNum++
             if (source.isEmpty()) {
-                println("not ok $testNum - ${file.path} # read error")
+                println("not ok $testNum - ${shown(file)} # read error")
                 failed++
                 return@forEach
             }
@@ -318,7 +333,7 @@ private fun cmdTest(args: List<String>) {
                         irFile.writeText(result.llvmIr)
                         val compiled = compileIr(irFile, binFile, optimize = false)
                         if (compiled == null) {
-                            println("not ok $testNum - ${file.path} # link failed")
+                            println("not ok $testNum - ${shown(file)} # link failed")
                             failed++
                         } else {
                             // Run the test binary and capture its TAP output
@@ -334,38 +349,39 @@ private fun cmdTest(args: List<String>) {
                                 }
                             }
                             if (exitCode == 0) {
-                                println("ok $testNum - ${file.path}")
+                                println("ok $testNum - ${shown(file)}")
                                 passed++
                             } else {
-                                println("not ok $testNum - ${file.path}")
+                                println("not ok $testNum - ${shown(file)}")
                                 failed++
                             }
                         }
                     }
                     is CompileResult.Failure -> {
                         val firstErr = result.errors.firstOrNull()?.message ?: "unknown error"
-                        println("not ok $testNum - ${file.path}")
+                        println("not ok $testNum - ${shown(file)}")
                         println("  # $firstErr")
                         failed++
                     }
-                    else -> { println("ok $testNum - ${file.path}"); passed++ }
+                    else -> { println("ok $testNum - ${shown(file)}"); passed++ }
                 }
             } else {
                 // No @test functions (or no compiler available): compile-check only
                 when (val result = Compiler.compile(source, file.path)) {
-                    is CompileResult.IrSuccess -> { println("ok $testNum - ${file.path}"); passed++ }
+                    is CompileResult.IrSuccess -> { println("ok $testNum - ${shown(file)}"); passed++ }
                     is CompileResult.Failure -> {
                         val firstErr = result.errors.firstOrNull()?.message ?: "unknown error"
-                        println("not ok $testNum - ${file.path}")
+                        println("not ok $testNum - ${shown(file)}")
                         println("  # $firstErr")
                         failed++
                     }
-                    else -> { println("ok $testNum - ${file.path}"); passed++ }
+                    else -> { println("ok $testNum - ${shown(file)}"); passed++ }
                 }
             }
         }
     } finally {
         tmpDir.deleteRecursively()
+        stdDir?.deleteRecursively()
     }
 
     println()

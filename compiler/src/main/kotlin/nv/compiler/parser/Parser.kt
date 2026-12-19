@@ -200,7 +200,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             val i = indexOf[e.span]
             val line = if (e.span.start.line > 0) e.span.start.line else i?.let { tokens[it].span.start.line } ?: 0
             if (!seen.add(line)) continue
-            val idiom = if (i != null && e !is ParseError.Idiom) foreignIdiom(i, e.span) else null
+            val idiom = if (i != null && e !is ParseError.Idiom) (misplaced(i, e) ?: foreignIdiom(i, e.span)) else null
             out += idiom ?: e
             // Everything inside the braces was read as one line: nothing after this is worth saying.
             if (idiom?.code == "braces-for-block") { braces = true; break }
@@ -209,6 +209,30 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     }
 
     /** The Nordvest form of what is written around token [i], if it is a known habit from another language. */
+    /**
+     * A word of this language in a place that does not take it: a reserved word where a name is
+     * wanted, or a contract clause that does not open a body. The parser's own message names the
+     * token and not the reason.
+     */
+    private fun misplaced(i: Int, e: ParseError): ParseError.Idiom? {
+        val u = e as? ParseError.UnexpectedToken ?: return null
+        val t = tokens[i]
+        var first = i
+        while (first > 0 && tokens[first - 1].kind != NEWLINE && tokens[first - 1].kind != INDENT && tokens[first - 1].kind != DEDENT) first--
+        val clauseWords = setOf("requires", "ensures", "example")
+        return when {
+            u.expected == "ident" && t.kind != IDENT && t.text.isNotEmpty() && t.text.all { it.isLetter() } ->
+                ParseError.Idiom("reserved-word", "`${t.text}` is a word of the language and cannot be used as a name here; choose another name", e.span)
+            u.expected == "class member" && t.kind == IDENT && t.text in clauseWords ->
+                ParseError.Idiom("contract-misplaced", "the body of a class takes `requires` (what its constructor needs of its arguments) and `invariant` " +
+                    "(what holds of its fields); `${t.text}` goes at the top of the body of a method, a property or a subscript", e.span)
+            u.expected == "newline" && i == first + 1 && tokens[first].kind == IDENT && tokens[first].text in clauseWords ->
+                ParseError.Idiom("contract-misplaced", "`${tokens[first].text}` is a clause only at the top of a body, before its first statement: " +
+                    "move it up, or write `assert` for a condition that holds at this point", e.span)
+            else -> null
+        }
+    }
+
     private fun foreignIdiom(i: Int, at: SourceSpan): ParseError.Idiom? {
         fun kind(j: Int) = tokens.getOrNull(j)?.kind
         fun text(j: Int) = tokens.getOrNull(j)?.text
@@ -586,6 +610,20 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             return FunctionSignatureDecl(spanFrom(start), annotations, vis, name, typeParams, params, returnType, throwsType)
         }
         expectIndent("fn $name")
+        val (requires, ensures, examples) = parseClauses()
+        // Clauses and nothing else: a declaration without a body (`@extern`, an interface method) that states its contract.
+        if ((at(DEDENT) || at(EOF)) && requires.size + ensures.size + examples.size > 0) {
+            expectDedent()
+            return FunctionSignatureDecl(spanFrom(start), annotations, vis, name, typeParams, params, returnType, throwsType, requires, ensures, examples)
+        }
+        val body = parseStmtList()
+        expectDedent()
+
+        return FunctionDecl(spanFrom(start), docComment, annotations, vis, name, typeParams, params, returnType, throwsType, body, requires, ensures, examples)
+    }
+
+    /** The `requires`, `ensures` and `example` lines that open a body: of a function, a computed property, a subscript or a setter. */
+    private fun parseClauses(): Triple<List<Contract>, List<Contract>, List<Example>> {
         val requires = mutableListOf<Contract>()
         val ensures = mutableListOf<Contract>()
         val examples = mutableListOf<Example>()
@@ -611,15 +649,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             }
             if (!at(DEDENT) && !at(EOF)) expectNewline()
         }
-        // Clauses and nothing else: a declaration without a body (`@extern`, an interface method) that states its contract.
-        if ((at(DEDENT) || at(EOF)) && requires.size + ensures.size + examples.size > 0) {
-            expectDedent()
-            return FunctionSignatureDecl(spanFrom(start), annotations, vis, name, typeParams, params, returnType, throwsType, requires, ensures, examples)
-        }
-        val body = parseStmtList()
-        expectDedent()
-
-        return FunctionDecl(spanFrom(start), docComment, annotations, vis, name, typeParams, params, returnType, throwsType, body, requires, ensures, examples)
+        return Triple(requires, ensures, examples)
     }
 
     private val FUNCTION_CLAUSES = setOf("requires", "ensures", "example")
@@ -685,6 +715,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
         val getter: List<Stmt>
         val setter: SetterBlock?
+        val clauses: Triple<List<Contract>, List<Contract>, List<Example>>
 
         // `get` and `set` are words only here: a `get` alone on its line opens the getter block.
         if (at(IDENT) && peek().text == "get" && at(NEWLINE, 1)) {
@@ -692,6 +723,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             advance() // get
             expectNewline()
             expectIndent("get")
+            clauses = parseClauses()
             getter = parseStmtList()
             expectDedent()
             setter = if (at(IDENT) && peek().text == "set" && at(LPAREN, 1)) {
@@ -702,18 +734,21 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 expect(RPAREN)
                 expectNewline()
                 expectIndent("set")
+                val (setRequires, setEnsures, setExamples) = parseClauses()
+                setExamples.firstOrNull()?.let { errors += ParseError.Idiom("contract-misplaced", "a setter takes `requires` and `ensures`; an `example` of the property goes at the top of its `get` block", it.span) }
                 val setBody = parseStmtList()
                 expectDedent()
-                SetterBlock(spanFrom(setStart), paramName, setBody)
+                SetterBlock(spanFrom(setStart), paramName, setBody, setRequires, setEnsures)
             } else null
         } else {
             // Implicit getter (body is the getter)
+            clauses = parseClauses()
             getter = parseStmtList()
             setter = null
         }
 
         expectDedent()
-        return ComputedPropertyDecl(spanFrom(start), annotations, vis, name, returnType, getter, setter)
+        return ComputedPropertyDecl(spanFrom(start), annotations, vis, name, returnType, getter, setter, clauses.first, clauses.second, clauses.third)
     }
 
     private fun parseSubscriptBody(
@@ -742,10 +777,11 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
         expectNewline()
         expectIndent("subscript")
+        val (requires, ensures, examples) = parseClauses()
         val body = parseStmtList()
         expectDedent()
 
-        return SubscriptDecl(spanFrom(start), annotations, vis, params, returnType, isSetter, setterValueParam, body)
+        return SubscriptDecl(spanFrom(start), annotations, vis, params, returnType, isSetter, setterValueParam, body, requires, ensures, examples)
     }
 
     // ── Class member parsing ───────────────────────────────────────────────
@@ -769,12 +805,13 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     }
 
     private fun tryParseClassMember(): Decl? {
-        if (atClause(setOf("invariant"))) {
+        if (atClause(setOf("invariant", "requires"))) {
             val from = peek().span
-            advance()
+            val word = advance().text
             val condition = parseExpr()
             if (!at(DEDENT) && !at(EOF)) expectNewline()
-            return InvariantDecl(spanFrom(from), condition)
+            // `requires p` in the body of a class is the precondition of its constructor.
+            return if (word == "requires") RequiresDecl(spanFrom(from), condition) else InvariantDecl(spanFrom(from), condition)
         }
         var doc: String? = null
         if (at(DOC_COMMENT)) { doc = advance().text; while (at(NEWLINE)) advance() }
@@ -1386,7 +1423,22 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             advance() // [
             advance() // [
             val elem = parseType()
+            if (at(COLON)) {                       // [[K: V]]: an array of maps
+                advance()
+                val value = parseType()
+                expect(RBRACKET)
+                val inner = MapTypeNode(spanFrom(start), elem, value)
+                if (at(COLON)) { advance(); val v = parseType(); expect(RBRACKET); return MapTypeNode(spanFrom(start), inner, v) }
+                expect(RBRACKET)
+                return ArrayTypeNode(spanFrom(start), inner)
+            }
             expect(RBRACKET)
+            if (at(COLON)) {                       // [[T]: V]: a map with arrays as keys
+                advance()
+                val v = parseType()
+                expect(RBRACKET)
+                return MapTypeNode(spanFrom(start), ArrayTypeNode(spanFrom(start), elem), v)
+            }
             expect(RBRACKET)
             return MatrixTypeNode(spanFrom(start), elem)
         }
@@ -1842,7 +1894,8 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseSelectArm(): SelectArm {
         val start = peek().span
         return when {
-            at(AFTER) -> {
+            // `after`, `default` and `from` are words only here: anywhere else they are names.
+            at(IDENT) && peek().text == "after" && !(at(IDENT, 1) && peek(1).text == "from") -> {
                 advance() // after
                 val duration = parseDurationLit()
                 expect(COLON)
@@ -1852,7 +1905,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 expectDedent()
                 AfterSelectArm(spanFrom(start), duration, body)
             }
-            at(DEFAULT) -> {
+            at(IDENT) && peek().text == "default" && at(COLON, 1) -> {
                 advance() // default
                 expect(COLON)
                 expectNewline()
@@ -1863,7 +1916,8 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             }
             at(IDENT) || at(UNDERSCORE) -> {
                 val binding = if (at(UNDERSCORE)) { advance(); null } else advance().text
-                expect(FROM)
+                if (at(IDENT) && peek().text == "from") advance()
+                else { errors += ParseError.UnexpectedToken(peek().kind, peek().text, "`from` and a channel: `value from channel:`", peek().span) }
                 val channel = parseExpr()
                 expect(COLON)
                 expectNewline()

@@ -1,0 +1,16 @@
+// std.stats: descriptive statistics over [float].
+
+import std.stats
+
+fn main()
+    let xs = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+    println("{mean(xs)} {median(xs)} {percentile(xs, 25.0)} {percentile(xs, 90.0):.2f}")
+    println("{populationVariance(xs)} {populationStddev(xs)} {variance(xs):.4f} {stddev(xs):.4f}")
+    let ys = [1.0, 3.0, 2.0, 5.0, 4.0, 6.0, 8.0, 7.0]
+    println("{covariance(xs, ys):.4f} {correlation(xs, ys):.4f}")
+    let h = histogram(xs, 3)
+    println(h.counts)
+    println("{h.lo} {h.hi} {h.width:.3f} {h.edge(1):.3f}")
+    println(histogram([3.0, 3.0], 2).counts)
+    println(panicMessage(() → mean([])) ?? "no panic")
+    println(panicMessage(() → variance([1.0])) ?? "no panic")

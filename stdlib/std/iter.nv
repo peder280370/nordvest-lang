@@ -17,8 +17,10 @@ module std.iter
 
 /** The integers start up to, not including, end. */
 @extern(fn: "nv_iter_range")      pub fn range(start: int, end: int) → [int]
+    example range(1, 4) == [1, 2, 3]
 /** From start towards end in steps; the step may be negative. */
 @extern(fn: "nv_iter_range_step") pub fn rangeStep(start: int, end: int, step: int) → [int]
+    example rangeStep(10, 0, -5) == [10, 5]
 /** n copies of an int. Use `repeat`. */
 @extern(fn: "nv_iter_repeat_int") pub fn repeatInt(value: int, n: int) → [int]
 /** n copies of a string. Use `repeat`. */
@@ -30,6 +32,7 @@ module std.iter
 
 /** n copies of a value. */
 pub fn repeat<T>(value: T, n: int) → [T]
+    example repeat("a", 3) == ["a", "a", "a"]
     var out: [T] = []
     var i = 0
     while i < n
@@ -39,6 +42,7 @@ pub fn repeat<T>(value: T, n: int) → [T]
 
 /** One array after the other. */
 pub fn chain<T>(a: [T], b: [T]) → [T]
+    example chain([1], [2, 3]) == [1, 2, 3]
     var out = a.copy()
     for x in b
         out.push(x)
@@ -54,6 +58,7 @@ pub fn count<T>(seq: [T]) → int
 
 /** The leading elements for which pred holds. */
 pub fn takeWhile<T>(seq: [T], pred: (T) → bool) → [T]
+    example takeWhile([1, 2, 5, 1], x → x < 3) == [1, 2]
     var out: [T] = []
     for x in seq
         if !pred(x)
@@ -63,6 +68,7 @@ pub fn takeWhile<T>(seq: [T], pred: (T) → bool) → [T]
 
 /** What is left after the leading elements for which pred holds. */
 pub fn dropWhile<T>(seq: [T], pred: (T) → bool) → [T]
+    example dropWhile([1, 2, 5, 1], x → x < 3) == [5, 1]
     var out: [T] = []
     var dropping = true
     for x in seq
@@ -121,6 +127,7 @@ pub fn partitionInt(seq: [int], pred: (int) → bool) → ([int], [int])
 
 /** Consecutive pieces of at most size elements. */
 pub fn chunks<T>(seq: [T], size: int) → [[T]]
+    example chunks([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]]
     var out: [[T]] = []
     var cur: [T] = []
     for x in seq

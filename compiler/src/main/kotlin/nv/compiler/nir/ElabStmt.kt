@@ -28,7 +28,20 @@ internal fun Elaborator.elabFn(f: FnInfo) {
     if (inner !is Elaborator.Ctor) for (p in f.params) { declSite = paramSpans[p.name]; params += declare(p.name, p.ty, true) }
     declSite = null
     var entry = 0                       // how many statements at the top of the body are the checks made on entry
-    var body: List<S> = when (inner) {
+    // What `old(…)` names is evaluated after the entry checks and before the body. A loop invariant or
+    // an `assert` in the body may name it as an `ensures` clause does.
+    val olds = mutableListOf<S>()
+    val outerSink = oldSink; val outerCtx = oldCtx
+    // The clauses that open the body of a computed property, a setter or a subscript, as a function's do.
+    val ownRequires: List<Contract> = when (inner) {
+        is ComputedPropertyDecl -> inner.requires; is SetterBlock -> inner.requires; is SubscriptDecl -> inner.requires; else -> emptyList()
+    }
+    val ownEnsures: List<Contract> = when (inner) {
+        is ComputedPropertyDecl -> inner.ensures; is SetterBlock -> inner.ensures; is SubscriptDecl -> inner.ensures; else -> emptyList()
+    }
+    fun entryChecks(): List<S> = requiresChecks(ownRequires).also { entry = it.size }
+    if (inner is FunctionDecl || inner is ComputedPropertyDecl || inner is SetterBlock || inner is SubscriptDecl) { oldSink = olds; oldCtx = ctx }
+    var body: List<S> = try { when (inner) {
         is Elaborator.Ctor -> ctorBody(inner.cls, f, params)
         is Elaborator.LazyGetter -> lazyGetterBody(owner!!, inner)
         is Elaborator.Forwarder -> forwarderBody(owner!!, inner, f, params)
@@ -39,24 +52,27 @@ internal fun Elaborator.elabFn(f: FnInfo) {
         } else requiresChecks(inherited(f).first + inner.requires).also { entry = it.size } + fnBody(inner.body, inner.span)
         is FunctionSignatureDecl -> checkedExternBody(f, inner, params).also { entry = it.size - 1 }
         is Checked -> checkedBody(inner)
-        is ComputedPropertyDecl -> if (isModel(f)) inClause("model") { fnBody(inner.getter, inner.span) } else fnBody(inner.getter, inner.span)
-        is SetterBlock -> block(inner.body)
-        is SubscriptDecl -> fnBody(inner.body, inner.span)
+        is ComputedPropertyDecl -> if (isModel(f)) {
+            (inner.requires + inner.ensures).firstOrNull()?.let { err("a model says what the object is and has no clauses of its own; state them on the methods", it.span) }
+            inClause("model") { fnBody(inner.getter, inner.span) }
+        } else entryChecks() + fnBody(inner.getter, inner.span)
+        is SetterBlock -> entryChecks() + block(inner.body)
+        is SubscriptDecl -> entryChecks() + fnBody(inner.body, inner.span)
         else -> err("internal: cannot elaborate '${f.name}'", null)
-    }
+    } } finally { oldSink = outerSink; oldCtx = outerCtx }
     if (unresolved(f.ret)) unify(f.ret, TUnit)
     val ensures = when (inner) {
         is FunctionDecl -> if (f.isSequence) emptyList() else inherited(f).second + inner.ensures
         is FunctionSignatureDecl -> inner.ensures
-        else -> emptyList()
+        else -> ownEnsures
     }.map { "ensures" to it } +
-        // A class invariant holds again when a method that other code can call returns.
-        (if (owner != null && !f.isStatic && inner is FunctionDecl && !f.isSequence && inner.visibility == Visibility.PUBLIC)
+        // A class invariant holds again when a method that other code can call returns, and when a
+        // `pub` setter or `[]=` does. A getter and `[]` only read, and an invariant may call them.
+        (if (owner != null && !f.isStatic && ((inner is FunctionDecl && !f.isSequence && inner.visibility == Visibility.PUBLIC) ||
+                (inner is SubscriptDecl && inner.isSetter && inner.visibility == Visibility.PUBLIC) || (inner is SetterBlock && inner in publicSetters)))
             classInvariants(owner).map { "invariant" to it } else emptyList())
-    // What `old(…)` names is evaluated after the entry checks and before the body.
-    val olds = mutableListOf<S>()
     oldSink = olds; oldCtx = ctx
-    val exit = try { ensures.takeIf { it.isNotEmpty() }?.let { ensuresChecks(f, it) } } finally { oldSink = null; oldCtx = null }
+    val exit = try { ensures.takeIf { it.isNotEmpty() }?.let { ensuresChecks(f, it) } } finally { oldSink = outerSink; oldCtx = outerCtx }
     if (olds.isNotEmpty() && checksOn("ensures")) body = body.take(entry) + olds + body.drop(entry)
     // A body that ends without a return still has to pass through the checks.
     if (exit != null && !diverges(body)) body = body + SReturn(null)
@@ -232,6 +248,22 @@ private fun Elaborator.ctorBody(ci: ClassInfo, f: FnInfo, params: MutableList<Va
     cur.retTy = selfTy
     // Parameters are declared in an outer scope so that field initialisers can see them.
     val pvars = f.params.map { p -> declare(p.name, p.ty, true).also { params += it } }
+    // `requires` in the class body: what the constructor needs of its arguments, checked before the
+    // object exists, so that the field initialisers may rely on it.
+    // A superclass states its own over its parameters. Where this class takes parameters of the same
+    // names they are checked here as well, before the superclass's fields are first set; a clause that
+    // names a parameter this constructor does not take is checked once the fields are.
+    val mine = f.params.map { it.name }.toSet()
+    val late = mutableListOf<Contract>()
+    ctorClause = true
+    try {
+        for (c in generateSequence(ci.parent) { it.parent }.toList().reversed()) {
+            val theirs = ctors[c]?.params?.map { it.name }.orEmpty()
+            val (now, later) = classRequires(c).partition { r -> theirs.none { it !in mine && mentions(r.condition, it) } }
+            out += checks("requires", now); late += later
+        }
+        out += checks("requires", classRequires(ci))
+    } finally { ctorClause = false }
     val self = declare("self", selfTy, false)
     out += SLet(self, rt("nv_new", selfTy, XTypeInfo(ci)))
     val me = XLocal(self)
@@ -264,6 +296,8 @@ private fun Elaborator.ctorBody(ci: ClassInfo, f: FnInfo, params: MutableList<Va
         }
         initBlocks[c]?.forEach { ib -> out += SBlock(block(ib.body)) }
     }
+    // What a superclass requires is stated over its own parameters, which are fields here.
+    out += checks("requires", late)
     out += invariantChecks(ci)
     out += SReturn(me)
     return out

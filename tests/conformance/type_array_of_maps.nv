@@ -1,0 +1,13 @@
+// `[[K: V]]` is an array of maps; `[[T]]` stays an array of arrays.
+
+fn tally(rows: [[str: int]]) → int
+    → ∑ r ∈ rows: r["n"] ?? 0
+
+fn main()
+    var rows: [[str: int]] = []
+    rows.push(["n": 1])
+    rows.push(["n": 2, "m": 5])
+    print(tally(rows))
+    print(rows[1].length)
+    let grid: [[int]] = [[1, 2], [3, 4]]
+    print(grid[1][0])

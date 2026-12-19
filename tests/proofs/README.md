@@ -38,7 +38,8 @@ One program does not compile yet and waits for models on interfaces:
 `iface_collection`. `rejected/` has no Lean and nothing checks it yet; it
 records what the aliasing rule must do. `LeanProofTest` also runs `nv prove`
 on `stdlib/std/collections.nv` and requires every method of `Stack`, `Queue`
-and `Set` to be proved from its body.
+and `Set` to be proved from its body, and on `stdlib/std/bytes.nv` and
+`stdlib/std/encoding.nv` for `Bytes` and `isBytes`.
 
 ## Cases
 
@@ -126,6 +127,23 @@ on in `lakefile.toml`. Emitted Lean can therefore stay close to the source.
     name can be changed: the two would not change together in Lean.
 20. A `for` loop without an `invariant` gets `True`, so that what Lean reports
     is the goal the missing invariant would have closed.
+
+21. `old(e)` in a loop invariant is `e` as the function was entered: in a
+    method a field is `self.f`, as in rule 17; in a function its argument.
+22. A name that is a word of Lean (`prefix`, `from`, `end`, `notation`, …)
+    is written `«name»` (`reserved` in `LeanEmitter.kt`).
+23. `xs[i] = v` on a field is `List.set`; the prelude's
+    `set_toNat_eq_take_drop` says it is `take i ++ [v] ++ drop (i + 1)`,
+    which is how a contract states it.
+24. A computed property, a setter and the subscripts `[]` and `[]=` are
+    methods: `C.Impl.name`, `C.Impl.set_name`, `C.Impl.get_index` and
+    `C.Impl.set_index` (the names a hint uses), proved from their bodies.
+    On an object that is its model, `o.name` and `o[i]` are the right-hand
+    side of `ensures result == …`, and `o.name = v` and `o[i] = v` make the
+    model the right-hand side of `ensures model == …`.
+25. `requires p` in a class body is a hypothesis of `C.Impl.new.spec`: a new
+    object meets the invariant given what the constructor requires. A
+    constructor parameter left to its default is the default's value.
 
 ## Open questions
 

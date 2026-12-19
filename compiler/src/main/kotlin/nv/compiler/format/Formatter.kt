@@ -170,6 +170,7 @@ class Formatter(private val asciiMode: Boolean = false) {
             is ExtendDecl      -> formatExtendDecl(decl)
             is TypeAliasDecl   -> formatTypeAliasDecl(decl)
             is InvariantDecl   -> appendIndented("invariant ${formatExpr(decl.condition)}")
+            is RequiresDecl    -> appendIndented("requires ${formatExpr(decl.condition)}")
             is LawDecl         -> appendIndented(formatExpr(decl.claim))
             is LetDecl         -> formatLetDecl(decl)
             is VarDecl         -> formatVarDecl(decl)
@@ -327,28 +328,39 @@ class Formatter(private val asciiMode: Boolean = false) {
     private fun formatComputedPropertyDecl(decl: ComputedPropertyDecl) {
         // `model → T` is a line of its own kind: no `fn`, and no visibility to write.
         val isModel = decl.annotations.any { it.name == "model" }
-        formatAnnotations(decl.annotations.filter { it.name != "model" })
-        val vis = formatVisibility(decl.visibility)
+        val words = setOf("model", "pure", "static", "override")
+        formatAnnotations(decl.annotations.filter { it.name !in words })
+        val vis = formatVisibility(decl.visibility) + listOf("pure", "static", "override").filter { w -> decl.annotations.any { it.name == w } }.joinToString("") { "$it " }
         appendIndented(if (isModel) "model ${arrow()} ${formatType(decl.returnType)}" else "${vis}fn ${decl.name} ${arrow()} ${formatType(decl.returnType)}")
         indentLevel++
         if (decl.setter != null) {
             appendIndented("get")
             indentLevel++
+            formatClauses(decl.requires, decl.ensures, decl.examples)
             for (stmt in decl.getter) formatStmt(stmt)
             indentLevel--
             appendIndented("set(${decl.setter.paramName})")
             indentLevel++
+            formatClauses(decl.setter.requires, decl.setter.ensures, emptyList())
             for (stmt in decl.setter.body) formatStmt(stmt)
             indentLevel--
         } else {
+            formatClauses(decl.requires, decl.ensures, decl.examples)
             for (stmt in decl.getter) formatStmt(stmt)
         }
         indentLevel--
     }
 
+    private fun formatClauses(requires: List<Contract>, ensures: List<Contract>, examples: List<Example>) {
+        for (c in requires) { comments(c.span.start.line); appendIndented("requires ${formatExpr(c.condition)}") }
+        for (c in ensures) { comments(c.span.start.line); appendIndented("ensures ${formatExpr(c.condition)}") }
+        for (x in examples) formatExample(x)
+    }
+
     private fun formatSubscriptDecl(decl: SubscriptDecl) {
-        formatAnnotations(decl.annotations)
-        val vis = formatVisibility(decl.visibility)
+        val words = setOf("pure", "override")
+        formatAnnotations(decl.annotations.filter { it.name !in words })
+        val vis = formatVisibility(decl.visibility) + listOf("pure", "override").filter { w -> decl.annotations.any { it.name == w } }.joinToString("") { "$it " }
         val params = formatParams(decl.params + listOfNotNull(decl.setterValueParam))
         val ret = decl.returnType?.let { " ${arrow()} ${formatType(it)}" } ?: ""
         if (decl.isSetter) {
@@ -357,6 +369,7 @@ class Formatter(private val asciiMode: Boolean = false) {
             appendIndented("${vis}fn []${params}${ret}")
         }
         indentLevel++
+        formatClauses(decl.requires, decl.ensures, decl.examples)
         for (stmt in decl.body) formatStmt(stmt)
         indentLevel--
     }

@@ -1,0 +1,36 @@
+// `old(e)` in a loop invariant or an `assert` is what e was when the function
+// was entered, as in an `ensures` clause.
+
+class Log
+    var lines: [str] = []
+
+    pub fn addAll(more: [str])
+        ensures len(lines) == old(len(lines)) + len(more)
+        for m in more
+            invariant lines == old(lines) + seen
+            lines.push(m)
+        assert len(lines) ≥ old(len(lines))
+
+    pub fn size() → int
+        → len(lines)
+
+fn drain(xs: [int]) → int
+    var total = 0
+    while len(xs) > 0
+        invariant total + (∑ x ∈ xs: x) == old(∑ x ∈ xs: x)
+        total += xs.pop()
+    → total
+
+fn broken(xs: [int])
+    for i in [0, 3[
+        invariant len(xs) == old(len(xs))
+        if i == 1
+            xs.push(i)
+
+fn main()
+    let log = Log()
+    log.addAll(["a", "b"])
+    log.addAll(["c"])
+    println(log.size())
+    println(drain([1, 2, 3]))
+    println(panicMessage(() → broken([7])) ?? "no panic")

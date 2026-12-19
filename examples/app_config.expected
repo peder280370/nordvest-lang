@@ -1,0 +1,20 @@
+=== Application Configuration ===
+server:
+  host    = 0.0.0.0
+  port    = 8080
+  tls     = false
+  workers = 4
+  [validation: OK]
+database config error: ConfigError: missing required field 'url' (environment variable DATABASE_URL) (set DATABASE_URL to fix)
+cache:
+  enabled = true
+  ttl     = 3600s
+  maxSize = 1000 entries
+
+// Phase 2: ConfigLoader with TOML merging
+// let loader = ConfigLoader.default()
+// let cfg    = loader.load()?
+// let srv    = cfg.bind<ServerConfig>()?
+// let db     = cfg.bind<DatabaseConfig>()?
+
+Config demo complete.

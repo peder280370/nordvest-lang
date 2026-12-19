@@ -26,6 +26,14 @@ theorem get!_eq [Inhabited α] {xs : List α} {i : Int} (h0 : 0 ≤ i) (h1 : i <
   show xs[i.toNat]! = _
   simp [hlt]
 
+/-- Replacing one element is the elements before it, the new one, and the elements after. -/
+@[grind =] theorem set_toNat_eq_take_drop {xs : List α} {i : Int} {v : α} (h0 : 0 ≤ i) (h1 : i < xs.length) :
+    xs.set i.toNat v = xs.take i.toNat ++ [v] ++ xs.drop (i + 1).toNat := by
+  have hlt : i.toNat < xs.length := by omega
+  have hs : (i + 1).toNat = i.toNat + 1 := by omega
+  rw [hs, List.set_eq_take_append_cons_drop]
+  simp [hlt]
+
 /-- One more element scanned without finding `key`. -/
 @[grind .] theorem not_mem_take_succ [Inhabited α] {xs : List α} {i : Int} {key : α}
     (h0 : 0 ≤ i) (h1 : i < xs.length) (hn : key ∉ xs.take i.toNat) (hx : ¬ xs[i]! = key) :

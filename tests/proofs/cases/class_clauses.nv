@@ -1,0 +1,53 @@
+// A class with a constructor precondition, a property and subscripts, proved
+// from its body and used through its model.
+
+class Row(width: int)
+    requires width ≥ 0
+    var cells: [int] = []
+
+    model → [int]
+        → cells
+
+    invariant width ≥ 0
+
+    pub pure fn count → int
+        ensures result == len(model)
+        → len(cells)
+
+    pub pure fn add(v: int)
+        ensures model == old(model) + [v]
+        cells.push(v)
+
+    pub pure fn [](i: int) → int
+        requires 0 ≤ i ∧ i < len(cells)
+        ensures result == model[i]
+        → cells[i]
+
+    pub pure fn []=(i: int, v: int)
+        requires 0 ≤ i ∧ i < len(cells)
+        ensures model == old(model).take(i) + [v] + old(model).drop(i + 1)
+        cells[i] = v
+
+pure fn second(a: int, b: int) → int
+    ensures result == b + 2
+    let r = Row(4)
+    r.add(a)
+    r.add(b)
+    → r[1] + r.count
+
+pure fn replaced(a: int, b: int) → int
+    ensures result == 1
+    let r = Row(4)
+    r.add(a)
+    r[0] = b
+    → r.count
+
+pure fn readBack(a: int, b: int) → int
+    ensures result == b
+    let r = Row(4)
+    r.add(a)
+    r[0] = b
+    → r[0]
+
+fn main()
+    print(second(1, 5) + replaced(1, 2) + readBack(1, 2))

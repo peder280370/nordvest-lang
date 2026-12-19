@@ -16,7 +16,7 @@ fn main()
 
 Nordvest is statically typed, indentation-based and compiled to native code through LLVM. `∀ ∃ ∑ ∏ ∈` and interval notation are grammar, contracts are part of a function's signature, and the same contracts can be checked at run time, tested on arbitrary values, or proved by Lean 4.
 
-> **Status.** An exploration of language design, not a product. All 124 feature programs in [`tests/conformance/`](tests/conformance/) pass on macOS arm64 and on Linux arm64 and x86_64; nothing has been linked or run on Windows. On [19 benchmarks](tests/performance/) Nordvest takes 1.02 times as long as C (geometric mean). [`IMPL.txt`](docs/IMPL.txt) lists what runs, feature by feature.
+> **Status.** An exploration of language design, not a product. All 133 feature programs in [`tests/conformance/`](tests/conformance/) pass on macOS arm64 and on Linux arm64 and x86_64; nothing has been linked or run on Windows. On [19 benchmarks](tests/performance/) Nordvest takes 1.02 times as long as C (geometric mean). [`IMPL.txt`](docs/IMPL.txt) lists what runs, feature by feature.
 
 ## Highlights
 
@@ -202,7 +202,7 @@ More: [`examples/`](examples/) holds 26 programs, from `hello.nv` to small appli
 |---|---|
 | `nv run file.nv` | Compile and run |
 | `nv build file.nv` | A native binary. `--release` drops contract checks, `-g` adds debug information, `--checked` makes integer overflow panic |
-| `nv test [path]` | Run `@test` functions, `example` clauses and laws |
+| `nv test [path]` | Run `@test` functions, `example` clauses and laws; `nv test --std` runs the library's examples |
 | `nv prove file.nv` | Prove the contracts of the pure functions with Lean 4 |
 | `nv check path…` | Report errors without building, each with a code that `nv explain` describes |
 | `nv fmt file.nv` | The standard form, ASCII spellings turned into symbols |

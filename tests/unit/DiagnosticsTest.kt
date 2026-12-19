@@ -27,6 +27,24 @@ class DiagnosticsTest : NvCompilerTestBase() {
 
     @Test fun `dotted half-open range`() = one("a range is an interval", body("for i in 0..<10", "    print(i)"))
 
+    @Test fun `a reserved word as a parameter name`() {
+        val errors = compileErrors("fn copy(in: str) → str\n    → \"\"\nfn main()\n    print(copy(\"a\"))\n")
+        assertTrue(errors.first().contains("`in` is a word of the language"), errors.toString())
+    }
+
+    @Test fun `ensures in the body of a class`() = one("the body of a class takes `requires`", "class Ratio(n: int, d: int)\n    ensures d != 0\nfn main()\n    print(Ratio(1, 2).d)\n")
+
+    @Test fun `a clause after the first statement`() =
+        one("is a clause only at the top of a body", "fn half(n: int) → int\n    let h = n ÷ 2\n    ensures result == h\n    → h\nfn main()\n    print(half(4))\n")
+
+    @Test fun `a field in the requires of a class`() =
+        one("is checked before the object exists", "class A(n: int)\n    requires limit > n\n    var limit: int = 10\nfn main()\n    print(A(1).limit)\n")
+
+    @Test fun `a select arm without from`() {
+        val errors = compileErrors("fn main()\n    let ch = Channel<int>(1)\n    select\n        v in ch:\n            print(v)\n")
+        assertTrue(errors.first().contains("`from` and a channel"), errors.toString())
+    }
+
     @Test fun `async function`() = one("there is no `async`", "async fn fetch() → int\n    → 1\nfn main()\n    print(fetch())\n")
 
     @Test fun `try and catch`() = one("there is no `try` / `catch`", "fn f() throws str → int\n    → 1\nfn main()\n    try\n        print(f())\n    catch e: str\n        print(e)\n    finally\n        print(2)\n    print(3)\n")
