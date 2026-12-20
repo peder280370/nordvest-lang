@@ -6,7 +6,7 @@ What runs today, measured. The roadmap is in PLAN.txt.
 Last measured: 2026-12-19, macOS arm64, Apple Clang 21.
 
   Conformance programs    133 of 133 pass     tests/conformance/run.sh
-  Unit tests              1173 pass     ./gradlew build
+  Unit tests              1194 pass     ./gradlew build
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -635,11 +635,31 @@ program, which must exit with 0.
   indents after a line that opens a block, and a debugger: breakpoints in
   .nv files, stepping, frames, variables and evaluation, by building with
   -g and driving lldb-dap (not for nv test; expressions in lldb's C
-  syntax). 25 tests in a headless
+  syntax). 26 tests in a headless
   IDE pass (cd ide/nv-intellij && ./gradlew test); not all of it has been
   tried by hand in a window.
-  Not there: rename, usages across files, inlay hints, a VS Code extension.
+  Not there: rename, usages across files, inlay hints.
   The debugger has been run in the headless test only, not by hand.
+
+  Visual Studio Code extension (ide/nv-vscode): a client of nv lsp, with
+  nv.jar in its package. Colours (the server's semantic tokens, which are
+  the lexer's pieces and the names by meaning), errors with quick fixes,
+  hover, definition, references in the file, completion, formatting, the
+  outline, Go to Symbol in Workspace, symbol input (\forall after a
+  backslash; -> becoming → as it is typed; a hint with a fix under an
+  ASCII spelling), Run, Debug and Run tests above fn main and @test
+  functions and as commands, bracket pairs, commenting, an Enter key that
+  indents, and a debugger: breakpoints, stepping, frames, variables as
+  Nordvest values and a stop at a panic on the program's frame, by
+  building with -g and passing the debug protocol to lldb-dap (not for
+  nv test; no keyboard input; expressions in lldb's C syntax). All of
+  that but the debugger's passing on is asked of the server. Its grammar (strings, comments, reserved
+  words, symbols) and language configuration are generated from the
+  compiler's tables (./gradlew :tools:vscodeFiles); npm test compares the
+  grammar's strings and comments with the lexer over every program, and
+  npm run test:vscode runs the extension in a real editor (8 pass).
+  Not there: rename, usages across files, inlay hints. Little used by
+  hand in a window, and not published.
 
 
 PLATFORMS

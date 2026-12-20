@@ -743,9 +743,6 @@ class Formatter(private val asciiMode: Boolean = false) {
 
     private fun formatStmtInline(stmt: Stmt): String {
         // For simple stmts that fit on one line; used by defer
-        val sb2 = StringBuilder()
-        val prev = sb
-        // Temporarily capture
         return when (stmt) {
             is ReturnStmt -> "${arrow()}${stmt.value?.let { " ${formatExpr(it)}" } ?: ""}"
             is ExprStmt   -> formatExpr(stmt.expr)

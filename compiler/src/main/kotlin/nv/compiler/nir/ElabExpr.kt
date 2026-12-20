@@ -12,7 +12,7 @@ internal fun parseIntLit(text: String, span: SourceSpan?): Long {
             t.startsWith("0o") || t.startsWith("0O") -> java.lang.Long.parseUnsignedLong(t.substring(2), 8)
             else -> t.toLong()
         }
-    } catch (e: NumberFormatException) { throw ElabError("integer literal '$text' is out of range", span) }
+    } catch (_: NumberFormatException) { throw ElabError("integer literal '$text' is out of range", span) }
 }
 
 internal fun unescape(s: String): String {
@@ -75,7 +75,7 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
     is BinaryExpr -> binaryExpr(e, expected)
     is UnaryExpr -> unary(e, expected)
     is MemberAccessExpr -> memberAccess(e, expected)
-    is SafeNavExpr -> safeNav(e.receiver, e.span) { obj -> member(obj, e.member, e.span) }
+    is SafeNavExpr -> safeNav(e.receiver) { obj -> member(obj, e.member, e.span) }
     is CallExpr -> call(e, expected)
     is IndexExpr -> index(e)
     is ResultPropagateExpr -> propagate(expr(e.operand, null), e.span)
@@ -89,8 +89,8 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
     is ForceCastExpr -> castTo(expr(e.operand, null), resolveType(e.type, allTypeParams()), e.span, checked = true)
     is InlineIfExpr -> inlineIf(e, expected)
     is ArrayLiteralExpr -> arrayLiteral(e, expected)
-    is MapLiteralExpr -> mapLiteral(e.entries, expected, e.span)
-    is EmptyMapExpr -> mapLiteral(emptyList(), expected, e.span)
+    is MapLiteralExpr -> mapLiteral(e.entries, expected)
+    is EmptyMapExpr -> mapLiteral(emptyList(), expected)
     is TupleLiteralExpr -> tupleLiteral(e, expected)
     is RangeExpr -> {
         val a = bound(e.start, e); val b = bound(e.end, e)
@@ -100,7 +100,7 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
     }
     is ListComprehensionExpr -> comprehension(e, expected)
     is QuantifierExpr -> quantifier(e, expected)
-    is MatchExpr -> matchExpr(e, expected, false)
+    is MatchExpr -> matchExpr(e, expected)
     is SpawnExpr -> spawn(e)
     is ParExpr -> err("par belongs after the collection of a for loop, comprehension or quantifier", e.span)
     is BuilderCallExpr -> {
@@ -126,7 +126,6 @@ private fun Elaborator.interpolate(e: InterpolatedStringExpr): X {
 
 // ── names ─────────────────────────────────────────────────────────────────
 
-internal fun Elaborator.selfVar(): Var? = if (cur.selfClass != null || lookupVar("self") != null) lookupVar("self") else null
 
 internal fun Elaborator.fnRef(f: FnInfo, span: SourceSpan?): X {
     if (f.typeParams.isNotEmpty()) err("the generic function '${f.name}' cannot be used as a value; wrap it in a lambda", span)
@@ -219,7 +218,7 @@ private fun Elaborator.lambda(e: LambdaExpr, expected: Ty?): X {
     if (exp != null && exp.params.size != e.params.size && !(e.params.isEmpty() && exp.params.size == 1))
         err("this lambda takes ${e.params.size} parameter(s), but ${exp.params.size} are expected", e.span)
     val implicitIt = exp != null && e.params.isEmpty() && exp.params.size == 1
-    val params = if (implicitIt) listOf("it" to exp!!.params[0])
+    val params = if (implicitIt) listOf("it" to exp.params[0])
     else e.params.mapIndexed { i, p -> p.name to (p.type?.let { resolveType(it, tps) } ?: exp?.params?.getOrNull(i) ?: meta()) }
     val ret: Ty = exp?.ret ?: meta()
     return withCopies(e.captureList) {
@@ -325,7 +324,7 @@ private fun Elaborator.binaryExpr(e: BinaryExpr, expected: Ty?): X {
                 val v = declare(name, l.ty, false)
                 val hole = IdentExpr(e.left.span, name)
                 val rhs = if (hasWildcard(e.right)) fillWildcard(e.right, hole)
-                else if (e.right is CallExpr) (e.right as CallExpr).let { c -> c.copy(args = listOf(CallArg(null, hole, hole.span)) + c.args) }
+                else if (e.right is CallExpr) e.right.let { c -> c.copy(args = listOf(CallArg(null, hole, hole.span)) + c.args) }
                 else CallExpr(e.span, e.right, listOf(CallArg(null, hole, hole.span)), null)
                 XBlock(listOf(SLet(v, l)), expr(rhs, expected))
             }
@@ -376,11 +375,11 @@ internal fun Elaborator.binary(op: BinaryOp, l: X, r: X, span: SourceSpan?): X =
     else -> arith(op, l, r, span)
 }
 
-private fun Elaborator.settle(l: X, r: X): Boolean {
+private fun settle(l: X, r: X): Boolean {
     val a = l.ty.head(); val b = r.ty.head()
     if (a is TMeta && b !is TMeta) unify(a, b)
     else if (b is TMeta && a !is TMeta) unify(b, a)
-    else if (a is TMeta && b is TMeta) { unify(a, b); return false }
+    else if (a is TMeta) { unify(a, b); return false }
     return true
 }
 
@@ -509,7 +508,7 @@ private fun Elaborator.coalesce(e: BinaryExpr, expected: Ty?): X {
     }
 }
 
-internal fun Elaborator.safeNav(recv: Expr, span: SourceSpan?, access: (X) -> X): X {
+internal fun Elaborator.safeNav(recv: Expr, access: (X) -> X): X {
     val r = expr(recv, null)
     val inner = (r.ty.head() as? TNullable)?.inner ?: return access(r)
     val (let, t) = temp(r, "opt")
@@ -522,7 +521,7 @@ internal fun Elaborator.safeNav(recv: Expr, span: SourceSpan?, access: (X) -> X)
     }
 }
 
-internal fun Elaborator.panicX(msg: X): X = XRt("nv_panic", listOf(msg), TNever, noreturn = true)
+internal fun panicX(msg: X): X = XRt("nv_panic", listOf(msg), TNever, noreturn = true)
 
 private fun Elaborator.forceUnwrap(x: X, span: SourceSpan?): X {
     val (let, t) = temp(x, "opt")
@@ -541,7 +540,7 @@ internal fun Elaborator.propagate(x: X, span: SourceSpan?): X {
         is TResult -> {
             val rt = cur.retTy.head()
             val fail: List<S> = if (rt is TResult) listOf(SReturn(retype(t, cur.retTy)))
-            else raise(unword(XLoad(t, 3), TAny), span)
+            else raise(unword(XLoad(t, 3), TAny))
             XBlock(listOf(let, SIf(isErr(t), fail, emptyList())), unword(XLoad(t, 3), ty.ok))
         }
         is TNullable -> {
@@ -636,7 +635,7 @@ private fun Elaborator.arrayLiteral(e: ArrayLiteralExpr, expected: Ty?): X {
     return XBlock(stmts, XLocal(a))
 }
 
-private fun Elaborator.mapLiteral(entries: List<MapEntry>, expected: Ty?, span: SourceSpan?): X {
+private fun Elaborator.mapLiteral(entries: List<MapEntry>, expected: Ty?): X {
     val exp = expected?.head() as? TMap
     val k: Ty = exp?.key ?: meta(); val v: Ty = exp?.value ?: meta()
     val ty = TMap(k, v)
@@ -811,7 +810,7 @@ private fun Elaborator.quantifier(e: QuantifierExpr, expected: Ty?): X {
     }
     (e.iterable as? ParExpr)?.let { par ->
         // The terms are computed in parallel, then combined in order.
-        val terms = parMap(par, e.binding!!, null) { value() }
+        val terms = parMap(par, e.binding, null) { value() }
         val elem = (terms.ty.head() as TArray).elem
         return when (e.op) {
             QuantifierOp.SUM -> unword(rt("nv_array_sum", TWord, terms), elem)
@@ -833,7 +832,7 @@ private fun Elaborator.quantifier(e: QuantifierExpr, expected: Ty?): X {
                     else -> XInt(if (one) 1 else 0, ty)
                 }
             }
-            val loop = forLoop(e.binding!!, e.iterable!!, label, e.span) {
+            val loop = forLoop(e.binding, e.iterable, label, e.span) {
                 scoped {
                     val x = value()
                     if (unresolved(ty)) unify(ty, x.ty)
@@ -845,7 +844,7 @@ private fun Elaborator.quantifier(e: QuantifierExpr, expected: Ty?): X {
         QuantifierOp.FORALL, QuantifierOp.EXISTS -> {
             val all = e.op == QuantifierOp.FORALL
             val acc = Var(fresh("\$acc"), TBool, true)
-            val loop = forLoop(e.binding!!, e.iterable!!, label, e.span) {
+            val loop = forLoop(e.binding, e.iterable, label, e.span) {
                 scoped {
                     val c = coerce(value(), TBool, e.span)
                     listOf(SIf(if (all) XNot(c) else c, listOf(SAssign(acc, XBool(!all)), SBreak(label)), emptyList()))

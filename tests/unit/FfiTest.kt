@@ -101,7 +101,7 @@ class FfiTest {
         @Test fun `@c block collects lines`() {
             val stmt = parseStmt("@c\n        int x = 42;\n")
             stmt as CBlockStmt
-            assertTrue(stmt.lines.isNotEmpty() || stmt.lines.isEmpty(), "Lines list exists")
+            assertTrue(stmt.lines.isNotEmpty(), "the block has its line")
         }
 
         @Test fun `@cpp block parses as CppBlockStmt`() {

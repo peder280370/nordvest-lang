@@ -5,7 +5,6 @@ import nv.compiler.lexer.LexerError
 import nv.compiler.lexer.Token
 import nv.compiler.lexer.TokenKind
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertIterableEquals
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -121,12 +120,12 @@ class LexerTest {
 
     @Nested
     inner class IntegerLiterals {
-        @Test fun `decimal`() = assertEquals("42", lex("42").first().text)
+        @Test fun decimal() = assertEquals("42", lex("42").first().text)
         @Test fun `decimal with underscores`() = assertEquals("1_000_000", lex("1_000_000").first().text)
-        @Test fun `zero`() { val t = lex("0").first(); assertEquals(TokenKind.INT_LIT, t.kind); assertEquals("0", t.text) }
-        @Test fun `hex`() { val t = lex("0xFF_00").first(); assertEquals(TokenKind.INT_LIT, t.kind); assertEquals("0xFF_00", t.text) }
-        @Test fun `binary`() { val t = lex("0b1010_1111").first(); assertEquals(TokenKind.INT_LIT, t.kind) }
-        @Test fun `octal`() { val t = lex("0o755").first(); assertEquals(TokenKind.INT_LIT, t.kind) }
+        @Test fun zero() { val t = lex("0").first(); assertEquals(TokenKind.INT_LIT, t.kind); assertEquals("0", t.text) }
+        @Test fun hex() { val t = lex("0xFF_00").first(); assertEquals(TokenKind.INT_LIT, t.kind); assertEquals("0xFF_00", t.text) }
+        @Test fun binary() { val t = lex("0b1010_1111").first(); assertEquals(TokenKind.INT_LIT, t.kind) }
+        @Test fun octal() { val t = lex("0o755").first(); assertEquals(TokenKind.INT_LIT, t.kind) }
     }
 
     // ── Float literals ───────────────────────────────────────────────────────
@@ -242,22 +241,22 @@ class LexerTest {
 
     @Nested
     inner class UnicodeOperators {
-        @Test fun `forall ∀`() = assertEquals(TokenKind.FORALL,    kinds("∀").single())
-        @Test fun `exists ∃`() = assertEquals(TokenKind.EXISTS,    kinds("∃").single())
-        @Test fun `sum ∑`() = assertEquals(TokenKind.SUM,          kinds("∑").single())
-        @Test fun `product ∏`() = assertEquals(TokenKind.PRODUCT,  kinds("∏").single())
-        @Test fun `elem_of ∈`() = assertEquals(TokenKind.ELEM_OF,  kinds("∈").single())
-        @Test fun `and ∧`() = assertEquals(TokenKind.AND,          kinds("∧").single())
-        @Test fun `or ∨`() = assertEquals(TokenKind.OR,            kinds("∨").single())
-        @Test fun `not ¬`() = assertEquals(TokenKind.NOT,          kinds("¬").single())
-        @Test fun `arrow →`() = assertEquals(TokenKind.ARROW,      kinds("→").single())
-        @Test fun `leq ≤`() = assertEquals(TokenKind.LEQ,          kinds("≤").single())
-        @Test fun `geq ≥`() = assertEquals(TokenKind.GEQ,          kinds("≥").single())
-        @Test fun `neq ≠`() = assertEquals(TokenKind.NEQ,          kinds("≠").single())
-        @Test fun `int_div ÷`() = assertEquals(TokenKind.INT_DIV,  kinds("÷").single())
-        @Test fun `xor_op ⊕`() = assertEquals(TokenKind.XOR_OP,   kinds("⊕").single())
-        @Test fun `const_pi π`() = assertEquals(TokenKind.CONST_PI, kinds("π").single())
-        @Test fun `const_inf ∞`() = assertEquals(TokenKind.CONST_INF, kinds("∞").single())
+        @Test fun `forall symbol`() = assertEquals(TokenKind.FORALL,    kinds("∀").single())
+        @Test fun `exists symbol`() = assertEquals(TokenKind.EXISTS,    kinds("∃").single())
+        @Test fun `sum symbol`() = assertEquals(TokenKind.SUM,          kinds("∑").single())
+        @Test fun `product symbol`() = assertEquals(TokenKind.PRODUCT,  kinds("∏").single())
+        @Test fun `elem_of symbol`() = assertEquals(TokenKind.ELEM_OF,  kinds("∈").single())
+        @Test fun `and symbol`() = assertEquals(TokenKind.AND,          kinds("∧").single())
+        @Test fun `or symbol`() = assertEquals(TokenKind.OR,            kinds("∨").single())
+        @Test fun `not symbol`() = assertEquals(TokenKind.NOT,          kinds("¬").single())
+        @Test fun `arrow symbol`() = assertEquals(TokenKind.ARROW,      kinds("→").single())
+        @Test fun `leq symbol`() = assertEquals(TokenKind.LEQ,          kinds("≤").single())
+        @Test fun `geq symbol`() = assertEquals(TokenKind.GEQ,          kinds("≥").single())
+        @Test fun `neq symbol`() = assertEquals(TokenKind.NEQ,          kinds("≠").single())
+        @Test fun `int_div symbol`() = assertEquals(TokenKind.INT_DIV,  kinds("÷").single())
+        @Test fun `xor_op symbol`() = assertEquals(TokenKind.XOR_OP,   kinds("⊕").single())
+        @Test fun `const_pi symbol`() = assertEquals(TokenKind.CONST_PI, kinds("π").single())
+        @Test fun `const_inf symbol`() = assertEquals(TokenKind.CONST_INF, kinds("∞").single())
     }
 
     // ── ASCII operator aliases ────────────────────────────────────────────────
@@ -265,7 +264,7 @@ class LexerTest {
     @Nested
     inner class AsciiOperators {
         @Test fun `and &&`() = assertEquals(TokenKind.AND, kinds("&&").single())
-        @Test fun `or ||`() = assertEquals(TokenKind.OR,   kinds("||").single())
+        @Test fun `or double bar`() = assertEquals(TokenKind.OR,   kinds("||").single())
         @Test fun `not !`() = assertEquals(TokenKind.BANG, kinds("!").single())
         @Test fun `neq !=`() = assertEquals(TokenKind.NEQ, kinds("!=").single())
         @Test fun `leq ascii`() = assertEquals(TokenKind.LEQ, kinds("<=").single())
@@ -283,12 +282,12 @@ class LexerTest {
             assertEquals(listOf(TokenKind.PIPE),     kinds("|"))
         }
 
-        @Test fun `?? vs ?`() {
+        @Test fun `double question mark vs single`() {
             assertEquals(listOf(TokenKind.NULL_COALESCE), kinds("??"))
             assertEquals(listOf(TokenKind.QUEST),         kinds("?"))
         }
 
-        @Test fun `?dot vs ?`() {
+        @Test fun `question dot vs question mark`() {
             assertEquals(listOf(TokenKind.DOT_QUEST), kinds("?."))
         }
 

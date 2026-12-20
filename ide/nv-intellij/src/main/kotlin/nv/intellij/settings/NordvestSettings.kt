@@ -39,7 +39,7 @@ class NordvestSettings : PersistentStateComponent<NordvestSettings.State> {
             val configured = getInstance().state.nvBinaryPath
             if (configured.isNotBlank()) {
                 val expanded = PathMacroManager.getInstance(ApplicationManager.getApplication()).expandPath(configured)
-                if (usable(expanded)) return expanded
+                if (expanded != null && usable(expanded)) return expanded
             }
             val home = System.getProperty("user.home")
             val places = listOfNotNull(project.basePath?.let { "$it/nv" }, "/opt/homebrew/bin/nv", "/usr/local/bin/nv", "/usr/bin/nv", "$home/.local/bin/nv", "$home/bin/nv")

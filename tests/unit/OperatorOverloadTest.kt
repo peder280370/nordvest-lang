@@ -31,7 +31,7 @@ class OperatorOverloadTest : NvCompilerTestBase() {
 
     @Nested inner class ParserTests {
 
-        @Test fun `fn + inside class body parses as FunctionDecl with name "+"`() {
+        @Test fun `fn + inside class body parses as FunctionDecl with name plus`() {
             val file = parseOk("""
                 class Vec2(pub x: float, pub y: float)
                     fn +(other: Vec2) → Vec2
@@ -53,7 +53,7 @@ class OperatorOverloadTest : NvCompilerTestBase() {
             assertNotNull(minusFn, "Expected FunctionDecl with name '-' in class members")
         }
 
-        @Test fun `fn * inside class body parses correctly`() {
+        @Test fun `fn times inside class body parses correctly`() {
             val file = parseOk("""
                 class Vec2(pub x: float, pub y: float)
                     fn *(scalar: float) → Vec2
@@ -103,7 +103,7 @@ class OperatorOverloadTest : NvCompilerTestBase() {
             assertTrue("*" in ops, "Expected '*' operator")
         }
 
-        @Test fun `fn xor (⊕) inside class body parses correctly`() {
+        @Test fun `fn xor symbol inside class body parses correctly`() {
             val file = parseOk("""
                 class Bits(pub v: int)
                     fn ⊕(other: Bits) → Bits
@@ -257,7 +257,7 @@ class OperatorOverloadTest : NvCompilerTestBase() {
             assertEquals("8", runProgramOrSkip(ir))
         }
 
-        @Test fun `fn | is called for a | b`() {
+        @Test fun `fn bar is called for a bar b`() {
             val ir = compileOk("""
                 module test
                 struct Flags(pub bits: int)

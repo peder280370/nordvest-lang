@@ -23,7 +23,7 @@ class ProcessRuntimeTest : NvCompilerTestBase() {
     }
 
     @Test fun `process runtime functions are defined in the C runtime`() {
-        val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
+        compileOk("module test\nfn main()\n    println(\"ok\")")
         assertTrue(runtimeDefines("nv_process_getenv"),  "nv_process_getenv missing")
         assertTrue(runtimeDefines("nv_process_setenv"), "nv_process_setenv missing")
         assertTrue(runtimeDefines("nv_process_exit"),   "nv_process_exit missing")

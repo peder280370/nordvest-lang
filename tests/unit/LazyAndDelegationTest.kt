@@ -1,6 +1,5 @@
 package nv.tests
 
-import nv.compiler.lexer.Lexer
 import nv.compiler.parser.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -60,7 +59,7 @@ class LazyAndDelegationTest : NvCompilerTestBase() {
         assertEquals(1, delegator.superTypes.size, "Delegator should have 1 super type")
         assertEquals(1, delegator.delegations.size, "Delegator should have 1 delegation")
         val (_, delegateExpr) = delegator.delegations.first()
-        assertTrue(delegateExpr is IdentExpr && (delegateExpr as IdentExpr).name == "g",
+        assertTrue(delegateExpr is IdentExpr && delegateExpr.name == "g",
             "Delegate expression should be IdentExpr('g')")
     }
 

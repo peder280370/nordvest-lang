@@ -19,7 +19,7 @@ class LeanItem(
     /** The names in Lean of what was proved, for `#print axioms`. */
     val theorems: List<String>,
     /** Where what is to be proved is written: the `ensures` clauses, first to last, or the claim of a law. */
-    val proves: nv.compiler.lexer.SourceSpan? = null,
+    val proves: SourceSpan? = null,
 )
 
 /** A pure function that was left out, or that was written out without its contract, and why. */
@@ -110,7 +110,7 @@ internal class LeanEmitter(
         val head = ArrayList<String>()
         head += "import Nordvest"; head += "open Std.WP Nv"; head += ""
         head += pre
-        if (hints != null) { head += "-- The hints file, as its author wrote it."; // Its own `import` lines let it be opened as a Lean file by itself; here the imports are already made.
+        if (hints != null) { head += "-- The hints file, as its author wrote it." // Its own `import` lines let it be opened as a Lean file by itself; here the imports are already made.
             head += hints.trimEnd().lines().map { if (it.startsWith("import ")) "-- $it" else it }; head += "" }
         val shift = head.size
         val placed = items.map { LeanItem(it.name, it.kind, it.file, it.line, it.leanFrom + shift, it.leanTo + shift, it.clauses, it.theorems, it.proves) }
@@ -152,7 +152,7 @@ internal class LeanEmitter(
         "theorem", "example", "by", "where", "instance", "class", "structure", "inductive", "namespace", "section", "variable", "universe",
         "import", "Type", "Prop", "Sort", "forall", "exists", "return", "mut", "for", "while", "unless", "try", "catch", "finally", "macro",
         "syntax", "deriving", "extends", "private", "protected", "partial", "unsafe", "set_option", "attribute", "local", "using", "calc",
-        "obtain", "suffices", "nomatch", "nofun", "prefix", "infix", "infixl", "infixr", "postfix", "notation", "macro", "elab", "universe", "termination_by", "decreasing_by", "invariant", "requires", "ensures", "decreasing", "assert")
+        "obtain", "suffices", "nomatch", "nofun", "prefix", "infix", "infixl", "infixr", "postfix", "notation", "elab", "termination_by", "decreasing_by", "invariant", "requires", "ensures", "decreasing", "assert")
 
     /** What the prelude defines: a name of the program that is one of these gets a mark, since both are in scope. */
     private val prelude = setOf("len", "range", "idiv", "imod", "firstIndexOf", "mapSet", "mapRemove")
@@ -320,7 +320,7 @@ internal class LeanEmitter(
         is ParenExpr -> ex(e.inner)
         is IdentExpr -> ident(e)
         is UnaryExpr -> when (e.op) {
-            UnaryOp.NEGATE -> if (e.operand is IntLitExpr) Out("-" + (e.operand as IntLitExpr).text.replace("_", ""), POW) else Out("-" + at(ex(e.operand), POW), POW)
+            UnaryOp.NEGATE -> if (e.operand is IntLitExpr) Out("-" + e.operand.text.replace("_", ""), POW) else Out("-" + at(ex(e.operand), POW), POW)
             UnaryOp.NOT -> Out("¬ " + at(prop(e.operand), NOT), NOT, prop = true)
             UnaryOp.BIT_NOT -> no("bit operations have no model in Lean yet", e.span)
         }
@@ -511,8 +511,8 @@ internal class LeanEmitter(
     }
 
     /** What something ranges over, as a list. */
-    private fun listOf_(e0: Expr): Out = when (val e = interval(e0) ?: e0) {
-        is ParExpr -> listOf_(e.iterable)
+    private fun listed(e0: Expr): Out = when (val e = interval(e0) ?: e0) {
+        is ParExpr -> listed(e.iterable)
         is RangeExpr -> {
             val hi = if (e.kind == RangeKind.CLOSED || e.kind == RangeKind.HALF_OPEN_LEFT) Out(at(ex(e.end), ADD) + " + 1", ADD) else ex(e.end)
             val lo = if (e.kind == RangeKind.CLOSED || e.kind == RangeKind.HALF_OPEN_RIGHT) ex(e.start) else Out(at(ex(e.start), ADD) + " + 1", ADD)
@@ -538,12 +538,12 @@ internal class LeanEmitter(
                     val a = "${at(ex(r.start), CMP + 1)} $lo $b"; val c = "$b $hi ${at(ex(r.end), CMP + 1)}"
                     if (e.op == QuantifierOp.FORALL) Out("∀ $b : Int, $a → $c → ${at(body, IMP)}", LOW, prop = true)
                     else Out("∃ $b : Int, $a ∧ $c ∧ ${at(body, AND)}", LOW, prop = true)
-                } else Out("$q $b ∈ ${at(listOf_(it), CMP + 1)}, ${body.text}", LOW, prop = true)
+                } else Out("$q $b ∈ ${at(listed(it), CMP + 1)}, ${body.text}", LOW, prop = true)
             }
             QuantifierOp.SUM, QuantifierOp.PRODUCT -> {
-                val xs = listOf_(it)
-                val same = bodyExpr == null || (bodyExpr is IdentExpr && e.binding is IdentBinding && bodyExpr.name == (e.binding as IdentBinding).name)
-                val mapped = if (same) xs else Out("${atom(xs)}.map (fun $b => ${bound(e.binding) { value(bodyExpr!!) }.text})", APP)
+                val xs = listed(it)
+                val same = bodyExpr == null || (bodyExpr is IdentExpr && e.binding is IdentBinding && bodyExpr.name == e.binding.name)
+                val mapped = if (same) xs else Out("${atom(xs)}.map (fun $b => ${bound(e.binding) { value(bodyExpr) }.text})", APP)
                 if (e.op == QuantifierOp.SUM) Out("${atom(mapped)}.sum", APP) else Out("${atom(mapped)}.foldl (· * ·) 1", APP)
             }
         }
@@ -605,7 +605,7 @@ internal class LeanEmitter(
                 Out("${atom(ex(e.receiver))}.${id(e.member)}", ATOM)
             rt is TArray -> arrayMethod(e.receiver, e.member, emptyList(), e.span)
             rt is TStr && (e.member == "len" || e.member == "length") -> Out("(${atom(ex(e.receiver))}.length : Int)", ATOM)
-            e.receiver is IdentExpr && dataDecls[(e.receiver as IdentExpr).name] is EnumDecl -> { needType((e.receiver as IdentExpr).name); Out("${id((e.receiver as IdentExpr).name)}.${id(e.member)}", ATOM) }
+            e.receiver is IdentExpr && dataDecls[e.receiver.name] is EnumDecl -> { needType(e.receiver.name); Out("${id(e.receiver.name)}.${id(e.member)}", ATOM) }
             else -> no("'.${e.member}' on ${rt?.show() ?: "this value"} has no model in Lean yet", e.span)
         }
     }
@@ -954,7 +954,7 @@ internal class LeanEmitter(
      * of its fields, `self`; a field the method changes is a variable that starts as `self` has it,
      * and the method returns the object as it is at the end, beside its value.
      */
-    private class Impl(val lname: String, val fields: List<String>, val changed: Set<String>, val unit: Boolean, val keepsInv: Boolean, private val ident: (String) -> String) {
+    private class Impl(val fields: List<String>, val changed: Set<String>, val unit: Boolean, val keepsInv: Boolean, private val ident: (String) -> String) {
         val changes get() = changed.isNotEmpty()
         /** The object as the variables have it now. */
         fun now(): String = "⟨" + fields.joinToString(", ") { if (it in changed) ident(it) else "self.${ident(it)}" } + "⟩"
@@ -1125,8 +1125,8 @@ internal class LeanEmitter(
         val selfTy = lname + d.typeParams.joinToString("") { " " + id(it.name) }
         val fieldDecls = d.members.filterIsInstance<FieldDecl>()
         val fields = d.constructorParams.map { it.name } + fieldDecls.map { it.name }
-        val reading = Impl(lname, fields, emptySet(), unit = false, keepsInv = false, ident = ::id)
-        var hasInv = false
+        val reading = Impl(fields, emptySet(), unit = false, keepsInv = false, ident = ::id)
+        val hasInv: Boolean
         resetState(main.sourcePath, d)
         try {
             if (d.typeParams.any { it.bound != null }) no("a bounded type parameter has no model in Lean yet", d.span)
@@ -1209,7 +1209,7 @@ internal class LeanEmitter(
         if (f.throwsType != null) no("a method that throws is not proved against the model yet", f.span)
         if (anyStmt(f.body) { s -> mentionsCall(s, f.name) }) no("a method that calls itself is not proved against the model yet", f.span)
         anyStmt(f.body) { s -> if (s is WhileStmt && s.decreases == null) no("the while loop on line ${s.span.start.line} has no `decreases`, which a proof of the contract needs", s.span); false }
-        val im = Impl(cls, fields, changedFields(f.body, fields), unit = f.returnType == null, keepsInv = hasInv && f.visibility == Visibility.PUBLIC, ident = ::id)
+        val im = Impl(fields, changedFields(f.body, fields), unit = f.returnType == null, keepsInv = hasInv && f.visibility == Visibility.PUBLIC, ident = ::id)
         impl = im
         val lname = "$cls.${id(memberName(f.name))}"
         val tps = classTps + f.typeParams.joinToString("") { " {${id(it.name)} : Type} [Inhabited ${id(it.name)}] [DecidableEq ${id(it.name)}]" }
@@ -1365,7 +1365,6 @@ internal class LeanEmitter(
             // Without a contract its body is all there is to know about it, so the automation may look inside.
             buf += "${if (recursive) "" else "@[simp, grind =] "}def $lname$tps$params : $ret :="
             buf += body.lines().let { ls -> if (ls.first().startsWith(" ")) ls else listOf("  " + ls.first()) + ls.drop(1) }
-            val start = lineNo
             lines(buf); line("")
             formOf[f] = Form.PLAIN
             if (f.ensures.isNotEmpty()) {
@@ -1428,8 +1427,8 @@ internal class LeanEmitter(
 
     private fun shortPath(p: String) = p.substringAfterLast('/')
 
-    private fun proves(f: FunctionDecl): nv.compiler.lexer.SourceSpan? =
-        if (f.ensures.isEmpty()) null else nv.compiler.lexer.SourceSpan(f.ensures.first().span.start, f.ensures.last().span.end)
+    private fun proves(f: FunctionDecl): SourceSpan? =
+        if (f.ensures.isEmpty()) null else SourceSpan(f.ensures.first().span.start, f.ensures.last().span.end)
 
     private fun clauses(f: FunctionDecl): List<String> =
         f.requires.map { "requires " + sourceOf(it.condition) } + f.ensures.map { "ensures " + sourceOf(it.condition) }
@@ -1616,7 +1615,7 @@ internal class LeanEmitter(
                         no("'${one ?: "this"}' is a second name for '${src.name}', and one of them can be changed: take a copy with .copy()", s.span)
                 }
                 // A new object of a class with a model: the variable holds the model, and methods change the variable.
-                val made = if (one != null && init is CallExpr && init.callee is IdentExpr) modelled(ty(init))?.takeIf { it.decl.name == (init.callee as IdentExpr).name } else null
+                val made = if (one != null && init is CallExpr && init.callee is IdentExpr) modelled(ty(init))?.takeIf { it.decl.name == init.callee.name } else null
                 if (made != null) {
                     val t = leanType(ty(init)!!) ?: no("the type of '$one' is not known", s.span)
                     val v = newModel(made, init as CallExpr)
@@ -1635,7 +1634,7 @@ internal class LeanEmitter(
                     listOf("${p}let ${if (isVar) "mut " else ""}${id(one)}${typed(ann, init)} := $r")
                 }?.let { return it }
                 val v = value(init).text
-                val ns = when (binding) { is IdentBinding -> listOf(binding.name); is TupleBinding -> binding.names; else -> emptyList() }
+                val ns = when (binding) { is IdentBinding -> listOf(binding.name); is TupleBinding -> binding.names }
                 ns.forEach { if (locals.add(it)) declared += it; names.remove(it); if (isVar) mutable += it }
                 listOf("${p}let ${if (isVar) "mut " else ""}${binder(binding)}${if (binding is IdentBinding) typed(ann, init) else ""} := $v")
             }
@@ -1729,7 +1728,7 @@ internal class LeanEmitter(
         }
         through?.let { (n, m, call) ->
             if (s.op != AssignOp.ASSIGN) no("this assignment has no model in Lean yet: write `x = x + …` in full", s.span)
-            val (after, _) = methodCall(m, id(n), (call.callee as MemberAccessExpr).member, call, ty((call.callee as MemberAccessExpr).receiver))
+            val (after, _) = methodCall(m, id(n), (call.callee as MemberAccessExpr).member, call, ty(call.callee.receiver))
             if (after == null) return emptyList()
             if (n !in mutable) no("it changes '$n', which it did not create: only what a function returns is modelled", s.span)
             return listOf("$p${id(n)} := $after")
@@ -1844,7 +1843,7 @@ internal class LeanEmitter(
         val useRet = returns && proving
         if (useRet && (loopDepth > 0 || viaRet)) no("a return inside nested loops cannot be proved yet", s.span)
         if (useRet) o += "${p}let mut ret : Option ${if (' ' in retType) "($retType)" else retType} := none"
-        val xs = listOf_(s.iterable)
+        val xs = listed(s.iterable)
         o += "${p}for ${binder(s.binding)} in ${xs.text}"
         if (proving) {
             val usesRest = s.invariants.any { mentionsName(it.condition, "rest") } || useRet
@@ -1909,7 +1908,7 @@ internal class LeanEmitter(
                 val src = source ?: no("a law is a claim of the form `∀ x ∈ xs: p`", d.span)
                 val elem = (ty(src) as? TArray)?.elem?.let { leanType(it) } ?: (if (src is RangeExpr) "Int" else no("the type of what the law ranges over is not known", d.span))
                 binders = " (${binder(q.binding)} : $elem)"
-                hyp = spec { " (h : ${binder(q.binding)} ∈ ${at(listOf_(src), CMP + 1)})" }
+                hyp = spec { " (h : ${binder(q.binding)} ∈ ${at(listed(src), CMP + 1)})" }
             }
             bindingNames.forEach { locals += it }
             calledPlain = LinkedHashSet()

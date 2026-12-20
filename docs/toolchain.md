@@ -9,7 +9,7 @@ flowchart LR
     nv --> c["<b>Check</b><br/>check · test · prove · explain"]
     nv --> a["<b>Ask</b><br/>guide · api · example · outline"]
     nv --> w["<b>Write</b><br/>fmt · doc · pkg"]
-    nv --> e["<b>Edit</b><br/>lsp · IntelliJ plugin"]
+    nv --> e["<b>Edit</b><br/>lsp · IntelliJ plugin · VS Code extension"]
 ```
 
 ## Build
@@ -66,7 +66,7 @@ A doc comment has a fixed shape: a summary, paragraphs, then the fields `nil:`, 
 
 ## Edit
 
-`nv lsp` is a Language Server Protocol server on standard input and output. It gives diagnostics with codes and quick fixes, hover with doc comments, go to definition, find references, completion, formatting, document symbols and semantic tokens. The answers come from one service in the compiler (`LanguageService`), which asks the same elaborator the compiler uses, so an editor shows what the compiler would say. Rename is not implemented.
+`nv lsp` is a Language Server Protocol server on standard input and output. It gives diagnostics with codes and quick fixes, hover with doc comments, go to definition, find references, completion (after a backslash, the symbols by name), formatting, an ASCII operator turned into its symbol as it is typed, hints at ASCII spellings, document symbols, workspace symbols and semantic tokens. To an editor that says it has commands to run a file (`initializationOptions.runCommands`), it also gives the places for Run and Debug buttons. The answers come from one service in the compiler (`LanguageService`), which asks the same elaborator the compiler uses, so an editor shows what the compiler would say. Rename is not implemented.
 
 To use it from an editor that speaks the protocol, give the editor:
 
@@ -74,10 +74,12 @@ To use it from an editor that speaks the protocol, give the editor:
 |---|---|
 | Command | `nv lsp` (the full path of `nv` if the editor does not have your shell's `PATH`) |
 | Transport | standard input and output; there is no socket mode |
-| Environment | nothing, beyond a `java` (21 or newer) that `nv` can find |
+| Environment | nothing, beyond a `java` (25 or newer) that `nv` can find |
 | Files | `*.nv`, language id `nordvest` |
 
-IntelliJ IDEA needs none of this: its plugin does not use the server.
+IntelliJ IDEA needs none of this: its plugin does not use the server. Visual Studio Code needs none of it either: its extension starts the server itself.
+
+The server's semantic tokens cover everything that has a colour, not only the names: keywords, strings and their escapes, numbers, comments, operators and annotations come from the compiler's lexer, and types, functions and contextual words from its parser and elaborator. An editor that shows semantic tokens needs no grammar of the language to colour a file.
 
 ### IntelliJ IDEA
 
@@ -100,4 +102,26 @@ cd ide/nv-intellij
 
 Install the ZIP with **Settings › Plugins › ⚙ › Install Plugin from Disk…** and restart. Nothing else is set up.
 
-[`ide/nv-intellij/README.md`](../ide/nv-intellij/README.md) has setup and usage in full. A VS Code extension is planned ([Roadmap](roadmap.md), M9).
+[`ide/nv-intellij/README.md`](../ide/nv-intellij/README.md) has setup and usage in full.
+
+### Visual Studio Code
+
+The extension in [`ide/nv-vscode/`](../ide/nv-vscode/) is a client of `nv lsp`, with `nv.jar` inside its package.
+
+- **Colours, errors with quick fixes, hover, go to definition, references in the file, completion, formatting, the outline and Go to Symbol in Workspace**, all from the server.
+- **Symbol input**: `\forall` and the other names after a backslash, `->` becoming `→` as it is typed, and a hint with a fix under an ASCII spelling.
+- **Run, Debug and Run tests** above `fn main` and `@test` functions, and as commands.
+- **A debugger**: F5 builds with `nv build -g` and drives `lldb-dap` with `nv_lldb.py` loaded. Breakpoints, stepping, variables as Nordvest values, and a stop at a panic on the program's own frame.
+- **Bracket pairs, commenting, and an Enter key that knows about indentation.**
+- **The C of an `@c` block** coloured as C.
+
+The extension contains no hand-written description of the language. Its TextMate grammar (where strings and comments are, the reserved words, the symbols) and its language configuration are written from the compiler's tables by `./gradlew :tools:vscodeFiles`, and a test compares the grammar with the compiler's lexer over every program in the repository.
+
+```bash
+./gradlew :tools:fatJar  # the toolchain, which goes into the package
+cd ide/nv-vscode
+npm install
+npm run package          # nordvest-0.1.0.vsix
+```
+
+Install the file with **Extensions › … › Install from VSIX…**. Editing needs Java 25 or later on the machine, and debugging `lldb-dap`. [`ide/nv-vscode/README.md`](../ide/nv-vscode/README.md) has the rest.

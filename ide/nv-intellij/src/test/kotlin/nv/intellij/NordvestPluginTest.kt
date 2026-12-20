@@ -222,6 +222,20 @@ class NordvestPluginTest : BasePlatformTestCase() {
         assertTrue(myFixture.editor.document.text, myFixture.editor.document.text.endsWith("→ a ≤ 1 ∨ a ≠ 2 ∧ a ≥ 3 ⇒ a << 1 > 0"))
     }
 
+    fun testAnAsciiSpellingIsMarkedWhereTheCompilerSaysItIsOne() {
+        // With the replacement as typed off, or the text would not stay ASCII.
+        myFixture.enableInspections(nv.intellij.inspections.AsciiToUnicodeInspection())
+        open("fn half(n: int) -> int\n    let div = n div 2\n    → div  // a -> b\n")
+        val marked = myFixture.doHighlighting().filter { it.description?.contains("can be written") == true }
+        assertEquals(listOf("'->' can be written '→'", "'div' can be written '÷'"), marked.map { it.description })
+        assertEquals(listOf("->", "div"), marked.map { myFixture.editor.document.text.substring(it.startOffset, it.endOffset) })
+        // The second is the operator, not the variable of the same name before it.
+        assertEquals("    let div = n ", myFixture.editor.document.text.lines()[1].substring(0, marked[1].startOffset - myFixture.editor.document.getLineStartOffset(1)))
+        val fix = myFixture.getAllQuickFixes().first { it.text == "Replace with '÷'" }
+        myFixture.launchAction(fix)
+        myFixture.checkResult("fn half(n: int) -> int\n    let div = n ÷ 2\n    → div  // a -> b\n")
+    }
+
     fun testOperatorsInAStringOrACommentStayAsTyped() {
         open("")
         myFixture.type("let s = \"a -> b\" // x <= y")

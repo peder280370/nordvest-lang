@@ -2,9 +2,12 @@ package nv.tools
 
 import nv.compiler.CompileError
 import nv.compiler.doc.OutlineEntry
+import nv.compiler.editor.Colour
 import nv.compiler.editor.CompletionKind
 import nv.compiler.editor.LanguageService
-import nv.compiler.editor.Meaning
+import nv.compiler.editor.RunKind
+import nv.compiler.editor.Spelling
+import nv.compiler.lexer.Symbols
 import java.io.OutputStream
 import java.io.PrintStream
 
@@ -43,7 +46,7 @@ class JsonBuilder {
         parts += "\"${escapeJson(key)}\":[${items.joinToString(",")}]"
     }
 
-    fun arrObj(key: String, items: List<JsonBuilder.() -> Unit>) {
+    @Suppress("unused") fun arrObj(key: String, items: List<JsonBuilder.() -> Unit>) {
         val rendered = items.map { block ->
             val b = JsonBuilder()
             b.block()
@@ -109,8 +112,7 @@ private class JsonParser(private val src: String, private var pos: Int) {
         skipWs()
         while (pos < src.length && src[pos] != '}') {
             skipWs()
-            val (rawKey, _) = parseString()
-            val key = rawKey as String
+            val (key, _) = parseString()
             skipWs()
             if (pos < src.length && src[pos] == ':') pos++
             skipWs()
@@ -248,6 +250,25 @@ fun nv.compiler.Fix.toCodeAction(uri: String, of: CompileError): String = buildJ
     }
 }
 
+fun nv.compiler.TextEdit.toJson(): String = buildJson {
+    obj("range") {
+        obj("start") { num("line", line - 1); num("character", column - 1) }
+        obj("end")   { num("line", endLine - 1); num("character", endColumn - 1) }
+    }
+    str("newText", text)
+}
+
+/** An ASCII spelling as a hint: the faintest mark an editor has, since the spelling is not wrong. */
+fun Spelling.toLspDiagnostic(): LspDiagnostic =
+    LspDiagnostic(line - 1, column - 1, line - 1, column - 1 + length, 4, "'$ascii' can be written '$symbol'", code = "ascii-spelling")
+
+fun Spelling.toCodeAction(uri: String, path: String): String = buildJson {
+    str("title", "Write '$symbol'")
+    str("kind", "quickfix")
+    arr("diagnostics", listOf(toLspDiagnostic().toJson()))
+    obj("edit") { obj("changes") { arr(uri, listOf(nv.compiler.TextEdit(path, line, column, line, column + length, symbol).toJson())) } }
+}
+
 fun LspDiagnostic.toJson(): String = buildJson {
     obj("range") {
         obj("start") { num("line", startLine); num("character", startChar) }
@@ -278,6 +299,12 @@ class LspServer(
     private val service = LanguageService()
     private var shutdownRequested = false
     private var initialized = false
+    /** The folders the editor has open, where `workspace/symbol` looks. */
+    private var roots: List<String> = emptyList()
+    /** The editor has the commands the run buttons name: it said so when it started. */
+    private var runCommands = false
+    /** Whether an ASCII spelling is hinted at; an editor can say no when it starts. */
+    private var spellingHints = true
 
     /**
      * Run the server loop. Blocks until the client sends `exit`.
@@ -391,6 +418,9 @@ class LspServer(
                 "textDocument/codeAction"       -> handleCodeAction(params)
                 "textDocument/documentSymbol"   -> handleDocumentSymbol(params)
                 "textDocument/semanticTokens/full" -> handleSemanticTokens(params)
+                "textDocument/onTypeFormatting" -> handleOnTypeFormatting(params)
+                "textDocument/codeLens"         -> handleCodeLens(params)
+                "workspace/symbol"              -> handleWorkspaceSymbol(params)
                 "$/cancelRequest"               -> null
                 else                            -> if (isNotification) null else errorResponse(-32601, "Method not found: $method")
             }
@@ -436,7 +466,22 @@ class LspServer(
 
     // ── initialize ───────────────────────────────────────────────────────────
 
-    private fun handleInitialize(params: Map<String, Any?>): String = buildJson {
+    /**
+     * What the editor may say of itself in `initializationOptions`: `runCommands: true` when it has
+     * the commands `nordvest.run`, `nordvest.debug` and `nordvest.test`, each taking the URI of a
+     * file, and wants buttons for them above `fn main` and `@test` functions; `spellingHints: false`
+     * when it wants no hint at an ASCII spelling.
+     */
+    private fun handleInitialize(params: Map<String, Any?>): String {
+        val folders = (params["workspaceFolders"] as? List<*>)?.mapNotNull { it.asMap()?.get("uri").asStr() }
+        roots = (folders?.takeIf { it.isNotEmpty() } ?: listOfNotNull(params["rootUri"].asStr())).map { uriToPath(it) }
+        val options = params["initializationOptions"].asMap()
+        runCommands = options?.get("runCommands") == true
+        spellingHints = options?.get("spellingHints") != false
+        return capabilities()
+    }
+
+    private fun capabilities(): String = buildJson {
         obj("capabilities") {
             obj("textDocumentSync") {
                 bool("openClose", true)
@@ -446,16 +491,24 @@ class LspServer(
             bool("definitionProvider", true)
             bool("referencesProvider", true)
             obj("completionProvider") {
-                arr("triggerCharacters", listOf(jsonString("."), jsonString("?")))
+                arr("triggerCharacters", listOf(jsonString("."), jsonString("?"), jsonString("\\")))
                 bool("resolveProvider", false)
             }
             bool("documentFormattingProvider", true)
             obj("codeActionProvider") { arr("codeActionKinds", listOf(jsonString("quickfix"))) }
             bool("documentSymbolProvider", true)
+            bool("workspaceSymbolProvider", true)
+            if (runCommands) obj("codeLensProvider") { bool("resolveProvider", false) }
+            // The characters that end an ASCII operator: `->` is `→` once its `>` is typed.
+            obj("documentOnTypeFormattingProvider") {
+                val last = Symbols.operators.keys.map { it.last().toString() }.distinct()
+                str("firstTriggerCharacter", last.first())
+                arr("moreTriggerCharacter", last.drop(1).map { jsonString(it) })
+            }
             obj("semanticTokensProvider") {
                 obj("legend") {
                     arr("tokenTypes", SEMANTIC_TYPES.map { jsonString(it) })
-                    arr("tokenModifiers", emptyList())
+                    arr("tokenModifiers", SEMANTIC_MODIFIERS.map { jsonString(it) })
                 }
                 bool("full", true)
             }
@@ -493,7 +546,7 @@ class LspServer(
 
     private fun publishDiagnostics(uri: String, text: String) {
         val errors = collectErrors(text, uriToPath(uri))
-        val diagnosticsJson = errors.map { it.toLspDiagnostic().toJson() }
+        val diagnosticsJson = errors.map { it.toLspDiagnostic().toJson() } + spellings(text, uriToPath(uri)).map { it.toLspDiagnostic().toJson() }
         val notification = buildJson {
             str("jsonrpc", "2.0")
             str("method", "textDocument/publishDiagnostics")
@@ -506,6 +559,8 @@ class LspServer(
     }
 
     private fun collectErrors(source: String, path: String): List<CompileError> = service.errors(source, path)
+
+    private fun spellings(source: String, path: String): List<Spelling> = if (spellingHints) service.spellings(source, path) else emptyList()
 
     // ── textDocument/hover ────────────────────────────────────────────────────
 
@@ -550,7 +605,10 @@ class LspServer(
     }
 
     private fun pathToUri(path: String, sameAs: String, sameUri: String): String =
-        if (path == sameAs) sameUri else java.io.File(path).absoluteFile.toURI().toString()
+        if (path == sameAs) sameUri else fileUri(path)
+
+    /** The `file:///…` URI of a path, with what a URI cannot hold as it is escaped. */
+    private fun fileUri(path: String): String = "file://" + java.io.File(path).absoluteFile.toURI().rawPath
 
     private fun findDefinition(source: String, path: String, line: Int, char: Int, uri: String): String? {
         val def = service.definition(source, path, line + 1, char + 1) ?: return null
@@ -586,9 +644,75 @@ class LspServer(
                 num("kind", when (c.kind) { CompletionKind.METHOD -> 2; CompletionKind.FIELD -> 5; CompletionKind.NAME -> 6; else -> 14 })
                 if (c.detail != null) str("detail", c.detail)
                 if (c.documentation != null) str("documentation", c.documentation)
+                val insert = c.insert
+                if (insert != null) {
+                    // The name typed so far is what the label is matched against, and what the symbol replaces.
+                    str("filterText", c.label)
+                    obj("textEdit") {
+                        obj("range") {
+                            obj("start") { num("line", line); num("character", char - c.replaces) }
+                            obj("end")   { num("line", line); num("character", char) }
+                        }
+                        str("newText", insert)
+                    }
+                    // A space takes the symbol, as it ends a word.
+                    arr("commitCharacters", listOf(jsonString(" ")))
+                }
             }
         }
         return "[${items.joinToString(",")}]"
+    }
+
+    // ── textDocument/onTypeFormatting ─────────────────────────────────────────
+
+    /** The symbol for the ASCII operator whose last character was just typed, as one edit; else nothing. */
+    private fun handleOnTypeFormatting(params: Map<String, Any?>): String {
+        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
+        val pos    = params["position"].asMap() ?: return "[]"
+        val line   = pos["line"].asInt() ?: return "[]"
+        val char   = pos["character"].asInt() ?: return "[]"
+        val source = store.get(uri) ?: return "[]"
+        val e = service.typed(source, uriToPath(uri), line + 1, char + 1) ?: return "[]"
+        return "[${e.toJson()}]"
+    }
+
+    // ── textDocument/codeLens ─────────────────────────────────────────────────
+
+    /** Run and Debug above `fn main`, Run tests above a `@test` function: commands of the editor's, on the file. */
+    private fun handleCodeLens(params: Map<String, Any?>): String {
+        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
+        val source = store.get(uri) ?: return "[]"
+        fun lens(line: Int, title: String, command: String) = buildJson {
+            obj("range") {
+                obj("start") { num("line", line - 1); num("character", 0) }
+                obj("end")   { num("line", line - 1); num("character", 0) }
+            }
+            obj("command") { str("title", title); str("command", command); arr("arguments", listOf(jsonString(uri))) }
+        }
+        val out = service.runnables(source, uriToPath(uri)).flatMap { r ->
+            when (r.kind) {
+                RunKind.MAIN -> listOf(lens(r.line, "Run", "nordvest.run"), lens(r.line, "Debug", "nordvest.debug"))
+                RunKind.TEST -> listOf(lens(r.line, "Run tests", "nordvest.test"))
+            }
+        }
+        return "[${out.joinToString(",")}]"
+    }
+
+    // ── workspace/symbol ──────────────────────────────────────────────────────
+
+    /** The declarations of the workspace's files whose name matches the query, the open files as they are in the editor. */
+    private fun handleWorkspaceSymbol(params: Map<String, Any?>): String {
+        val query = params["query"].asStr() ?: ""
+        val open = store.documents.mapKeys { uriToPath(it.key) }
+        val out = service.symbols(roots, query, open).map { f ->
+            buildJson {
+                str("name", f.name)
+                num("kind", symbolKind(f.kind))
+                if (f.container.isNotEmpty()) str("containerName", f.container)
+                raw("location", locationJson(fileUri(f.file), f.line, f.column, f.name.length))
+            }
+        }
+        return "[${out.joinToString(",")}]"
     }
 
     // ── textDocument/formatting ───────────────────────────────────────────────
@@ -606,7 +730,8 @@ class LspServer(
         val actions = collectErrors(source, path)
             .filter { it.line - 1 <= to && maxOf(it.endLine, it.line) - 1 >= from }
             .flatMap { e -> e.fixes.filter { f -> f.edits.all { it.file == path } }.map { it.toCodeAction(uri, e) } }
-        return "[${actions.joinToString(",")}]"
+        val symbols = spellings(source, path).filter { it.line - 1 in from..to }.map { it.toCodeAction(uri, path) }
+        return "[${(actions + symbols).joinToString(",")}]"
     }
 
     private fun handleFormatting(params: Map<String, Any?>): String {
@@ -633,8 +758,16 @@ class LspServer(
 
     // ── Internal helpers ──────────────────────────────────────────────────────
 
+    /** The path a `file:` URI names, with what the editor escaped in it (a space is `%20`) read back. */
     private fun uriToPath(uri: String): String =
-        if (uri.startsWith("file://")) uri.removePrefix("file://") else uri
+        if (!uri.startsWith("file:")) uri
+        else try { java.io.File(java.net.URI(uri)).path } catch (_: Exception) { uri.removePrefix("file://") }
+
+    /** The protocol's number for a kind of the outline. */
+    private fun symbolKind(kind: String): Int = when (kind) {
+        "fn" -> 12; "class", "sealed", "record", "extend", "case" -> 5; "struct" -> 23; "interface" -> 11; "enum" -> 10
+        "property", "model" -> 7; "field" -> 8; "let" -> 14; "var" -> 13; "type" -> 26; "subscript" -> 25; else -> 15
+    }
 
     // ── textDocument/documentSymbol ───────────────────────────────────────────
 
@@ -649,10 +782,7 @@ class LspServer(
             val length = if (e.name.isEmpty() || !text.startsWith(e.name, at)) 0 else e.name.length
             str("name", e.name.ifEmpty { e.kind })
             str("detail", e.signature)
-            num("kind", when (e.kind) {
-                "fn" -> 12; "class", "sealed", "record", "extend", "case" -> 5; "struct" -> 23; "interface" -> 11; "enum" -> 10
-                "property", "model" -> 7; "field" -> 8; "let" -> 14; "var" -> 13; "type" -> 26; "subscript" -> 25; else -> 15
-            })
+            num("kind", symbolKind(e.kind))
             obj("range") {
                 obj("start") { num("line", e.line - 1); num("character", 0) }
                 obj("end")   { num("line", e.line - 1); num("character", text.length) }
@@ -669,25 +799,58 @@ class LspServer(
 
     // ── textDocument/semanticTokens/full ──────────────────────────────────────
 
-    /** The names whose colour depends on what they mean: contextual words, types and functions. */
+    /**
+     * Every stretch of the file that has a colour, from the compiler's own lexer, with the names
+     * coloured by what they mean: an editor needs no description of the syntax of its own.
+     */
     private fun handleSemanticTokens(params: Map<String, Any?>): String {
         val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return jsonNull()
         val source = store.get(uri) ?: return jsonNull()
         val data = ArrayList<Int>()
         var line = 0; var char = 0
-        for (m in service.meanings(source, uriToPath(uri))) {
-            val l = m.line - 1; val c = m.column - 1
-            data += l - line; data += if (l == line) c - char else c; data += m.length
-            data += when (m.meaning) { Meaning.WORD -> 0; Meaning.TYPE -> 1; Meaning.FUNCTION -> 2 }
-            data += 0
+        for (t in service.colours(source, uriToPath(uri))) {
+            val l = t.line - 1; val c = t.column - 1
+            data += l - line; data += if (l == line) c - char else c; data += t.length
+            data += SEMANTIC_TYPES.indexOf(semanticType(t.colour))
+            data += semanticModifier(t.colour)?.let { 1 shl SEMANTIC_MODIFIERS.indexOf(it) } ?: 0
             line = l; char = c
         }
         return buildJson { raw("data", "[${data.joinToString(",")}]") }
     }
 
     private companion object {
-        /** In the order of [Meaning]: the names the protocol has for them. */
-        val SEMANTIC_TYPES = listOf("keyword", "type", "function")
+        /**
+         * The name the protocol has for each colour. `escapeSequence` and `interpolation` are not
+         * among its standard names: a client that knows them colours them, and any other leaves them plain.
+         */
+        fun semanticType(colour: Colour): String = when (colour) {
+            Colour.WORD, Colour.KEYWORD, Colour.CONTROL, Colour.LITERAL, Colour.SELF -> "keyword"
+            Colour.TYPE -> "type"
+            Colour.FUNCTION -> "function"
+            Colour.COMMENT, Colour.DOC_COMMENT -> "comment"
+            Colour.STRING -> "string"
+            Colour.ESCAPE -> "escapeSequence"
+            Colour.INTERPOLATION -> "interpolation"
+            Colour.NUMBER -> "number"
+            Colour.OPERATOR -> "operator"
+            Colour.ANNOTATION -> "decorator"
+            Colour.PROPERTY -> "property"
+            Colour.VARIABLE -> "variable"
+        }
+
+        /**
+         * What a colour is beyond its type. Only `documentation` is a standard name; a client that
+         * does not know the others still has a keyword to colour.
+         */
+        fun semanticModifier(colour: Colour): String? = when (colour) {
+            Colour.DOC_COMMENT -> "documentation"
+            Colour.CONTROL -> "controlFlow"
+            Colour.LITERAL -> "constant"
+            Colour.SELF -> "self"
+            else -> null
+        }
+        val SEMANTIC_TYPES = Colour.entries.map { semanticType(it) }.distinct()
+        val SEMANTIC_MODIFIERS = Colour.entries.mapNotNull { semanticModifier(it) }.distinct()
     }
 
 }

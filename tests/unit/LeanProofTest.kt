@@ -206,7 +206,7 @@ class LeanProofTest {
         assertTrue(text.contains("idiv a b + imod a b + a / 2"), text)
     }
 
-    @Test fun `an interval after ∈ is arithmetic, not a list of two`() {
+    @Test fun `an interval after in is arithmetic, not a list of two`() {
         val text = lean("pure fn inside(x: int, lo: int, hi: int) → bool\n    → x ∈ [lo, hi]\n\nfn main()\n    print(inside(1, 0, 2))\n").text
         assertTrue(text.contains("decide (lo ≤ x ∧ x ≤ hi)"), text)
     }

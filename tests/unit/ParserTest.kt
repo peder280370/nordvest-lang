@@ -5,7 +5,6 @@ import nv.compiler.parser.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
 
 class ParserTest {
 
@@ -436,22 +435,22 @@ class ParserTest {
 
     @Nested
     inner class BinaryExpressions {
-        @Test fun `addition`() {
+        @Test fun addition() {
             val e = parseExpr("1 + 2") as BinaryExpr
             assertEquals(BinaryOp.PLUS, e.op)
         }
 
-        @Test fun `subtraction`() {
+        @Test fun subtraction() {
             val e = parseExpr("x - y") as BinaryExpr
             assertEquals(BinaryOp.MINUS, e.op)
         }
 
-        @Test fun `multiplication`() {
+        @Test fun multiplication() {
             val e = parseExpr("a * b") as BinaryExpr
             assertEquals(BinaryOp.STAR, e.op)
         }
 
-        @Test fun `division`() {
+        @Test fun division() {
             val e = parseExpr("x / 2") as BinaryExpr
             assertEquals(BinaryOp.SLASH, e.op)
         }
@@ -461,7 +460,7 @@ class ParserTest {
             assertEquals(BinaryOp.INT_DIV, e.op)
         }
 
-        @Test fun `exponentiation`() {
+        @Test fun exponentiation() {
             val e = parseExpr("x ^ 2") as BinaryExpr
             assertEquals(BinaryOp.POWER, e.op)
         }
@@ -474,7 +473,7 @@ class ParserTest {
             assertEquals(BinaryOp.POWER, (e.right as BinaryExpr).op)
         }
 
-        @Test fun `modulo`() {
+        @Test fun modulo() {
             val e = parseExpr("x % 3") as BinaryExpr
             assertEquals(BinaryOp.MOD, e.op)
         }
@@ -499,12 +498,12 @@ class ParserTest {
             assertEquals(BinaryOp.OR, e.op)
         }
 
-        @Test fun `equality`() {
+        @Test fun equality() {
             val e = parseExpr("x == y") as BinaryExpr
             assertEquals(BinaryOp.EQ, e.op)
         }
 
-        @Test fun `inequality`() {
+        @Test fun inequality() {
             val e = parseExpr("x != y") as BinaryExpr
             assertEquals(BinaryOp.NEQ, e.op)
         }
@@ -524,7 +523,7 @@ class ParserTest {
             assertEquals(BinaryOp.NULL_COALESCE, e.op)
         }
 
-        @Test fun `pipeline`() {
+        @Test fun pipeline() {
             val e = parseExpr("x |> f") as BinaryExpr
             assertEquals(BinaryOp.PIPELINE, e.op)
         }
@@ -562,7 +561,7 @@ class ParserTest {
 
     @Nested
     inner class UnaryExpressions {
-        @Test fun `negation`() {
+        @Test fun negation() {
             val e = parseExpr("-x") as UnaryExpr
             assertEquals(UnaryOp.NEGATE, e.op)
         }
@@ -624,7 +623,7 @@ class ParserTest {
         }
 
         @Test fun `force unwrap`() {
-            val e = parseExpr("optional!") as ForceUnwrapExpr
+            assertInstanceOf(ForceUnwrapExpr::class.java, parseExpr("optional!"))
         }
 
         @Test fun `type test (is)`() {
@@ -632,12 +631,12 @@ class ParserTest {
             assertEquals("Circle", (e.type as NamedTypeNode).name.text)
         }
 
-        @Test fun `safe cast (as?)`() {
-            val e = parseExpr("x as? Int") as SafeCastExpr
+        @Test fun `safe cast`() {
+            assertInstanceOf(SafeCastExpr::class.java, parseExpr("x as? Int"))
         }
 
         @Test fun `forced cast (as!)`() {
-            val e = parseExpr("x as! Int") as ForceCastExpr
+            assertInstanceOf(ForceCastExpr::class.java, parseExpr("x as! Int"))
         }
     }
 
@@ -820,7 +819,7 @@ class ParserTest {
         }
 
         @Test fun `while loop`() {
-            val s = parseStmt("while running\n    → nil\n") as WhileStmt
+            assertInstanceOf(WhileStmt::class.java, parseStmt("while running\n    → nil\n"))
         }
 
         @Test fun `labeled for loop`() {
@@ -851,15 +850,15 @@ class ParserTest {
         }
 
         @Test fun `throw statement`() {
-            val s = parseStmt("throw IOError(\"msg\")\n") as ThrowStmt
+            assertInstanceOf(ThrowStmt::class.java, parseStmt("throw IOError(\"msg\")\n"))
         }
 
         @Test fun `yield statement`() {
-            val s = parseStmt("yield 42\n") as YieldStmt
+            assertInstanceOf(YieldStmt::class.java, parseStmt("yield 42\n"))
         }
 
         @Test fun `unsafe block`() {
-            val s = parseStmt("unsafe {\n    → ptr\n}\n") as UnsafeBlock
+            assertInstanceOf(UnsafeBlock::class.java, parseStmt("unsafe {\n    → ptr\n}\n"))
         }
 
         @Test fun `assign statement`() {
@@ -882,17 +881,17 @@ class ParserTest {
 
     @Nested
     inner class Quantifiers {
-        @Test fun `forall`() {
+        @Test fun forall() {
             val e = parseExpr("∀ x ∈ values: x > 0") as QuantifierExpr
             assertEquals(QuantifierOp.FORALL, e.op)
         }
 
-        @Test fun `exists`() {
+        @Test fun exists() {
             val e = parseExpr("∃ x ∈ list: x == 0") as QuantifierExpr
             assertEquals(QuantifierOp.EXISTS, e.op)
         }
 
-        @Test fun `sum`() {
+        @Test fun sum() {
             val e = parseExpr("∑ x ∈ values: x") as QuantifierExpr
             assertEquals(QuantifierOp.SUM, e.op)
         }

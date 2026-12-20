@@ -32,7 +32,7 @@ class JsonRuntimeTest : NvCompilerTestBase() {
     }
 
     @Test fun `json runtime functions are defined in the C runtime`() {
-        val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
+        compileOk("module test\nfn main()\n    println(\"ok\")")
         assertTrue(runtimeDefines("nv_json_parse"),       "nv_json_parse missing")
         assertTrue(runtimeDefines("nv_json_is_null"),      "nv_json_is_null missing")
         assertTrue(runtimeDefines("nv_json_get_field"),   "nv_json_get_field missing")

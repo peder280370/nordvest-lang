@@ -30,7 +30,7 @@ class RegexRuntimeTest : NvCompilerTestBase() {
     }
 
     @Test fun `regex runtime functions are defined in the C runtime`() {
-        val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
+        compileOk("module test\nfn main()\n    println(\"ok\")")
         assertTrue(runtimeDefines("nv_regex_compile"),     "nv_regex_compile missing")
         assertTrue(runtimeDefines("nv_regex_free"),       "nv_regex_free missing")
         assertTrue(runtimeDefines("nv_regex_matches"),      "nv_regex_matches missing")

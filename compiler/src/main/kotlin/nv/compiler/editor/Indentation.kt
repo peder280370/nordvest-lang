@@ -8,17 +8,17 @@ package nv.compiler.editor
  */
 object Indentation {
     /** Words that open a block when a line starts with them, after any modifiers. */
-    private val OPENERS = setOf(
+    internal val OPENERS = setOf(
         "fn", "class", "struct", "record", "interface", "sealed", "enum", "extend",
         "for", "while", "match", "select", "unsafe", "parallel", "init",
     )
     /** Names that open a block only as the words they are in a class: `model → T`, `get`, `set(v)`. */
-    private val CONTEXTUAL = setOf("model", "get", "set")
-    private val MODIFIERS = setOf("pub", "pure", "static", "override", "weak", "unowned")
+    internal val CONTEXTUAL = setOf("model", "get", "set")
+    internal val MODIFIERS = setOf("pub", "pure", "static", "override", "weak", "unowned")
     /** Words after which nothing in the block can follow. */
-    private val LEAVERS = setOf("return", "break", "continue")
+    internal val LEAVERS = setOf("return", "break", "continue")
     /** Words that open a block when they end the line: `guard let x = f() else`, `defer`, `x = spawn`. */
-    private val TRAILING = setOf("else", "defer", "spawn", "unsafe", "parallel", "then")
+    internal val TRAILING = setOf("else", "defer", "spawn", "unsafe", "parallel", "then")
 
     /** +1 when the line opens a block, -1 when it leaves the one it is in, otherwise 0. */
     fun after(line: String): Int {

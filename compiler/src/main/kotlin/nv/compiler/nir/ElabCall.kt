@@ -28,7 +28,7 @@ private fun Elaborator.bindArgs(params: List<ParamInfo>, args: List<CallArg>, sp
     return out.toList()
 }
 
-internal fun Elaborator.needsDyn(ci: ClassInfo, f: FnInfo): Boolean {
+internal fun needsDyn(ci: ClassInfo, f: FnInfo): Boolean {
     if (f.isStatic || f.owner == null) return false
     if (ci.kind == ClassKind.INTERFACE || f.isAbstract) return true
     val prop = f.name.startsWith("get:") || f.name.startsWith("set:")
@@ -84,7 +84,7 @@ internal fun Elaborator.callFn(
     (f.decl as? FunctionDecl)?.let { d -> checkVisible(f.name, fileOf[f] ?: f.owner?.let { fileOf[it] }, d.visibility, span) }
     if (unresolved(f.ret) && !f.elaborated) force(f)
     val map = HashMap(classMap)
-    if (typeArgs != null && typeArgs.isNotEmpty() && typeArgs.size != f.typeParams.size)
+    if (!typeArgs.isNullOrEmpty() && typeArgs.size != f.typeParams.size)
         err("'${f.name}' takes ${f.typeParams.size} type argument(s), not ${typeArgs.size}", span)
     f.typeParams.forEachIndexed { i, tp -> map[tp] = typeArgs?.getOrNull(i) ?: meta() }
     val retTy = f.ret.subst(map)
@@ -105,8 +105,7 @@ internal fun Elaborator.callFn(
         }
         adapt(copyIfStruct(fitted), p.ty)
     }
-    var res = invoke(f, self, xs, map, retTy, dyn)
-    return res
+    return invoke(f, self, xs, map, retTy, dyn)
 }
 
 /** A function as its caller writes it: `File(path: str)`, `parse(s: str, base: int = …) → int`. */
@@ -226,7 +225,7 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
             (recv.ty.head() as? TClass)?.info?.findMethods(c.member)?.firstOrNull()?.let { recordUse(memberSpan(c.span, c.member), c.member, it) }
             return callMethod(recv, c.member, args, expected, e.span, typeArgs)
         }
-        is SafeNavExpr -> return safeNav(c.receiver, e.span) { obj -> callMethod(obj, c.member, args, null, e.span, typeArgs) }
+        is SafeNavExpr -> return safeNav(c.receiver) { obj -> callMethod(obj, c.member, args, null, e.span, typeArgs) }
         else -> return callClosure(expr(c, null), args, e.span)
     }
 }
@@ -267,7 +266,7 @@ internal fun Elaborator.callMethod(recv: X, name: String, args: List<CallArg>, e
                 val m = HashMap<String, Ty>()
                 return callFn(f, recv, args, expected, span, m, typeArgs)
             }
-            builtinMethod(recv, name, args, expected, span)?.let { return it }
+            builtinMethod(recv, name, args, span)?.let { return it }
             err("'${recv.ty.zonk().show()}' has no method '$name'" + nearest(name, builtinMemberNames(recv.ty)), span)
         }
     }
@@ -340,7 +339,7 @@ internal fun Elaborator.member(obj: X, name: String, span: SourceSpan?): X {
             val key = when (t) { TInt -> "int"; TFloat -> "float"; TStr -> "str"; TBool -> "bool"; TChar -> "char"; is TArray -> "array"; is TMap -> "map"; else -> "" }
             extProps[key]?.get(name)?.let { return callFn(it, obj, emptyList(), null, span) }
             extMethods[key]?.get(name)?.takeIf { it.params.isEmpty() }?.let { return callFn(it, obj, emptyList(), null, span) }
-            return builtinMethod(obj, name, emptyList(), null, span) ?: err("'${obj.ty.zonk().show()}' has no member '$name'" + nearest(name, builtinMemberNames(obj.ty)), span)
+            return builtinMethod(obj, name, emptyList(), span) ?: err("'${obj.ty.zonk().show()}' has no member '$name'" + nearest(name, builtinMemberNames(obj.ty)), span)
         }
     }
 }
@@ -450,7 +449,7 @@ private fun Elaborator.builtinCall(name: String, args: List<CallArg>, typeArgs: 
             TStr -> { val (l, t) = temp(rt("nv_str_to_float", TNullable(TFloat), x), "f"); XBlock(listOf(l, SIf(XIsNull(t), listOf(SExpr(panicX(XStr("not a number")))), emptyList())), unbox(t, TFloat)) }
             else -> coerce(x, TFloat, span) } } else null
         "min", "max" -> when (args.size) {
-            1 -> builtinMethod(arg(0), name, emptyList(), expected, span)
+            1 -> builtinMethod(arg(0), name, emptyList(), span)
             2 -> {
                 val a0 = arg(0); val b0 = arg(1, a0.ty.takeIf { it.head() == TFloat })
                 val ty = if (a0.ty.head() == TFloat || b0.ty.head() == TFloat) TFloat else a0.ty
@@ -559,14 +558,14 @@ private val STR_METHODS: Map<String, StrM> = HashMap<String, StrM>().apply {
     m("count_of,occurrences", "nv_str_count", TInt, s)
 }
 
-private fun Elaborator.builtinMethod(recv: X, name: String, args: List<CallArg>, expected: Ty?, span: SourceSpan?): X? {
+private fun Elaborator.builtinMethod(recv: X, name: String, args: List<CallArg>, span: SourceSpan?): X? {
     fun arg(i: Int, ty: Ty? = null): X {
         val a = args.getOrNull(i) ?: err("'$name' needs ${i + 1} argument(s)", span)
         val x = expr(a.expr, ty)
         return if (ty != null) coerce(x, ty, a.expr.span) else x
     }
     fun none() = args.isEmpty()
-    (recv.ty.head() as? TVec)?.let { v -> return vecMethod(recv, v, name, args, span) }
+    (recv.ty.head() as? TVec)?.let { v -> return vecMethod(recv, v, name, args) }
     ptrMember(recv, name, args, span)?.let { return it }
     if (none() && (name == "toString" || name == "str" || name == "description")) return toStr(recv)
     if (none() && (name == "hash" || name == "hashCode")) return whenKnown(recv.ty, TInt) { env -> rt("nv_hash", TInt, word(recv), descOf(recv.ty, env)) }
@@ -866,7 +865,7 @@ internal fun Elaborator.matchStmt(m: MatchExpr, out: MutableList<S>, tail: Boole
     }
 }
 
-internal fun Elaborator.matchExpr(m: MatchExpr, expected: Ty?, tail: Boolean): X {
+internal fun Elaborator.matchExpr(m: MatchExpr, expected: Ty?): X {
     val ty: Ty = expected ?: meta()
     val res = Var(fresh("\$match"), ty, true)
     val out = mutableListOf<S>(SLet(res, null))
@@ -885,7 +884,7 @@ internal fun Elaborator.matchExpr(m: MatchExpr, expected: Ty?, tail: Boolean): X
                 b.stmts.dropLast(1).forEach { stmt(it, o) }
                 when (last) {
                     is ExprStmt -> o += give(expr(last.expr, if (unresolved(ty)) null else ty), last.span)
-                    is ReturnStmt -> if (last.value != null) o += give(expr(last.value!!, if (unresolved(ty)) null else ty), last.span) else stmt(last, o)
+                    is ReturnStmt -> if (last.value != null) o += give(expr(last.value, if (unresolved(ty)) null else ty), last.span) else stmt(last, o)
                     null -> {}
                     else -> stmt(last, o)
                 }

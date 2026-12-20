@@ -1,0 +1,300 @@
+{
+  "name": "nordvest",
+  "displayName": "Nordvest",
+  "description": "The Nordvest language: colours, errors, hover, navigation, completion and formatting from the compiler's own language server.",
+  "version": "0.1.0",
+  "publisher": "nordvest",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/peder280370/nordvest-lang.git",
+    "directory": "ide/nv-vscode"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onDebugResolve:nordvest",
+    "onDebugDynamicConfigurations:nordvest"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "nordvest",
+        "aliases": [
+          "Nordvest",
+          "nv"
+        ],
+        "extensions": [
+          ".nv"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/nordvest.svg",
+          "dark": "./icons/nordvest.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "nordvest",
+        "scopeName": "source.nordvest",
+        "path": "./syntaxes/nordvest.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.c": "c",
+          "meta.embedded.block.cpp": "cpp"
+        }
+      }
+    ],
+    "semanticTokenTypes": [
+      {
+        "id": "escapeSequence",
+        "description": "An escape in a string: \\n, \\{, \\u00e5."
+      },
+      {
+        "id": "interpolation",
+        "description": "The braces around an expression in a string."
+      }
+    ],
+    "semanticTokenModifiers": [
+      {
+        "id": "controlFlow",
+        "description": "A keyword that says where the program goes next: if, for, match, return."
+      },
+      {
+        "id": "constant",
+        "description": "true, false and nil."
+      },
+      {
+        "id": "self",
+        "description": "self and super."
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "nordvest",
+        "scopes": {
+          "keyword": [
+            "keyword.other.nordvest"
+          ],
+          "keyword.controlFlow": [
+            "keyword.control.nordvest"
+          ],
+          "keyword.constant": [
+            "constant.language.nordvest"
+          ],
+          "keyword.self": [
+            "variable.language.nordvest"
+          ],
+          "escapeSequence": [
+            "constant.character.escape.nordvest"
+          ],
+          "interpolation": [
+            "punctuation.definition.template-expression.nordvest"
+          ],
+          "comment.documentation": [
+            "comment.block.documentation.nordvest"
+          ]
+        }
+      }
+    ],
+    "configurationDefaults": {
+      "[nordvest]": {
+        "editor.semanticHighlighting.enabled": true,
+        "editor.insertSpaces": true,
+        "editor.tabSize": 4,
+        "editor.formatOnType": true
+      }
+    },
+    "configuration": {
+      "title": "Nordvest",
+      "properties": {
+        "nordvest.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "The `nv` command to use. Empty means: the build of the workspace when it is the Nordvest repository, else the `nv.jar` that came with the extension, else `nv` on the `PATH`."
+        },
+        "nordvest.javaPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "The `java` (25 or later) that runs `nv.jar`. Empty means `$JAVA_HOME/bin/java`, else `java` on the `PATH`. Not used when `#nordvest.path#` is set."
+        },
+        "nordvest.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "scope": "window",
+          "description": "Log what is said to and by the language server, in the output channel Nordvest."
+        },
+        "nordvest.lldbDapPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "The `lldb-dap` that debugging uses. Empty means: the one Xcode's command line tools or Homebrew's LLVM has, else `lldb-dap` on the `PATH`."
+        },
+        "nordvest.hints.asciiSpellings": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "markdownDescription": "Mark an ASCII spelling that has a symbol (`->`, `<=`, `forall`) with a hint and a quick fix that writes the symbol."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "nordvest.run",
+        "title": "Run File",
+        "category": "Nordvest",
+        "icon": "$(play)"
+      },
+      {
+        "command": "nordvest.test",
+        "title": "Test File",
+        "category": "Nordvest",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "nordvest.debug",
+        "title": "Debug File",
+        "category": "Nordvest",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "nordvest.restartServer",
+        "title": "Restart Language Server",
+        "category": "Nordvest"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "nordvest.run",
+          "when": "resourceLangId == nordvest",
+          "group": "navigation@1"
+        },
+        {
+          "command": "nordvest.debug",
+          "when": "resourceLangId == nordvest",
+          "group": "navigation@2"
+        },
+        {
+          "command": "nordvest.test",
+          "when": "resourceLangId == nordvest",
+          "group": "navigation@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "nordvest.run",
+          "when": "editorLangId == nordvest"
+        },
+        {
+          "command": "nordvest.test",
+          "when": "editorLangId == nordvest"
+        },
+        {
+          "command": "nordvest.debug",
+          "when": "editorLangId == nordvest"
+        }
+      ]
+    },
+    "breakpoints": [
+      {
+        "language": "nordvest"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "nordvest",
+        "label": "Nordvest",
+        "languages": [
+          "nordvest"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The .nv file to debug. It is built with nv build -g first.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments for the program.",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The directory the program runs in. By default the workspace folder."
+              },
+              "stopAtPanic": {
+                "type": "boolean",
+                "description": "Stop where a panic happens, before the program ends.",
+                "default": true
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "nordvest",
+            "request": "launch",
+            "name": "Debug the file in the editor",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Nordvest: debug a file",
+            "description": "Build a .nv file with debug information and run it under lldb.",
+            "body": {
+              "type": "nordvest",
+              "request": "launch",
+              "name": "Debug ${1:main.nv}",
+              "program": "^\"\\${workspaceFolder}/${1:main.nv}\""
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.js",
+    "test": "node --test test/grammar.test.mjs",
+    "test:vscode": "npm run build && node test/vscode/run.mjs",
+    "server": "node scripts/server.mjs",
+    "vscode:prepublish": "npm run check && npm run build -- --minify && npm run server",
+    "package": "vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.91.0",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vscode-jsonrpc": "^10.0.2",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.1"
+  }
+}

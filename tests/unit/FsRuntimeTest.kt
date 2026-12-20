@@ -26,7 +26,7 @@ class FsRuntimeTest : NvCompilerTestBase() {
     }
 
     @Test fun `fs runtime functions are defined in the C runtime`() {
-        val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
+        compileOk("module test\nfn main()\n    println(\"ok\")")
         assertTrue(runtimeDefines("nv_fs_exists"),      "nv_fs_exists missing")
         assertTrue(runtimeDefines("nv_fs_is_dir"),      "nv_fs_is_dir missing")
         assertTrue(runtimeDefines("nv_fs_is_file"),     "nv_fs_is_file missing")

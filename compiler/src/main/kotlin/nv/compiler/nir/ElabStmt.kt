@@ -180,7 +180,7 @@ internal fun Elaborator.fnBody(stmts: List<Stmt>, span: SourceSpan?): List<S> {
     val troubles = errors.size + skipped
     val out = block(stmts, tail = true).toMutableList()
     val rt = cur.retTy.head()
-    if (cur.throwsTy != null && !diverges(out) && (rt as? TResult)?.ok?.head() == TUnit) out += SReturn(okOf(XUnit, rt as TResult))
+    if (cur.throwsTy != null && !diverges(out) && (rt as? TResult)?.ok?.head() == TUnit) out += SReturn(okOf(XUnit, rt))
     // A statement that failed may have been the return: say nothing about the paths through the body.
     if (!diverges(out) && returnsValue(rt) && errors.size + skipped == troubles) {
         val name = if (cur.parent == null) "'${cur.info.name}'" else "this function"
@@ -288,7 +288,7 @@ private fun Elaborator.ctorBody(ci: ClassInfo, f: FnInfo, params: MutableList<Va
         }
         delegations[c]?.forEachIndexed { i, (_, e) ->
             val name = "\$by.$i"
-            var idx = ci.fields.indexOfFirst { it.name == name }
+            val idx = ci.fields.indexOfFirst { it.name == name }
             val x = expr(e, null)
             if (idx < 0) err("internal: delegate slot missing", e.span)
             ci.fields[idx].ty = x.ty
@@ -351,7 +351,7 @@ private fun Elaborator.configLoaderBody(c: Elaborator.ConfigLoader, f: FnInfo): 
         val value = Var(fresh("\$cfg"), pty, true)
         out += SLet(value, null)
         val absent: List<S> = when {
-            p.default != null -> listOf(SAssign(value, coerce(expr(p.default!!, pty), pty, p.span)))
+            p.default != null -> listOf(SAssign(value, coerce(expr(p.default, pty), pty, p.span)))
             pty.head() is TNullable -> listOf(SAssign(value, XNull(pty)))
             else -> listOf(SReturn(errOf(XStr("ConfigError: missing required field '${p.name}' (environment variable $env)"), f.ret)))
         }
@@ -431,10 +431,10 @@ private fun breaksOut(body: List<S>, nested: Boolean = false): Boolean = body.an
 
 internal fun Elaborator.okOf(x: X, rt: TResult): X = rt("nv_ok", rt, word(coerce(x, rt.ok, null)), descOf(rt.ok))
 internal fun Elaborator.errOf(x: X, rt: Ty): X = rt("nv_err", rt, word(toAny(x)), XSym("nv_desc_ref"))
-internal fun Elaborator.isErr(r: X): X = XBin(BinaryOp.NEQ, XLoad(r, 2), XInt(0, TWord), TBool, null)
+internal fun isErr(r: X): X = XBin(BinaryOp.NEQ, XLoad(r, 2), XInt(0, TWord), TBool, null)
 
 /** Statements that raise the error object [e] (of type Error) from the current position. */
-internal fun Elaborator.raise(e: X, span: SourceSpan?): List<S> {
+internal fun Elaborator.raise(e: X): List<S> {
     val rt = cur.retTy.head()
     return when {
         rt is TResult -> listOf(SReturn(errOf(e, rt)))
@@ -469,7 +469,7 @@ internal fun Elaborator.stmt(s: Stmt, out: MutableList<S>, tail: Boolean = false
             // ∀ on a line of its own is a claim, except as the last line of a function declared to return bool.
             if (e is QuantifierExpr && e.op == QuantifierOp.FORALL && e.body is InlineQuantifierBody && e.binding != null &&
                 e.iterable != null && e.iterable !is ParExpr && !(tail && cur.retTy.head() == TBool)) { out += claim(e); return }
-            if (wantsValue && e is MatchExpr) { out += returnValue(matchExpr(e, expectedRet(), true), e.span); return }
+            if (wantsValue && e is MatchExpr) { out += returnValue(matchExpr(e, expectedRet()), e.span); return }
             if (wantsValue && e is InlineIfExpr) { out += returnValue(expr(e, expectedRet()), e.span); return }
             // `todo()` as the last line stands for the value the function returns.
             val hole = tail && e is CallExpr && (e.callee as? IdentExpr)?.name == "todo"
@@ -487,7 +487,7 @@ internal fun Elaborator.stmt(s: Stmt, out: MutableList<S>, tail: Boolean = false
             }
         }
         is MatchStmt -> {
-            if (tail && cur.retTy.head() != TUnit && s.expr.arms.all { it.body is ExprMatchArmBody }) out += returnValue(matchExpr(s.expr, expectedRet(), true), s.span)
+            if (tail && cur.retTy.head() != TUnit && s.expr.arms.all { it.body is ExprMatchArmBody }) out += returnValue(matchExpr(s.expr, expectedRet()), s.span)
             else matchStmt(s.expr, out, tail)
         }
         is IfStmt -> ifStmt(s.letBinding, s.condition, s.thenBody, s.elseIfClauses, s.elseBody, out, tail)
@@ -526,7 +526,7 @@ internal fun Elaborator.stmt(s: Stmt, out: MutableList<S>, tail: Boolean = false
             if (cur.retTy.head().let { it !is TResult && !(it is TMeta && cur.parent != null) })
                 throw ElabError("`throw` needs a function declared `throws E` or one that returns a `Result`; to stop the program call `panic(\"…\")`", s.span, code = "throw-outside-throws")
             val v = expr(s.expr, cur.throwsTy)
-            out += raise(toAny(v), s.span)
+            out += raise(toAny(v))
         }
         is SpawnBlockStmt -> {
             val closure = withCopies(s.captureList) { makeClosure(emptyList(), TUnit, { it.isTask = true }) { block(s.body) } }
@@ -645,7 +645,7 @@ internal fun Elaborator.cond(e: Expr): X = coerce(expr(e, TBool), TBool, e.span)
 
 /** What a condition tells us about local variables when it is true, and when it is false. */
 internal fun Elaborator.condFacts(e: Expr): Pair<List<Pair<Var, Ty>>, List<Pair<Var, Ty>>> {
-    fun local(x: Expr): Var? = (x as? IdentExpr)?.let { id -> lookupVar(id.name)?.takeIf { cur.captures.values.none { c -> c === it } || true } }
+    fun local(x: Expr): Var? = (x as? IdentExpr)?.let { id -> lookupVar(id.name) }
     when (e) {
         is ParenExpr -> return condFacts(e.inner)
         is UnaryExpr -> if (e.op == UnaryOp.NOT) return condFacts(e.operand).let { it.second to it.first }
@@ -993,7 +993,7 @@ internal fun Elaborator.forLoop(binding: Binding, iterable: Expr, label: String?
 private fun Elaborator.asmStmt(s: AsmStmt, out: MutableList<S>) {
     if (normArch(s.arch) != normArch(targetArch)) return
     val text = s.instructions.joinToString("\n").replace("$", "$$")
-    val names = Regex("\\{([A-Za-z_][A-Za-z0-9_]*)(?::([a-z]))?\\}").findAll(text).map { it.groupValues[1] }.toList().distinct()
+    val names = Regex("\\{([A-Za-z_][A-Za-z0-9_]*)(?::([a-z]))?}").findAll(text).map { it.groupValues[1] }.toList().distinct()
     val inputs = mutableListOf<Pair<String, X>>()
     var template = text
     var hasRet = false
@@ -1004,7 +1004,7 @@ private fun Elaborator.asmStmt(s: AsmStmt, out: MutableList<S>) {
         if (x.ty.head() != TInt && x.ty.head() != TFloat && x.ty.head() != TBool) err("@asm operand '$n' must be an int, float or bool", s.span)
         inputs += n to (if (x.ty.head() == TBool) XIf(x, XInt(1), XInt(0), TInt) else x)
     }
-    template = Regex("\\{([A-Za-z_][A-Za-z0-9_]*)(?::([a-z]))?\\}").replace(template) { m ->
+    template = Regex("\\{([A-Za-z_][A-Za-z0-9_]*)(?::([a-z]))?}").replace(template) { m ->
         val n = if (m.groupValues[1] == "ret") "out" else m.groupValues[1]
         if (m.groupValues[2].isNotEmpty()) "\${$n:${m.groupValues[2]}}" else "\$$n"
     }

@@ -2,13 +2,11 @@ package nv.tests
 
 import nv.compiler.CompileError
 import nv.tools.DocumentStore
-import nv.tools.JsonBuilder
 import nv.tools.LspServer
 import nv.tools.buildJson
 import nv.tools.parseJson
 import nv.tools.asMap
 import nv.tools.asStr
-import nv.tools.asInt
 import nv.tools.asLong
 import nv.tools.toLspDiagnostic
 import nv.tools.toJson
@@ -290,8 +288,6 @@ class LspTest {
             val header = "Content-Length: ${requestBytes.size}\r\n\r\n"
             val fullInput = header.toByteArray(Charsets.UTF_8) + requestBytes
 
-            val inputStream = ByteArrayInputStream(fullInput)
-            val outputStream = ByteArrayOutputStream()
             val errStream = PrintStream(ByteArrayOutputStream())
 
             // Run server in a thread with a timeout mechanism

@@ -1,6 +1,5 @@
 package nv.tests
 
-import nv.compiler.lexer.Lexer
 import nv.compiler.parser.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -158,7 +157,7 @@ class BuilderTest : NvCompilerTestBase() {
             "Expected error mentioning unknown field 'typo' but got: $errs")
     }
 
-    @Test fun `all required fields provided — no error`() {
+    @Test fun `all required fields provided, no error`() {
         val ir = compileOk("""
             module test
             @builder
@@ -219,7 +218,7 @@ class BuilderTest : NvCompilerTestBase() {
 
     // ── Integration tests (require clang) ────────────────────────────────────
 
-    @Test fun `builder produces correct value — class`() {
+    @Test fun `builder produces correct value, class`() {
         assumeTrue(clangAvailable(), "clang not available")
         val ir = compileOk("""
             module test
@@ -235,7 +234,7 @@ class BuilderTest : NvCompilerTestBase() {
         assertEquals("https://example.com\nGET", out)
     }
 
-    @Test fun `builder produces correct value — override default`() {
+    @Test fun `builder produces correct value, override default`() {
         assumeTrue(clangAvailable(), "clang not available")
         val ir = compileOk("""
             module test
@@ -252,7 +251,7 @@ class BuilderTest : NvCompilerTestBase() {
         assertEquals("https://example.com\nPOST", out)
     }
 
-    @Test fun `builder produces correct value — struct`() {
+    @Test fun `builder produces correct value, struct`() {
         assumeTrue(clangAvailable(), "clang not available")
         val ir = compileOk("""
             module test

@@ -8,7 +8,7 @@ import nv.compiler.lexer.TokenKind.*
 private val FN_MODIFIERS = setOf("pure", "static", "override")
 
 /** The quantifiers as `nv fmt --ascii` writes them. */
-private val QUANTIFIER_WORDS = mapOf(
+internal val QUANTIFIER_WORDS = mapOf(
     "forall" to QuantifierOp.FORALL, "exists" to QuantifierOp.EXISTS,
     "sum" to QuantifierOp.SUM, "product" to QuantifierOp.PRODUCT,
 )
@@ -95,8 +95,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         if (at(SEMICOLON)) { advance() }
         else if (at(NEWLINE)) { advance() }
         else if (at(DEDENT) || at(EOF)) { /* acceptable */ }
-        // Recovery from an error on this line has already read past its end.
-        else if (pos > 0 && tokens[pos - 1].kind == NEWLINE && errors.isNotEmpty()) { }
+        else if (pos > 0 && tokens[pos - 1].kind == NEWLINE && errors.isNotEmpty()) { /* recovery from an error on this line has already read past its end */ }
         else {
             errors += ParseError.UnexpectedToken(peek().kind, peek().text, "newline", peek().span)
         }
@@ -136,7 +135,6 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         return SourceSpan(start.start, end.end)
     }
 
-    private fun currentSpan(): SourceSpan = peek().span
 
     // ── Error recovery ────────────────────────────────────────────────────
 
@@ -212,7 +210,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             val file = parseFile()
             if (errors.isEmpty()) ParseResult.Success(file)
             else reported().let { if (braces) ParseResult.Failure(it) else ParseResult.Recovered(file, it) }
-        } catch (e: FatalParseError) {
+        } catch (_: FatalParseError) {
             ParseResult.Failure(reported())
         }
     }
@@ -240,7 +238,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         return out
     }
 
-    /** The Nordvest form of what is written around token [i], if it is a known habit from another language. */
+    /** The Nordvest form of what is written around token `i`, if it is a known habit from another language. */
     /**
      * A word of this language in a place that does not take it: a reserved word where a name is
      * wanted, or a contract clause that does not open a body. The parser's own message names the
@@ -376,7 +374,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 decls += LawDecl(spanFrom(from), claim)
                 continue
             }
-            val decl = tryParseTopLevelDecl(docComment = null)
+            val decl = tryParseTopLevelDecl()
             if (decl != null) decls += decl
             else {
                 errors += ParseError.UnexpectedToken(peek().kind, peek().text, "declaration", peek().span)
@@ -407,9 +405,9 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     // ── Top-level declarations ─────────────────────────────────────────────
 
-    private fun tryParseTopLevelDecl(docComment: String?): Decl? {
+    private fun tryParseTopLevelDecl(): Decl? {
         // Collect doc comment
-        var doc = docComment
+        var doc: String? = null
         if (at(DOC_COMMENT)) {
             doc = advance().text
             while (at(NEWLINE)) advance()
@@ -449,7 +447,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             at(INTERFACE) -> parseInterfaceDecl(docComment, annotations, vis)
             at(SEALED) -> parseSealedClassDecl(docComment, annotations, vis)
             at(ENUM) -> parseEnumDecl(docComment, annotations, vis)
-            at(EXTEND) -> parseExtendDecl(annotations)
+            at(EXTEND) -> parseExtendDecl()
             at(TYPE) -> parseTypeAliasDecl(annotations, vis)
             at(LET) || (at(WEAK) && at(LET, 1)) -> parseLetDecl(annotations, vis)
             at(VAR) || (at(WEAK) && at(VAR, 1)) -> parseVarDecl(annotations, vis)
@@ -600,7 +598,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
         return when {
             // Computed property: fn name → Type
-            at(ARROW) -> parseComputedPropertyBody(start, docComment, annotations, vis, name)
+            at(ARROW) -> parseComputedPropertyBody(start, annotations, vis, name)
             // Function: fn name(...)
             at(LPAREN) -> parseFunctionBody(start, docComment, annotations, vis, name, typeParams)
             // No parens and no arrow - treat as function signature with empty params (interface member)
@@ -735,7 +733,6 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     private fun parseComputedPropertyBody(
         start: SourceSpan,
-        docComment: String?,
         annotations: List<Annotation>,
         vis: Visibility,
         name: String,
@@ -867,7 +864,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         // is a word only at the start of such a line. It reaches the tree as a computed property.
         if (at(IDENT) && peek().text == "model" && at(ARROW, 1)) {
             val t = word()
-            return parseComputedPropertyBody(t.span, doc, annotations + Annotation(t.span, "model", emptyList()), Visibility.PUBLIC, "model")
+            return parseComputedPropertyBody(t.span, annotations + Annotation(t.span, "model", emptyList()), Visibility.PUBLIC, "model")
         }
 
         return when {
@@ -906,7 +903,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseFieldDecl(annotations: List<Annotation>, vis: Visibility, isMutable: Boolean): Decl {
         val start = peek().span
         val isWeak = match(WEAK) != null
-        val isUnowned = if (!isWeak) match(UNOWNED) != null else false
+        val isUnowned = !isWeak && match(UNOWNED) != null
         advance() // let or var
         val name = expect(IDENT).text
         expect(COLON)
@@ -1099,7 +1096,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         return EnumCase(spanFrom(start), name, rawValue, assocParams)
     }
 
-    private fun parseExtendDecl(annotations: List<Annotation>): Decl {
+    private fun parseExtendDecl(): Decl {
         val start = peek().span
         expect(EXTEND)
         val target = parseNamedType()
@@ -1166,7 +1163,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         while (!at(DEDENT) && !at(EOF)) {
             while (at(NEWLINE)) advance()
             if (at(DEDENT) || at(EOF)) break
-            val d = tryParseTopLevelDecl(null)
+            val d = tryParseTopLevelDecl()
             if (d != null) thenDecls += d else {
                 errors += ParseError.UnexpectedToken(peek().kind, peek().text, "declaration", peek().span)
                 syncToDeclBoundary()
@@ -1184,7 +1181,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 while (!at(DEDENT) && !at(EOF)) {
                     while (at(NEWLINE)) advance()
                     if (at(DEDENT) || at(EOF)) break
-                    val d = tryParseTopLevelDecl(null)
+                    val d = tryParseTopLevelDecl()
                     if (d != null) elseDecls += d else {
                         errors += ParseError.UnexpectedToken(peek().kind, peek().text, "declaration", peek().span)
                         syncToDeclBoundary()
@@ -1353,7 +1350,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     private fun parseNullableType(): TypeNode {
         val start = peek().span
-        var inner = parseBaseType()
+        val inner = parseBaseType()
         var depth = 0
         while (at(QUEST)) {
             advance()
@@ -1416,25 +1413,6 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         } else {
             TupleTypeNode(spanFrom(start), fields)
         }
-    }
-
-    private fun parseTupleType(): TypeNode {
-        val start = peek().span
-        expect(LPAREN)
-        // Named tuple: (name: Type, ...)
-        // Positional tuple: (Type, Type, ...)
-        // Need lookahead: if IDENT COLON then it's named
-        val fields = mutableListOf<TupleTypeField>()
-        if (!at(RPAREN)) {
-            val firstField = parseTupleTypeField()
-            fields += firstField
-            while (match(COMMA) != null) {
-                if (at(RPAREN)) break
-                fields += parseTupleTypeField()
-            }
-        }
-        expect(RPAREN)
-        return TupleTypeNode(spanFrom(start), fields)
     }
 
     private fun parseTupleTypeField(): TupleTypeField {
@@ -1671,7 +1649,9 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
         // Inline if? (has 'then')
         if (at(THEN)) {
-            return parseInlineIfAsStmt(start, letBinding, condition)
+            // The one-line form has no block for the name to live in.
+            if (letBinding != null) errors += ParseError.Idiom("syntax", "`if let` takes its branches as indented blocks on the lines below, not `then` on the same line", letBinding.span)
+            return parseInlineIfAsStmt(start, condition)
         }
 
         expectNewline()
@@ -1712,7 +1692,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         return IfStmt(spanFrom(start), letBinding, condition, thenBody, elseIfClauses, elseBody)
     }
 
-    private fun parseInlineIfAsStmt(start: SourceSpan, letBinding: IfLetBinding?, condition: Expr): Stmt {
+    private fun parseInlineIfAsStmt(start: SourceSpan, condition: Expr): Stmt {
         // This is an inline if expr used as a statement
         advance() // then
         val thenExpr = parseExpr()
@@ -2028,7 +2008,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     // ── Inline assembly / raw bytes ────────────────────────────────────────
 
-    /**
+    /*
      * Parses:
      *   @asm[arch]
      *     "instruction1"
@@ -2119,7 +2099,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         return sb.toString()
     }
 
-    /**
+    /*
      * Parses:
      *   @bytes[arch]
      *     0x90, 0x90, 0x90
@@ -2255,7 +2235,6 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         if (!at(LBRACKET)) return null
         advance()
         val items = mutableListOf<CaptureItem>()
-        val start = peek().span
         if (!at(RBRACKET)) {
             items += parseCaptureItem()
             while (match(COMMA) != null) {
@@ -2269,7 +2248,6 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     }
 
     private fun parseLambda(captureList: List<CaptureItem>): LambdaExpr {
-        val start = if (pos > 0) tokens[pos - 1].span else peek().span
         val lambdaStart = peek().span
         val params: List<LambdaParam>
         if (at(IDENT) && at(ARROW, 1)) {
@@ -2845,11 +2823,11 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                     parts += StringTextPart(t.span, t.text)
                 }
                 at(INTERP_START) -> {
-                    val is_span = peek().span
+                    val isSpan = peek().span
                     advance() // {
                     if (at(INTERP_END)) {
                         errors += ParseError.Idiom("empty-interpolation", "`{` in a string starts an interpolation, and this one is empty; for the characters themselves write `\\{}`, or use a raw string `r\"…\"`",
-                            peek().span, nv.compiler.Suggestion("write `\\{}`", SourceSpan(is_span.start, peek().span.end), "\\{}"))
+                            peek().span, nv.compiler.Suggestion("write `\\{}`", SourceSpan(isSpan.start, peek().span.end), "\\{}"))
                         advance()
                         continue
                     }
@@ -2859,7 +2837,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                         if (at(STR_TEXT)) advance().text else null
                     } else null
                     expect(INTERP_END)
-                    parts += StringInterpolationPart(spanFrom(is_span), expr, formatSpec)
+                    parts += StringInterpolationPart(spanFrom(isSpan), expr, formatSpec)
                 }
                 else -> {
                     errors += ParseError.UnexpectedToken(peek().kind, peek().text, "string part", peek().span)

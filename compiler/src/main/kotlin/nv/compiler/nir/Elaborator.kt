@@ -520,7 +520,6 @@ class Elaborator(
             if (ci.fields.none { it.name == p.name })
                 ci.fields += FieldInfo(p.name, ty, mutable, p.default, true).also { if (ci.kind != ClassKind.VARIANT) it.visibility = p.visibility }
         }
-        if (ci.isNewtype && ctorParams.isEmpty() && d is StructDecl) { /* handled by the parser as a parameter named value */ }
         ctorParams.forEach { addCtorParam(it, true) }
         if (ci.kind == ClassKind.VARIANT) {
             val vp = when (d) {
@@ -790,7 +789,7 @@ class Elaborator(
     }
 
     /**
-     * How a `T?` holds a value of type [inner]. A reference that is never nil is its own `T?`, with NULL for
+     * How a `T?` holds a value of type `inner`. A reference that is never nil is its own `T?`, with NULL for
      * nil. A number, bool, char or enum, or another nullable, goes in an NvBox so that nil stays distinct from
      * every value. For a type parameter the descriptor decides at run time. nv_some and nv_opt_value in the
      * runtime follow the same rule, and [descOf] must give `nv_desc_opt` for exactly the types boxed here that
@@ -936,8 +935,8 @@ class Elaborator(
         if (ta == TNever) return b.ty
         if (tb == TNever) return a.ty
         if (a is XNull && b is XNull) return a.ty
-        if (a is XNull) return if (tb is TNullable) tb else TNullable(tb)
-        if (b is XNull) return if (ta is TNullable) ta else TNullable(ta)
+        if (a is XNull) return tb as? TNullable ?: TNullable(tb)
+        if (b is XNull) return ta as? TNullable ?: TNullable(ta)
         if (ta is TNullable && tb !is TNullable && tb !is TMeta) return ta
         if (tb is TNullable && ta !is TNullable && ta !is TMeta) return tb
         if (ta == TFloat && tb == TInt || ta == TInt && tb == TFloat) return TFloat

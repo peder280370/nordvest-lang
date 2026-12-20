@@ -32,6 +32,9 @@ class DiagnosticsTest : NvCompilerTestBase() {
         assertTrue(errors.first().contains("`in` is a word of the language"), errors.toString())
     }
 
+    @Test fun `if let with then on its line`() =
+        one("`if let` takes its branches as indented blocks", "fn find(n: int) → int?\n    → if n > 0 then n else nil\nfn main()\n    if let x = find(3) then print(x) else print(0)\n")
+
     @Test fun `ensures in the body of a class`() = one("the body of a class takes `requires`", "class Ratio(n: int, d: int)\n    ensures d != 0\nfn main()\n    print(Ratio(1, 2).d)\n")
 
     @Test fun `a clause after the first statement`() =

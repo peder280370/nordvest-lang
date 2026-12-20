@@ -1,7 +1,5 @@
 package nv.tests
 
-import nv.compiler.lexer.Lexer
-import nv.compiler.parser.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
@@ -32,7 +30,7 @@ class IteratorProtocolTest : NvCompilerTestBase() {
 
     @Nested inner class TypeCheckIteratorTests {
 
-        @Test fun `for-in over class with next() → str? type-checks`() {
+        @Test fun `for-in over class with next() giving a nullable str type-checks`() {
             noErrors("""
                 class Src(pub var done: bool = false)
                     fn next() → str?
@@ -48,7 +46,7 @@ class IteratorProtocolTest : NvCompilerTestBase() {
             """)
         }
 
-        @Test fun `for-in over class with next() → int? type-checks`() {
+        @Test fun `for-in over class with next() giving a nullable int type-checks`() {
             noErrors("""
                 class Counter(pub limit: int, pub var cur: int = 0)
                     fn next() → int?
@@ -139,7 +137,7 @@ class IteratorProtocolTest : NvCompilerTestBase() {
             assertEquals("1\nend", runProgramOrSkip(ir))
         }
 
-        @Test fun `for-in over a str? Iterator`() {
+        @Test fun `for-in over a nullable str Iterator`() {
             val ir = compileOk("""
                 class StrGen(pub var done: bool = false)
                     fn next() → str?
@@ -205,7 +203,7 @@ class IteratorProtocolTest : NvCompilerTestBase() {
 
     @Nested inner class IntegrationTests {
 
-        @Test fun `Iterator with str? yields values until nil`() {
+        @Test fun `Iterator with nullable str yields values until nil`() {
             val ir = compileOk("""
                 class ThreeStrings(pub var i: int = 0)
                     fn next() → str?
@@ -229,7 +227,7 @@ class IteratorProtocolTest : NvCompilerTestBase() {
             assertEquals("alpha\nbeta\ngamma", out)
         }
 
-        @Test fun `Iterable with iter() + int? next() produces correct values`() {
+        @Test fun `Iterable with iter() + nullable int next() produces correct values`() {
             // Values start at 1 to avoid the bootstrap 0=nil limitation for int?
             val ir = compileOk("""
                 class RangeIter(pub limit: int, pub var cur: int = 0)

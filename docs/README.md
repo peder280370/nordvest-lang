@@ -7,7 +7,7 @@ How the language is implemented, and why it is the way it is. For an introductio
 | [Architecture](architecture.md) | The path from source text to a native binary: lexer, parser, elaborator, NIR, LLVM IR. How values are represented and what the emitter does for speed. |
 | [Runtime](runtime.md) | The C runtime that every program links: the garbage collector, tasks and channels, the platform layer, and what portability rests on. |
 | [Contracts and proofs](proofs.md) | `requires`, `ensures`, claims, models, and how `nv prove` turns them into Lean 4 theorems. |
-| [The toolchain](toolchain.md) | Every `nv` command, the language server and the IntelliJ plugin. |
+| [The toolchain](toolchain.md) | Every `nv` command, the language server, the IntelliJ plugin and the Visual Studio Code extension. |
 | [Building and testing](building.md) | Building from source, and the kinds of test and what each is for. |
 | [Roadmap](roadmap.md) | The twelve milestones and where each stands. |
 | [Influences](influences.md) | Where the ideas come from, and where Nordvest goes its own way. |

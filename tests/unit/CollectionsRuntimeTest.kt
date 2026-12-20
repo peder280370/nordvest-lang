@@ -28,7 +28,7 @@ class CollectionsRuntimeTest : NvCompilerTestBase() {
     }
 
     @Test fun `collections runtime functions are defined in the C runtime`() {
-        val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
+        compileOk("module test\nfn main()\n    println(\"ok\")")
         assertTrue(runtimeDefines("nv_arr_push_i64"),     "nv_arr_push_i64 missing")
         assertTrue(runtimeDefines("nv_arr_push_str"),     "nv_arr_push_str missing")
         assertTrue(runtimeDefines("nv_arr_contains_i64"),  "nv_arr_contains_i64 missing")

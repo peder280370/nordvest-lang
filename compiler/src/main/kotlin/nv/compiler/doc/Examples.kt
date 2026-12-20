@@ -21,7 +21,7 @@ object Examples {
     fun rows(impl: String, exists: (String) -> Boolean): List<FeatureRow> {
         val out = ArrayList<FeatureRow>()
         var section = ""
-        val row = Regex("""^  (ok|WRONG|ERROR|-) {2,}(\S.*?)(?: {2,}(\S.*))?$""")
+        val row = Regex("""^ {2}(ok|WRONG|ERROR|-) {2,}(\S.*?)(?: {2,}(\S.*))?$""")
         val heading = Regex("""^[A-Z][A-Za-z ,/&-]*$""")
         for (l in impl.lines()) {
             if (heading.matches(l.trimEnd()) && !l.startsWith(" ")) { section = l.trim(); continue }

@@ -208,13 +208,13 @@ More: [`examples/`](examples/) holds 26 programs, from `hello.nv` to small appli
 | `nv fmt file.nv` | The standard form, ASCII spellings turned into symbols |
 | `nv debug file.nv` | Open the program in lldb, with values shown as the language writes them |
 | `nv guide` · `nv api` · `nv example` · `nv outline` | Look things up: the language in brief, the library, a program known to run for a feature, a file's declarations |
-| `nv doc` · `nv pkg` · `nv lsp` | Documentation, packages, and the language server (the IntelliJ plugin has the compiler inside and needs none) |
+| `nv doc` · `nv pkg` · `nv lsp` | Documentation, packages, and the language server (the Visual Studio Code extension starts it; the IntelliJ plugin has the compiler inside and needs none) |
 
 [The toolchain](docs/toolchain.md) describes every command and its options.
 
 ## Getting started
 
-You need JDK 21, Clang (LLVM 15 or newer) and Git.
+You need JDK 25, Clang (LLVM 15 or newer) and Git.
 
 ```bash
 git clone https://github.com/peder280370/nordvest-lang.git
@@ -223,7 +223,7 @@ cd nordvest-lang
 ./nv run examples/hello.nv
 ```
 
-[Building and testing](docs/building.md) has the details, including what to do when your default Java is newer than 21.
+[Building and testing](docs/building.md) has the details.
 
 ## Repository layout
 
@@ -234,6 +234,7 @@ stdlib/std/          The standard library, written in Nordvest
 tests/               unit/ · conformance/ · proofs/ · performance/ (19 problems in Nordvest, C and Java)
 examples/            Programs, from hello.nv to small applications
 ide/nv-intellij/     The IntelliJ IDEA plugin
+ide/nv-vscode/       The Visual Studio Code extension
 docs/                How it works and why; the specification, plan and decision records
 ```
 
@@ -244,7 +245,7 @@ docs/                How it works and why; the specification, plan and decision 
 | [Architecture](docs/architecture.md) | The compilation pipeline, the intermediate representation, how values are laid out |
 | [Runtime](docs/runtime.md) | The C runtime, the garbage collector, tasks, and the platform layer |
 | [Contracts and proofs](docs/proofs.md) | Contracts, claims, models, and what `nv prove` does |
-| [The toolchain](docs/toolchain.md) | Every `nv` command, the language server, the IntelliJ plugin |
+| [The toolchain](docs/toolchain.md) | Every `nv` command, the language server, the IntelliJ plugin, the Visual Studio Code extension |
 | [Building and testing](docs/building.md) | Building from source and the kinds of test |
 | [Roadmap](docs/roadmap.md) | The milestones and where each stands |
 | [Influences](docs/influences.md) | Where the ideas come from, and where Nordvest differs |

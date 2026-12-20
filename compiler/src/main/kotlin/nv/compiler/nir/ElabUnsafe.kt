@@ -81,7 +81,7 @@ internal fun Elaborator.vecStatic(t: TVec, member: String, args: List<CallArg>, 
     else -> err("${t.name} has splat(x), zero() and load(array, index)", span)
 }
 
-internal fun Elaborator.vecMethod(recv: X, t: TVec, name: String, args: List<CallArg>, span: SourceSpan?): X? = when {
+internal fun Elaborator.vecMethod(recv: X, t: TVec, name: String, args: List<CallArg>): X? = when {
     name == "sum" && args.isEmpty() -> XPrim("vec.reduce", listOf(recv), t.elem, "add")
     name == "product" && args.isEmpty() -> XPrim("vec.reduce", listOf(recv), t.elem, "mul")
     name == "min" && args.isEmpty() -> XPrim("vec.reduce", listOf(recv), t.elem, "min")

@@ -1,15 +1,15 @@
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 
 plugins {
-    id("org.jetbrains.kotlin.jvm") version "2.1.20"
-    id("org.jetbrains.intellij.platform") version "2.14.0"
+    id("org.jetbrains.kotlin.jvm") version "2.4.0"
+    id("org.jetbrains.intellij.platform") version "2.20.1"
 }
 
 group = "nv.intellij"
 version = "0.1.0-SNAPSHOT"
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(25)
 }
 
 repositories {
@@ -21,7 +21,7 @@ repositories {
 
 dependencies {
     intellijPlatform {
-        intellijIdeaCommunity("2025.2.6.1")
+        intellijIdea("2026.2.3")
         // NordvestPluginTest opens files in a headless IDE.
         testFramework(TestFrameworkType.Platform)
     }
@@ -55,7 +55,7 @@ intellijPlatform {
             - Run configurations: nv run / nv test with gutter ▶ icons
         """.trimIndent()
         ideaVersion {
-            sinceBuild = "252"
+            sinceBuild = "262"
             untilBuild = provider { null }
         }
     }

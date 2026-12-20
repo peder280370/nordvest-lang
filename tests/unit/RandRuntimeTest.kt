@@ -22,7 +22,7 @@ class RandRuntimeTest : NvCompilerTestBase() {
     }
 
     @Test fun `rand runtime functions are defined in the C runtime`() {
-        val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
+        compileOk("module test\nfn main()\n    println(\"ok\")")
         assertTrue(runtimeDefines("nv_rand_seed"),    "nv_rand_seed missing")
         assertTrue(runtimeDefines("nv_rand_next"),     "nv_rand_next missing")
         assertTrue(runtimeDefines("nv_rand_float"), "nv_rand_float missing")

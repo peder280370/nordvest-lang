@@ -6,7 +6,7 @@ import nv.compiler.format.Formatter
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
+import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
     if (args.isEmpty()) {
@@ -36,7 +36,7 @@ fun main(args: Array<String>) {
         else -> {
             System.err.println("nv: unknown command '${args[0]}'")
             printUsage()
-            System.exit(1)
+            exitProcess(1)
         }
     }
 }
@@ -78,15 +78,15 @@ private fun printUsage() {
 private fun cmdRun(args: List<String>) {
     if (args.isEmpty()) {
         System.err.println("nv run: expected <file.nv>")
-        System.exit(1)
+        exitProcess(1)
     }
     val sourceFile = File(args[0])
     if (!sourceFile.exists()) {
         System.err.println("nv run: file not found: ${args[0]}")
-        System.exit(1)
+        exitProcess(1)
     }
 
-    val llvmIr = compileToIr(sourceFile) ?: System.exit(1).let { return }
+    val llvmIr = compileToIr(sourceFile) ?: exitProcess(1)
 
     val tmpDir = Files.createTempDirectory("nv_run_").toFile()
     try {
@@ -94,14 +94,14 @@ private fun cmdRun(args: List<String>) {
         val binFile = File(tmpDir, "out")
         irFile.writeText(llvmIr)
 
-        compileIr(irFile, binFile, optimize = false) ?: System.exit(1).let { return }
+        compileIr(irFile, binFile, optimize = false) ?: exitProcess(1)
 
         val runArgs = listOf(binFile.absolutePath) + args.drop(1)
         val proc = ProcessBuilder(runArgs)
             .inheritIO()
             .start()
         val exitCode = proc.waitFor()
-        System.exit(exitCode)
+        exitProcess(exitCode)
     } finally {
         tmpDir.deleteRecursively()
     }
@@ -112,12 +112,12 @@ private fun cmdRun(args: List<String>) {
 private fun cmdBuild(args: List<String>) {
     if (args.isEmpty()) {
         System.err.println("nv build: expected <file.nv>")
-        System.exit(1)
+        exitProcess(1)
     }
     val sourceFile = File(args[0])
     if (!sourceFile.exists()) {
         System.err.println("nv build: file not found: ${args[0]}")
-        System.exit(1)
+        exitProcess(1)
     }
 
     val outputIdx = args.indexOf("-o")
@@ -130,7 +130,7 @@ private fun cmdBuild(args: List<String>) {
     if (release) println("nv: building in release mode (-O2)")
     val debug = "-g" in args
 
-    val llvmIr = compileToIr(sourceFile, debug, release) ?: System.exit(1).let { return }
+    val llvmIr = compileToIr(sourceFile, debug, release) ?: exitProcess(1)
 
     val tmpDir = Files.createTempDirectory("nv_build_").toFile()
     try {
@@ -145,7 +145,7 @@ private fun cmdBuild(args: List<String>) {
             return
         }
 
-        compileIr(irFile, binFile, optimize = release, debug = debug) ?: System.exit(1).let { return }
+        compileIr(irFile, binFile, optimize = release, debug = debug) ?: exitProcess(1)
         println("nv: binary written to $outputPath")
     } finally {
         tmpDir.deleteRecursively()
@@ -163,20 +163,20 @@ private fun cmdDebug(args: List<String>) {
     if (args.firstOrNull() == "--script") { println(script.absolutePath); return }
     if (args.isEmpty()) {
         System.err.println("nv debug: expected <file.nv>")
-        System.exit(1)
+        exitProcess(1)
     }
     val sourceFile = File(args[0])
     if (!sourceFile.exists()) {
         System.err.println("nv debug: file not found: ${args[0]}")
-        System.exit(1)
+        exitProcess(1)
     }
-    val llvmIr = compileToIr(sourceFile, debugInfo = true) ?: System.exit(1).let { return }
+    val llvmIr = compileToIr(sourceFile, debugInfo = true) ?: exitProcess(1)
     val tmpDir = Files.createTempDirectory("nv_debug_").toFile()
     try {
         val irFile = File(tmpDir, "out.ll")
         val binFile = File(tmpDir, sourceFile.nameWithoutExtension)
         irFile.writeText(llvmIr)
-        compileIr(irFile, binFile, optimize = false, debug = true) ?: System.exit(1).let { return }
+        compileIr(irFile, binFile, optimize = false, debug = true) ?: exitProcess(1)
         val cmd = listOf("lldb", "-o", "command script import \"${script.absolutePath}\"", "--", binFile.absolutePath) + args.drop(1)
         val exitCode = try {
             ProcessBuilder(cmd).inheritIO().start().waitFor()
@@ -184,7 +184,7 @@ private fun cmdDebug(args: List<String>) {
             System.err.println("nv debug: lldb was not found on PATH")
             1
         }
-        System.exit(exitCode)
+        exitProcess(exitCode)
     } finally {
         tmpDir.deleteRecursively()
     }
@@ -195,7 +195,7 @@ private fun cmdDebug(args: List<String>) {
 private fun cmdFmt(args: List<String>) {
     if (args.isEmpty()) {
         System.err.println("nv fmt: expected <file.nv>")
-        System.exit(1)
+        exitProcess(1)
     }
 
     val ascii  = "--ascii"  in args
@@ -209,7 +209,7 @@ private fun cmdFmt(args: List<String>) {
         val file = File(path)
         if (!file.exists()) {
             System.err.println("nv fmt: file not found: $path")
-            System.exit(1)
+            exitProcess(1)
         }
         val source = file.readText()
         val lexer = nv.compiler.lexer.Lexer(source)
@@ -217,8 +217,7 @@ private fun cmdFmt(args: List<String>) {
             lexer.tokenize()
         } catch (e: Exception) {
             System.err.println("nv fmt: lex error in $path: ${e.message}")
-            System.exit(1)
-            return
+            exitProcess(1)
         }
         val parseResult = nv.compiler.parser.Parser(tokens, path).parse()
         val parsedFile = when (parseResult) {
@@ -226,13 +225,11 @@ private fun cmdFmt(args: List<String>) {
             // A file with syntax errors is left alone: formatting what was recovered would drop the rest.
             is nv.compiler.parser.ParseResult.Recovered -> {
                 System.err.println("nv fmt: parse error in $path: ${parseResult.errors.firstOrNull()?.message}")
-                System.exit(1)
-                return
+                exitProcess(1)
             }
             is nv.compiler.parser.ParseResult.Failure   -> {
                 System.err.println("nv fmt: parse error in $path: ${parseResult.errors.firstOrNull()?.message}")
-                System.exit(1)
-                return
+                exitProcess(1)
             }
         }
 
@@ -257,7 +254,7 @@ private fun cmdFmt(args: List<String>) {
         }
     }
 
-    if (check && anyChanged) System.exit(1)
+    if (check && anyChanged) exitProcess(1)
 }
 
 // ── nv test ───────────────────────────────────────────────────────────────────
@@ -265,7 +262,7 @@ private fun cmdFmt(args: List<String>) {
 /** The library modules named (all of them when none is), written out as files so that they are tested as a program's own. */
 private fun libraryModulesIn(dir: File, names: List<String>): File {
     val wanted = names.map { it.removePrefix("std.") }
-    wanted.firstOrNull { it !in nv.compiler.nir.Elaborator.STD_MODULES }?.let { System.err.println("nv test: the library has no module '$it'"); System.exit(2) }
+    wanted.firstOrNull { it !in nv.compiler.nir.Elaborator.STD_MODULES }?.let { System.err.println("nv test: the library has no module '$it'"); exitProcess(2) }
     val std = File(dir, "std").also { it.mkdirs() }
     for (m in nv.compiler.nir.Elaborator.STD_MODULES) if (wanted.isEmpty() || m in wanted)
         Compiler::class.java.getResourceAsStream("/std/$m.nv")?.use { File(std, "$m.nv").writeBytes(it.readBytes()) }
@@ -280,7 +277,7 @@ private fun cmdTest(allArgs: List<String>) {
     fun shown(f: File): String = if (stdDir != null) "std.${f.nameWithoutExtension}" else f.path
     if (!searchPath.exists()) {
         System.err.println("nv test: path not found: ${searchPath.path}")
-        System.exit(1)
+        exitProcess(1)
     }
 
     val nvFiles = searchPath.walkTopDown()
@@ -297,7 +294,7 @@ private fun cmdTest(allArgs: List<String>) {
     data class TestFile(val file: File, val source: String, val hasTests: Boolean)
 
     val testFiles = nvFiles.map { file ->
-        val source = try { file.readText() } catch (e: Exception) { "" }
+        val source = try { file.readText() } catch (_: Exception) { "" }
         // What `nv test` runs: @test functions, `example` clauses and laws (claims at the top level).
         val hasTests = source.contains("@test") || Regex("(?m)^[ \\t]+example\\b|^∀|^forall\\b").containsMatchIn(source)
         TestFile(file, source, hasTests)
@@ -386,7 +383,7 @@ private fun cmdTest(allArgs: List<String>) {
 
     println()
     println("# $passed passed, $failed failed")
-    if (failed > 0) System.exit(1)
+    if (failed > 0) exitProcess(1)
 }
 
 // ── nv check, nv explain, nv guide ────────────────────────────────────────────
@@ -396,15 +393,15 @@ private fun cmdCheck(args: List<String>) {
     val paths = args.filter { !it.startsWith("--") }
     if (paths.isEmpty()) {
         System.err.println("nv check: expected a file or a directory")
-        System.exit(2)
+        exitProcess(2)
     }
     paths.firstOrNull { !File(it).exists() }?.let {
         System.err.println("nv check: not found: $it")
-        System.exit(2)
+        exitProcess(2)
     }
     val report = CheckReport.of(paths)
     if (json) println(report.toJson()) else print(report.toText())
-    if (report.errors.isNotEmpty()) System.exit(1)
+    if (report.errors.isNotEmpty()) exitProcess(1)
 }
 
 private fun cmdExplain(args: List<String>) {
@@ -417,8 +414,7 @@ private fun cmdExplain(args: List<String>) {
     val e = nv.compiler.ErrorCodes.explain(code.removePrefix("error[").removeSuffix("]"))
     if (e == null) {
         System.err.println("nv explain: there is no error code '$code'; `nv explain` lists them")
-        System.exit(1)
-        return
+        exitProcess(1)
     }
     println("${e.code}\n")
     println(e.text)
@@ -439,7 +435,7 @@ private fun cmdDoc(args: List<String>) {
     val searchPath = if (paths.isNotEmpty()) File(paths[0]) else File(".")
     if (!searchPath.exists()) {
         System.err.println("nv doc: path not found: ${searchPath.path}")
-        System.exit(1)
+        exitProcess(1)
     }
 
     val nvFiles = searchPath.walkTopDown()
@@ -603,7 +599,7 @@ private fun cmdPkg(args: List<String>) {
             val pkgFile = File("nv.pkg")
             if (pkgFile.exists()) {
                 System.err.println("nv pkg init: nv.pkg already exists")
-                System.exit(1)
+                exitProcess(1)
             }
             val dirName = File(".").canonicalFile.name
             pkgFile.writeText("""
@@ -619,12 +615,12 @@ private fun cmdPkg(args: List<String>) {
             val name = args.drop(1).firstOrNull()
             if (name == null) {
                 System.err.println("nv pkg new: expected <name>")
-                System.exit(1); return
+                exitProcess(1)
             }
             val dir = File(name)
             if (dir.exists()) {
                 System.err.println("nv pkg new: directory '$name' already exists")
-                System.exit(1); return
+                exitProcess(1)
             }
             dir.mkdirs()
             File(dir, "nv.pkg").writeText("""
@@ -645,7 +641,7 @@ private fun cmdPkg(args: List<String>) {
             val spec = args.drop(1).firstOrNull()
             if (spec == null) {
                 System.err.println("nv pkg add: expected <package[@version]>")
-                System.exit(1); return
+                exitProcess(1)
             }
             val (pkgName, pkgVersion) = if ("@" in spec) {
                 spec.substringBefore("@") to spec.substringAfter("@")
@@ -655,7 +651,7 @@ private fun cmdPkg(args: List<String>) {
             val pkgFile = File("nv.pkg")
             if (!pkgFile.exists()) {
                 System.err.println("nv pkg add: no nv.pkg found; run 'nv pkg init' first")
-                System.exit(1); return
+                exitProcess(1)
             }
             val lines = pkgFile.readLines().toMutableList()
             val depIdx = lines.indexOfFirst { it.trim() == "[dependencies]" }
@@ -679,7 +675,7 @@ private fun cmdPkg(args: List<String>) {
             val pkgFile = File("nv.pkg")
             if (!pkgFile.exists()) {
                 System.err.println("nv pkg install: no nv.pkg found; run 'nv pkg init' first")
-                System.exit(1); return
+                exitProcess(1)
             }
             val deps = parsePkgDependencies(pkgFile)
             if (deps.isEmpty()) {
@@ -729,7 +725,7 @@ private fun cmdPkg(args: List<String>) {
         }
         else -> {
             System.err.println("nv pkg: unknown subcommand '$sub'")
-            System.exit(1)
+            exitProcess(1)
         }
     }
 }
@@ -756,7 +752,7 @@ private fun parsePkgDependencies(pkgFile: File): Map<String, String> {
 
 private fun cmdLsp(@Suppress("UNUSED_PARAMETER") args: List<String>) {
     val code = LspServer().run()
-    if (code != 0) System.exit(code)
+    if (code != 0) exitProcess(code)
 }
 
 // ── nv clean ──────────────────────────────────────────────────────────────────
@@ -774,7 +770,7 @@ private fun cmdClean(@Suppress("UNUSED_PARAMETER") args: List<String>) {
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 /**
- * Compile [sourceFile] to LLVM IR.
+ * Compile a source file to LLVM IR.
  * Returns textual LLVM IR on success, or prints errors (with source context) and returns null.
  * Results are cached in .nv-cache, keyed on the compiler build and the source.
  */
@@ -802,7 +798,7 @@ private fun takeContracts(args: List<String>, beforeFile: Boolean = false): List
         if (level == null && ours && a == "--checked") { checkedBuild = true; i++; continue }
         if (level == null) { out += a; if (beforeFile && a.endsWith(".nv")) ours = false }
         else if (level in setOf("own", "all", "none")) contractLevel = level
-        else { System.err.println("nv: --contracts takes own, all or none, not '$level'"); System.exit(2) }
+        else { System.err.println("nv: --contracts takes own, all or none, not '$level'"); exitProcess(2) }
         i++
     }
     return out

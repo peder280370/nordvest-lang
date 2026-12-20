@@ -200,8 +200,26 @@ M9  Tooling
     Done 2026-12-19: one editor service in the compiler (LanguageService)
     that `nv lsp` and the IntelliJ plugin both sit on; the plugin links the
     compiler and starts no server; semantic tokens and document symbols.
-    - LSP: rename, inlay hints, a workspace index.
-    - IntelliJ: rename, usages across files, inlay hints. VS Code extension.
+    - LSP: rename and references across files (an index of uses; the
+      declarations of a workspace are found already), inlay hints.
+    - IntelliJ: rename, usages across files, inlay hints.
+    Done 2026-12-19: a Visual Studio Code extension (ide/nv-vscode), a
+    client of `nv lsp`. The server's semantic tokens now cover everything
+    with a colour (LanguageService.colours), so the extension has no lexer
+    of its own; its TextMate grammar and language configuration are
+    generated from the compiler's tables, and a test holds the grammar's
+    strings and comments to the lexer.
+    Done 2026-12-20: the rest of that extension, each part as a question
+    to the service so that IntelliJ and any other client of `nv lsp` have
+    it too: symbols by name after a backslash and ASCII operators turned
+    as they are typed (completion and on-type formatting), hints at ASCII
+    spellings (the IntelliJ inspection now reads the same list), where a
+    program can be run (code lenses), workspace symbols from the outline
+    of each file, hover on a declaration's own name. And a debugger: a
+    debug adapter in the extension that builds with -g and passes the
+    protocol to lldb-dap.
+    - VS Code, open: publishing. Keyboard input while debugging waits for
+      an lldb-dap whose run-in-terminal attaches (21 does not, here).
     Done 2026-12-19: a debugger in the IntelliJ plugin itself (no separate
     DAP client): a line breakpoint type for .nv, Debug on an "nv run"
     configuration and beside `fn main`, which builds with `nv build -g`

@@ -225,7 +225,7 @@ fn applyTwice(f: (int) → int, x: int) → int
     // ── Null safety ───────────────────────────────────────────────────────
 
     @Nested inner class NullSafety {
-        @Test fun `null coalesce T? ?? T gives T`() = noErrors("""
+        @Test fun `null coalesce of nullable T with T gives T`() = noErrors("""
 fn f(x: str?) → str
     → x ?? "default"
         """.trimIndent())
@@ -558,7 +558,7 @@ fn factorial(n: int) → int
     → n * factorial(n - 1)
         """.trimIndent())
 
-        @Test fun `fibonacci`() = noErrors("""
+        @Test fun fibonacci() = noErrors("""
 fn fib(n: int) → int
     if n <= 1
         → n

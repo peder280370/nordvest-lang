@@ -126,7 +126,7 @@ class Program {
     val classes = mutableListOf<ClassInfo>()
     val enums = mutableListOf<EnumInfo>()
     val globals = mutableListOf<Global>()
-    val externs = mutableListOf<FnInfo>()
+    @Suppress("unused") val externs = mutableListOf<FnInfo>()
     var globalInit: List<S> = emptyList()
     var main: FnInfo? = null
     val tests = mutableListOf<FnInfo>()

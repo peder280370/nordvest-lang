@@ -338,22 +338,22 @@ class AsmTest {
      */
     @Nested inner class ExampleFileTests {
 
-        /** Read a file relative to the project root (resolved from the test working dir). */
-        private fun readProjectFile(relPath: String): String {
+        /** The example, read relative to the project root (resolved from the test working dir). */
+        private fun fastMath(): String {
             val projectDir = java.io.File(System.getProperty("projectDir", ".."))
-            return projectDir.resolve(relPath).readText()
+            return projectDir.resolve("examples/fast_math.nv").readText()
         }
 
         @Test fun `examples fast_math parses without errors`() {
-            val src = readProjectFile("examples/fast_math.nv")
-            val tokens = nv.compiler.lexer.Lexer(src).tokenize()
+            val src = fastMath()
+            val tokens = Lexer(src).tokenize()
             val result = Parser(tokens, "examples/fast_math.nv").parse()
             assertFalse(result is ParseResult.Failure,
                 "Expected parse success but got errors")
         }
 
         @Test fun `examples fast_math typechecks without errors`() {
-            val src = readProjectFile("examples/fast_math.nv")
+            val src = fastMath()
             val errs = typeErrors(src)
             assertTrue(errs.isEmpty(),
                 "Expected no type errors but got: ${errs.map { it.message }}")

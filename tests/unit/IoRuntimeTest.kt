@@ -25,7 +25,7 @@ class IoRuntimeTest : NvCompilerTestBase() {
     }
 
     @Test fun `IO runtime functions are defined in the C runtime`() {
-        val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
+        compileOk("module test\nfn main()\n    println(\"ok\")")
         assertTrue(runtimeDefines("nv_file_open_read"),   "nv_file_open_read missing")
         assertTrue(runtimeDefines("nv_file_close"),      "nv_file_close missing")
         assertTrue(runtimeDefines("nv_file_write"),      "nv_file_write missing")

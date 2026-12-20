@@ -1,8 +1,6 @@
 package nv.tests
 
 import nv.compiler.Compiler
-import nv.compiler.lexer.Lexer
-import nv.compiler.parser.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
@@ -11,15 +9,6 @@ import org.junit.jupiter.api.Test
 class SequenceTest {
 
     // ── Helpers ────────────────────────────────────────────────────────────
-
-    private fun parseOk(src: String): SourceFile {
-        val tokens = Lexer(src).tokenize()
-        return when (val result = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> result.file
-            is ParseResult.Recovered -> result.file
-            is ParseResult.Failure   -> fail("Parse failed: ${result.errors.first().message}")
-        }
-    }
 
     private fun typeErrors(src: String): List<nv.compiler.CompileError> = checkErrors(src)
 

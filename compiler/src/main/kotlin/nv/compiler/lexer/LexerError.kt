@@ -25,7 +25,7 @@ sealed class LexerError(
         location: SourceLocation,
     ) : LexerError(
         "Indentation mismatch: got $got spaces, " +
-            "which does not match any enclosing level ${expected}",
+            "which does not match any enclosing level $expected",
         location,
     )
 

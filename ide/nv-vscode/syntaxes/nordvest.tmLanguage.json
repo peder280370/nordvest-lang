@@ -1,0 +1,220 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "information_for_contributors": ["Generated from the compiler's tables by nv.compiler.editor.VsCode: do not edit.", "Write it again with ./gradlew :tools:vscodeFiles"],
+  "name": "Nordvest",
+  "scopeName": "source.nordvest",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#c-blocks"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#words"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.documentation.nordvest",
+          "begin": "/\\*\\*(?!/)",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.block.nordvest",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.line.double-slash.nordvest",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "c-blocks": {
+      "patterns": [
+        {
+          "begin": "^([ \\t]*)(@cpp)[ \\t]*$",
+          "while": "^(?:\\1[ \\t]+|[ \\t]*$)",
+          "beginCaptures": {
+            "2": {
+              "name": "storage.type.annotation.nordvest"
+            }
+          },
+          "contentName": "meta.embedded.block.cpp",
+          "patterns": [
+            {
+              "include": "source.cpp"
+            },
+            {
+              "match": "(?!)"
+            }
+          ]
+        },
+        {
+          "begin": "^([ \\t]*)(@c)[ \\t]*$",
+          "while": "^(?:\\1[ \\t]+|[ \\t]*$)",
+          "beginCaptures": {
+            "2": {
+              "name": "storage.type.annotation.nordvest"
+            }
+          },
+          "contentName": "meta.embedded.block.c",
+          "patterns": [
+            {
+              "include": "source.c"
+            },
+            {
+              "match": "(?!)"
+            }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.raw.nordvest",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])r\"\"\"",
+          "end": "\"\"\""
+        },
+        {
+          "name": "string.quoted.double.raw.nordvest",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])r\"[^\"]*\"?"
+        },
+        {
+          "name": "string.quoted.double.nordvest",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [
+            {
+              "name": "constant.character.escape.nordvest",
+              "match": "\\\\(?:u[0-9A-Fa-f]{4}|.)"
+            },
+            {
+              "begin": "\\{",
+              "end": "\\}|(?=$)",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.template-expression.begin.nordvest"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.template-expression.end.nordvest"
+                }
+              },
+              "contentName": "meta.embedded.line.nordvest",
+              "patterns": [
+                {
+                  "match": "(:)([^}\"]*)",
+                  "captures": {
+                    "2": {
+                      "name": "string.unquoted.format.nordvest"
+                    }
+                  }
+                },
+                {
+                  "include": "#brackets"
+                },
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.nordvest",
+          "match": "'(?:(\\\\(?:u[0-9A-Fa-f]{4}|.))|[^\\\\])'",
+          "captures": {
+            "1": {
+              "name": "constant.character.escape.nordvest"
+            }
+          }
+        }
+      ]
+    },
+    "brackets": {
+      "patterns": [
+        {
+          "begin": "\\(",
+          "end": "\\)|(?=$)",
+          "patterns": [
+            {
+              "include": "#brackets"
+            },
+            {
+              "include": "$self"
+            }
+          ]
+        },
+        {
+          "begin": "\\{",
+          "end": "\\}|(?=$)",
+          "patterns": [
+            {
+              "include": "#brackets"
+            },
+            {
+              "include": "$self"
+            }
+          ]
+        }
+      ]
+    },
+    "words": {
+      "patterns": [
+        {
+          "name": "keyword.control.nordvest",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:continue|finally|return|select|break|catch|defer|guard|match|spawn|throw|while|yield|else|then|for|try|if)(?![\\p{L}\\p{N}\\p{M}_])"
+        },
+        {
+          "name": "constant.language.nordvest",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:false|true|nil)(?![\\p{L}\\p{N}\\p{M}_])"
+        },
+        {
+          "name": "variable.language.nordvest",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:super|self)(?![\\p{L}\\p{N}\\p{M}_])"
+        },
+        {
+          "name": "keyword.other.nordvest",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:interface|unowned|extend|import|module|record|sealed|struct|throws|unsafe|class|where|enum|init|type|weak|let|pkg|pub|var|xor|as|by|fn|in|is)(?![\\p{L}\\p{N}\\p{M}_])"
+        },
+        {
+          "name": "constant.numeric.nordvest",
+          "match": "π|∞"
+        },
+        {
+          "name": "keyword.other.nordvest",
+          "match": "∀|∃|∏|∑"
+        },
+        {
+          "name": "keyword.operator.nordvest",
+          "match": "==>|!=|&&|->|<=|>=|\\|\\||¬|÷|→|⇒|∈|∉|∧|∨|≠|≤|≥|⊕"
+        },
+        {
+          "name": "constant.numeric.nordvest",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])\\d[\\p{L}\\p{N}_]*(?:\\.\\d[\\p{L}\\p{N}_]*)?"
+        },
+        {
+          "name": "entity.name.type.nordvest",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])\\p{Lu}[\\p{L}\\p{N}\\p{M}_]*"
+        },
+        {
+          "name": "entity.name.function.nordvest",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*(?=\\()"
+        },
+        {
+          "name": "variable.other.nordvest",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*"
+        }
+      ]
+    }
+  }
+}

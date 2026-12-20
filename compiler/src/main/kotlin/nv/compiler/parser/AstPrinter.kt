@@ -65,9 +65,9 @@ object AstPrinter {
                 append(")")
             }
 
-            is ClassDecl -> printClassLike("ClassDecl", node.name, node.visibility, node.typeParams, node.constructorParams, node.superTypes, node.whereClause, node.members, indent)
-            is StructDecl -> printClassLike("StructDecl", node.name, node.visibility, node.typeParams, node.constructorParams, node.superTypes, node.whereClause, node.members, indent)
-            is RecordDecl -> printClassLike("RecordDecl", node.name, node.visibility, node.typeParams, node.constructorParams, node.superTypes, node.whereClause, node.members, indent)
+            is ClassDecl -> printClassLike("ClassDecl", node.name, node.visibility, node.typeParams, node.constructorParams, node.superTypes, node.members, indent)
+            is StructDecl -> printClassLike("StructDecl", node.name, node.visibility, node.typeParams, node.constructorParams, node.superTypes, node.members, indent)
+            is RecordDecl -> printClassLike("RecordDecl", node.name, node.visibility, node.typeParams, node.constructorParams, node.superTypes, node.members, indent)
 
             is InterfaceDecl -> {
                 append("(InterfaceDecl name=${q(node.name)} vis=${node.visibility}")
@@ -342,7 +342,7 @@ object AstPrinter {
             is IfStmt -> {
                 append("(If cond="); printNode(node.condition, indent + 1)
                 append(" then="); printStmts(node.thenBody, indent + 1)
-                for (ei in node.elseIfClauses) append(" elif=...")
+                repeat(node.elseIfClauses.size) { append(" elif=...") }
                 node.elseBody?.let { append(" else="); printStmts(it, indent + 1) }
                 append(")")
             }
@@ -467,7 +467,6 @@ object AstPrinter {
         typeParams: List<TypeParam>,
         constructorParams: List<ConstructorParam>,
         superTypes: List<TypeNode>,
-        whereClause: List<WhereConstraint>,
         members: List<Decl>,
         indent: Int,
     ) {
@@ -483,7 +482,6 @@ object AstPrinter {
     }
 
     private fun StringBuilder.printStmts(stmts: List<Stmt>, indent: Int) {
-        val pad = "  ".repeat(indent)
         append("[")
         for ((i, s) in stmts.withIndex()) {
             if (i > 0) append(", ")

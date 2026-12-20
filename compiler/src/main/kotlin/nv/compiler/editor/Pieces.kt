@@ -57,7 +57,7 @@ class PieceScanner(text: CharSequence) {
     /** Queues what lies before the next token that has an extent, and that token. */
     private fun fill() {
         val restBefore = lexer.atRest
-        var rest = restBefore
+        var rest: Boolean
         var t: Token
         while (true) {
             rest = lexer.atRest

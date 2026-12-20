@@ -10,7 +10,7 @@ sealed class ParseError(
 
     class UnexpectedToken(
         val got: TokenKind,
-        val gotText: String,
+        gotText: String,
         val expected: String,
         span: SourceSpan,
     ) : ParseError("unexpected ${describe(got, gotText)}; expected ${expectedPhrase(expected)}", span)

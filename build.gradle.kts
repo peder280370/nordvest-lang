@@ -1,5 +1,18 @@
 plugins {
     alias(libs.plugins.kotlin.jvm) apply false
+    idea
+}
+
+// Folders IntelliJ should not index. The first holds the Visual Studio Code that the extension's
+// tests download, whose own package.json makes the IDE ask for "npm install".
+idea {
+    module {
+        excludeDirs.addAll(files(
+            "ide/nv-vscode/.vscode-test",
+            "ide/nv-vscode/dist",
+            "ide/nv-vscode/server",
+        ))
+    }
 }
 
 subprojects {
@@ -10,7 +23,7 @@ subprojects {
     }
 
     configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
-        jvmToolchain(21)
+        jvmToolchain(25)
     }
 
     dependencies {

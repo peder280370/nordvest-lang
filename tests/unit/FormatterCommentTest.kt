@@ -103,10 +103,10 @@ class FormatterCommentTest {
         for (f in files) {
             val src = f.readText()
             val lexer = Lexer(src)
-            val parsed = (try { Parser(lexer.tokenize(), f.path).parse() } catch (e: Exception) { null }) as? ParseResult.Success ?: continue
+            val parsed = (try { Parser(lexer.tokenize(), f.path).parse() } catch (_: Exception) { null }) as? ParseResult.Success ?: continue
             val once = Formatter().format(parsed.file, lexer.comments)
             val lexer2 = Lexer(once)
-            val again = (try { Parser(lexer2.tokenize(), f.path).parse() } catch (e: Exception) { null }) as? ParseResult.Success
+            val again = (try { Parser(lexer2.tokenize(), f.path).parse() } catch (_: Exception) { null }) as? ParseResult.Success
             if (again == null) { problems += "${f.name}: formatted text does not parse"; continue }
             if (Formatter().format(again.file, lexer2.comments) != once) problems += "${f.name}: second formatting differs"
             if (lexer2.comments.map { it.text } != lexer.comments.map { it.text }) problems += "${f.name}: comments changed"
@@ -129,14 +129,14 @@ class FormatterCommentTest {
             nv.compiler.lexer.TokenKind.IDENT)
         for (f in files) {
             val lexer = Lexer(f.readText())
-            val parsed = (try { Parser(lexer.tokenize(), f.path).parse() } catch (e: Exception) { null }) as? ParseResult.Success ?: continue
+            val parsed = (try { Parser(lexer.tokenize(), f.path).parse() } catch (_: Exception) { null }) as? ParseResult.Success ?: continue
             val unicode = Formatter().format(parsed.file, lexer.comments)
             val ascii = Formatter(asciiMode = true).format(parsed.file, lexer.comments)
             val lexer2 = Lexer(ascii)
             val tokens = lexer2.tokenize()
             tokens.filter { it.kind !in text && it.text.any { c -> c.code > 127 } }
                 .forEach { problems += "${f.name}: `${it.text}` at line ${it.span.start.line} of the ASCII form" }
-            val again = (try { Parser(tokens, f.path).parse() } catch (e: Exception) { null }) as? ParseResult.Success
+            val again = (try { Parser(tokens, f.path).parse() } catch (_: Exception) { null }) as? ParseResult.Success
             if (again == null) { problems += "${f.name}: the ASCII form does not parse"; continue }
             val back = Formatter().format(again.file, lexer2.comments)
             if (back != unicode && !Regex("[π∞]|[∑∏] *[^ (\\p{L}_]|[∑∏] *[\\p{L}_][\\p{L}\\p{N}_.()]*\\s*[)\\n,]").containsMatchIn(unicode))

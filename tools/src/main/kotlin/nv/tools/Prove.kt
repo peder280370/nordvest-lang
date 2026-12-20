@@ -6,6 +6,7 @@ import nv.compiler.backend.Toolchain
 import nv.compiler.lean.LeanItem
 import nv.compiler.lean.LeanModule
 import java.io.File
+import kotlin.system.exitProcess
 
 /**
  * `nv prove`: writes the pure functions of a file as Lean, with their contracts, and has Lean
@@ -152,7 +153,7 @@ object Prover {
         }
         val ax = LinkedHashMap<String, List<String>>()
         run {
-            val depends = Regex("""'(.+?)' depends on axioms: \[([^\]]*)\]""")
+            val depends = Regex("""'(.+?)' depends on axioms: \[([^]]*)]""")
             val none = Regex("""'(.+?)' does not depend on any axioms""")
             val all = output.replace("\n ", " ")
             depends.findAll(all).forEach { ax[it.groupValues[1]] = it.groupValues[2].split(',').map { a -> a.trim() }.filter { a -> a.isNotEmpty() } }
@@ -169,14 +170,14 @@ object Prover {
 internal fun cmdProve(args: List<String>) {
     val emit = "--emit" in args; val json = "--json" in args; val assumptions = "--assumptions" in args
     val paths = args.filter { !it.startsWith("--") }
-    if (paths.size != 1) { System.err.println("nv prove: expected one file"); System.exit(2) }
+    if (paths.size != 1) { System.err.println("nv prove: expected one file"); exitProcess(2) }
     val file = File(paths[0])
-    if (!file.isFile) { System.err.println("nv prove: not found: ${file.path}"); System.exit(2) }
+    if (!file.isFile) { System.err.println("nv prove: not found: ${file.path}"); exitProcess(2) }
     val module = when (val r = Prover.translate(file)) {
         is LeanResult.Failure -> {
             val lines = file.readLines()
             r.errors.forEach { System.err.print(CheckReport.describe(it, lines)) }
-            System.exit(1); return
+            exitProcess(1)
         }
         is LeanResult.Module -> r.module
     }
@@ -186,9 +187,9 @@ internal fun cmdProve(args: List<String>) {
         val report = ProveReport(file.path, module, emptyMap(), emptyList(), emptyMap(), checked = false)
         if (json) println(report.toJson()) else print(report.toText(assumptions))
         System.err.println("nv prove: Lean is not installed, so nothing was checked. Install elan (https://lean-lang.org/install), or see the Lean text with --emit.")
-        System.exit(2); return
+        exitProcess(2)
     }
-    val report = Prover.check(file, module, lake, assumptions) ?: run { System.exit(2); return }
+    val report = Prover.check(file, module, lake, assumptions) ?: run { exitProcess(2) }
     if (json) println(report.toJson()) else print(report.toText(assumptions))
-    if (!report.ok) System.exit(1)
+    if (!report.ok) exitProcess(1)
 }

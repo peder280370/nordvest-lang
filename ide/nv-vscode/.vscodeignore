@@ -1,0 +1,8 @@
+**
+!package.json
+!README.md
+!language-configuration.json
+!syntaxes/**
+!icons/**
+!dist/extension.js
+!server/nv.jar

@@ -150,7 +150,7 @@ class StdTestTest : NvCompilerTestBase() {
 
     @Nested inner class RuntimeTests {
 
-        @Test fun `assert true passes — test exits 0`() {
+        @Test fun `assert true passes, test exits 0`() {
             assumeTrue(clangAvailable())
             val ir = Compiler.compile("""
                 module test
@@ -164,7 +164,7 @@ class StdTestTest : NvCompilerTestBase() {
             assertTrue(out.stdout.contains("ok 1"), "Expected 'ok 1' in TAP output")
         }
 
-        @Test fun `assert false fails — test exits 1`() {
+        @Test fun `assert false fails, test exits 1`() {
             assumeTrue(clangAvailable())
             val ir = Compiler.compile("""
                 module test
@@ -197,7 +197,7 @@ class StdTestTest : NvCompilerTestBase() {
             assertTrue(out.stdout.contains("ok 2"), "Expected ok 2")
         }
 
-        @Test fun `mixed pass and fail tests — exit 1`() {
+        @Test fun `mixed pass and fail tests, exit 1`() {
             assumeTrue(clangAvailable())
             val ir = Compiler.compile("""
                 module test
@@ -374,8 +374,8 @@ class StdTestTest : NvCompilerTestBase() {
     private fun runTestProgram(ir: String): TestRun {
         val tmp = java.nio.file.Files.createTempDirectory("nv_stdtest_").toFile()
         return try {
-            val ll  = java.io.File(tmp, "out.ll"); ll.writeText(ir)
-            val bin = java.io.File(tmp, "out")
+            val ll  = File(tmp, "out.ll"); ll.writeText(ir)
+            val bin = File(tmp, "out")
             val linked = nv.compiler.backend.Toolchain.link(ll, bin)
             assertTrue(linked.ok, "clang failed:\n${linked.output}")
             val proc = ProcessBuilder(bin.absolutePath)

@@ -12,6 +12,8 @@ out/
 
 # VS Code
 .vscode/
+# Where its Java extension compiles each Gradle project to (the Eclipse layout: bin/main, bin/test)
+bin/
 
 # Kotlin / JVM
 .kotlin

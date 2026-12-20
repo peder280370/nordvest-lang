@@ -21,3 +21,11 @@ tasks.register<Jar>("fatJar") {
     with(tasks.jar.get())
     dependsOn(configurations.runtimeClasspath)
 }
+
+// The files of the Visual Studio Code extension that are written from the compiler's tables
+// (nv.compiler.editor.VsCode): the grammar and the language configuration. VsCodeFilesTest fails when they are stale.
+tasks.register<JavaExec>("vscodeFiles") {
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("nv.tools.VsCodeFilesKt")
+    args(rootProject.file("ide/nv-vscode").path)
+}

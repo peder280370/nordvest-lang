@@ -95,7 +95,7 @@ class DebuggerTest : NvCompilerTestBase() {
 
     // ── lldb ──────────────────────────────────────────────────────────────
 
-    /** Builds the program, stops it at each of [stops] in turn and runs [commands] there; returns what lldb printed. */
+    /** Builds the program, stops it at each of [stops] in turn and runs its commands there; returns what lldb printed. */
     private fun lldb(stops: List<Pair<String, List<String>>>): String {
         assumeTrue(clangAvailable(), "clang not available")
         val lldbPresent = try {

@@ -44,7 +44,7 @@ class CompilerRobustnessTest {
         val mutated = buildString {
             for (ch in base) {
                 if (random.nextInt(20) == 0) {
-                    append(('a' + random.nextInt(26)).toChar())
+                    append('a' + random.nextInt(26))
                 } else if (random.nextInt(20) == 1) {
                     // deletion — do nothing
                 } else {

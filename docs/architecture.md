@@ -56,7 +56,7 @@ flowchart LR
     front -->|"Formatter"| fmt["nv fmt"]
 ```
 
-`Compiler.analyze` returns the errors of a file, the type of each expression, where each name is declared and the members of each type. `LanguageService` (`compiler/…/editor/`) turns that into what an editor asks for: hover, definition, references, completion, formatting, the outline, and the names to colour by meaning. The language server is that service behind a protocol, and the IntelliJ plugin links the compiler and calls it directly, so what an editor shows is what the compiler would say. The plugin's syntax colouring is the compiler's lexer too, in a tolerant mode that never fails on half-typed text.
+`Compiler.analyze` returns the errors of a file, the type of each expression, where each name is declared and the members of each type. `LanguageService` (`compiler/…/editor/`) turns that into what an editor asks for: hover, definition, references, completion, formatting, the outline, and the names to colour by meaning. The language server is that service behind a protocol (the Visual Studio Code extension is a client of it), and the IntelliJ plugin links the compiler and calls it directly, so what an editor shows is what the compiler would say. The plugin's syntax colouring is the compiler's lexer too, in a tolerant mode that never fails on half-typed text.
 
 ## How values are represented
 

@@ -29,9 +29,6 @@ internal class DebugTypes(private val node: (String) -> Int, private val fill: (
         node("!DIDerivedType(tag: DW_TAG_member, name: \"${str(name)}\", baseType: !$type, size: 64, offset: ${word * 64})")
     private fun struct(name: String, words: Int, members: List<Int>) =
         "!DICompositeType(tag: DW_TAG_structure_type, name: \"${str(name)}\", size: ${words * 64}, elements: !${node(list(members))})"
-    private fun opaque(name: String) = cache.getOrPut("opaque:$name") {
-        node("!DICompositeType(tag: DW_TAG_structure_type, name: \"${str(name)}\", flags: DIFlagFwdDecl)")
-    }
     private fun list(ids: List<Int>) = ids.joinToString(", ", "!{", "}") { "!$it" }
 
     /** A pointer with no type behind it: descriptors and other things the runtime owns. */

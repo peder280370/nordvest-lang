@@ -102,8 +102,19 @@ class NordvestDebuggerTest : BasePlatformTestCase() {
             body(session, printed, clear)
         } finally {
             manager.debugSessions.forEach { it.stop() }
-            // The console's editor lives as long as the session's tab, which nothing closes here.
-            descriptors.forEach { d -> ApplicationManager.getApplication().invokeAndWait { Disposer.dispose(d) } }
+            // The console of a session is an editor the IDE makes for the session's tab (XDebugSessionTab), and it lives
+            // until the tab is closed, which a person does and nothing here. Newer IDEs make it apart from the run
+            // content, so removing that does not release it: what is left without a file is that console.
+            ApplicationManager.getApplication().invokeAndWait {
+                val contents = com.intellij.execution.ui.RunContentManager.getInstance(project)
+                for (d in (descriptors + contents.allDescriptors).distinct()) {
+                    contents.removeRunContent(DefaultDebugExecutor.getDebugExecutorInstance(), d)
+                    Disposer.dispose(d)
+                }
+                com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+                val editors = com.intellij.openapi.editor.EditorFactory.getInstance()
+                editors.allEditors.filter { it.project == project && !it.isDisposed && it.virtualFile == null }.forEach { editors.releaseEditor(it) }
+            }
             clear()
             NordvestSettings.getInstance().state.nvBinaryPath = ""
             FileUtil.delete(dir)
@@ -145,7 +156,8 @@ class NordvestDebuggerTest : BasePlatformTestCase() {
             await("the panic") { session.takeIf { it.isSuspended } }
             await("the frame of the program") { session.takeIf { it.currentPosition?.file?.name == "prog.nv" } }
             assertEquals(3, session.currentPosition?.line)
-            assertEquals("5", children(session.currentStackFrame!!).first { it.first == "i" }.second)
+            val shown = children(session.currentStackFrame!!)
+            assertEquals("frame ${session.currentStackFrame} at ${session.currentPosition?.file?.name}:${session.currentPosition?.line} shows $shown", "5", shown.firstOrNull { it.first == "i" }?.second)
             assertTrue(printed.toString(), printed.contains("Stopped at a panic: index 5 out of bounds for length 2"))
             session.resume()
             await("the program to end") { session.takeIf { it.isStopped } }

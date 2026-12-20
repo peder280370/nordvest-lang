@@ -75,7 +75,7 @@ class TMeta(val id: Int) : Ty() {
 
 enum class ClassKind { CLASS, STRUCT, RECORD, INTERFACE, SEALED, VARIANT }
 
-class FieldInfo(val name: String, var ty: Ty, val mutable: Boolean, val default: Expr?, val isCtorParam: Boolean) {
+class FieldInfo(val name: String, var ty: Ty, val mutable: Boolean, val default: Expr?, @Suppress("unused") val isCtorParam: Boolean) {
     /** Who may read and write it from outside its file. The payload of a variant is always public. */
     var visibility = nv.compiler.parser.Visibility.PUBLIC
     var lazyInit: Expr? = null
@@ -141,7 +141,7 @@ class ClassInfo(val name: String, val kind: ClassKind, val typeParams: List<Stri
     override fun toString() = name
 }
 
-class EnumInfo(val name: String, val cases: List<String>, val rawType: Ty?, val decl: Decl?) {
+class EnumInfo(val name: String, val cases: List<String>, @Suppress("unused") val rawType: Ty?, val decl: Decl?) {
     val rawValues = mutableListOf<Expr?>()
     val llvmName get() = "nv.E.$name"
     override fun toString() = name
@@ -177,7 +177,7 @@ class FnInfo(
     var testName: String? = null
     val hasSelf get() = owner != null && !isStatic
     /** Hidden descriptor parameters: one per type parameter of the function. */
-    val descParams get() = typeParams
+    @Suppress("unused") val descParams get() = typeParams
     override fun toString() = if (owner != null) "$owner.$name" else name
 }
 
@@ -248,7 +248,7 @@ fun Ty.repr(): String = when (val t = head()) {
     else -> "ptr"
 }
 
-val Ty.isRef get() = repr() == "ptr"
+@Suppress("unused") val Ty.isRef get() = repr() == "ptr"
 val Ty.isNumeric get() = head().let { it == TInt || it == TFloat }
 fun Ty.isStruct() = (head() as? TClass)?.info?.isValueType == true
 

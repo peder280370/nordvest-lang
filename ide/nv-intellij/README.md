@@ -8,8 +8,8 @@ The plugin contains the Nordvest compiler and calls it in process. The lexer tha
 
 ## Installing
 
-1. Build the ZIP: `cd ide/nv-intellij && ./gradlew buildPlugin` (Gradle must find a JDK 21; set `JAVA_HOME` to one if it says it cannot).
-2. In IntelliJ IDEA 2025.2 or later: **Settings › Plugins › ⚙ › Install Plugin from Disk…**, choose `ide/nv-intellij/build/distributions/nv-intellij-0.1.0-SNAPSHOT.zip`, and restart.
+1. Build the ZIP: `cd ide/nv-intellij && ./gradlew buildPlugin` (Gradle must find a JDK 25; set `JAVA_HOME` to one if it says it cannot).
+2. In IntelliJ IDEA 2026.2 or later: **Settings › Plugins › ⚙ › Install Plugin from Disk…**, choose `ide/nv-intellij/build/distributions/nv-intellij-0.1.0-SNAPSHOT.zip`, and restart.
 3. Open a `.nv` file. There is nothing to configure: no language server, no path to `nv`.
 
 To update, build the ZIP again and install it over the old one.
@@ -80,7 +80,7 @@ The table is the compiler's (`Symbols` in `compiler/…/lexer/Symbols.kt`), so o
 | **Structure view** | Declarations with their members, invariants and laws |
 | **Go to Symbol / Go to Class** | Across the project, members included |
 | **Debugger** | Breakpoints, stepping, variables, evaluate: see Debugging |
-| **Inspection** | An ASCII operator where there is a symbol, with a fix |
+| **Inspection** | An ASCII spelling where there is a symbol (`->`, `<=`, and `forall` or `div` where they are the symbol and not a name), with a fix. The compiler says which; the language server gives other editors the same list |
 
 Not there: rename, Find Usages across files (uses are known within one file and what it imports), inlay hints. Files that a file imports are read from disk, so save an imported file to see its changes elsewhere.
 
@@ -98,7 +98,7 @@ Click in the gutter of a `.nv` file to set a breakpoint, then start Debug: from 
 |---|---|
 | Breakpoints | On lines, one a line, with an optional condition |
 | Stepping | Step over, into and out; resume; pause; run to cursor |
-| Frames | Every thread's stack; frames of the runtime, which have no source here, are grey |
+| Frames | Every thread's stack; frames of the runtime, which have no source here, are grey, and at a panic the ones above the program's own frame are left out |
 | Variables | Values as Nordvest writes them (`[1, 2, 3]`, `"abc"`), with elements and fields as children |
 | Evaluate and watches | Rest the mouse on a name, or type an expression |
 | Panics | The program stops where it panicked, with the message in the console and the variables still there. A panic that the program catches (`panicMessage`, a claim being shrunk) stops too: resume |
@@ -116,8 +116,8 @@ Bracket matching, **Cmd+/** for `//` comments, and an Enter key that keeps the i
 
 | Tool | Version |
 |---|---|
-| IntelliJ IDEA | 2025.2 or later (Community or Ultimate) |
-| JDK | 21 |
+| IntelliJ IDEA | 2026.2 or later: the plugin contains the compiler, which is compiled for Java 25, and needs an IDE that runs on it |
+| JDK | 25 |
 | Gradle | 9.4.1, by this directory's wrapper (the same version as the root build) |
 
 ```bash
@@ -149,7 +149,7 @@ src/main/kotlin/nv/intellij/
 ├── structure/     Structure view, from the compiler's outline
 ├── index/         Symbol index from the same outline; Go to Symbol / Class
 ├── editor/        Symbol input, Enter handler, bracket matcher, commenter
-├── inspections/   ASCII operator → symbol
+├── inspections/   ASCII spelling → symbol
 ├── run/           Run configurations, gutter icons
 ├── debug/         Breakpoints and the debug process over lldb-dap
 └── settings/
@@ -161,7 +161,8 @@ What the plugin takes from the compiler, and through what:
 |---|---|
 | `NordvestLexer` | `editor.PieceScanner`: the compiler's `Lexer` in its tolerant mode, with white space and comments added so that every character is covered |
 | Everything in `analysis/` | `editor.LanguageService`: errors, hover, definition, references, completion, formatting, outline, meanings. `nv lsp` is the same service behind the Language Server Protocol |
-| Symbol input, the inspection | `lexer.Symbols` |
+| Symbol input | `lexer.Symbols` |
+| The inspection | `LanguageService.spellings` |
 | Structure view, index | `doc.Outline`, which `nv outline` and `nv doc` also read |
 
 IntelliJ's own syntax tree of a Nordvest file is flat: the tokens in a row. The structure of a program is asked of the compiler by position, not read from a tree built here.

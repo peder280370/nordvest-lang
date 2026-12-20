@@ -201,9 +201,14 @@ class NordvestDebugProcess(session: XDebugSession, private val launch: DebugLaun
             handler.notifyTextAvailable("Stopped at a panic${if (message.isEmpty()) "" else ": " + message.trim('"')}\n", ProcessOutputTypes.SYSTEM)
         } else if (body.get("reason")?.asString == "exception")
             handler.notifyTextAvailable("Stopped: ${body.get("description")?.asString ?: "exception"}\n", ProcessOutputTypes.SYSTEM)
+        // The runtime's frames above the program's are left out of the stack, before the session is told: it
+        // opens on the first frame it is given, and newer IDEs choose that frame more than once and later,
+        // so that naming another one (getTopFrame, setCurrentStackFrame) holds only some of the time.
+        active.frames?.let { frames ->
+            val own = frames.indexOfFirst { it.sourcePosition != null }
+            if (own > 0) active.frames = frames.drop(own)
+        }
         session.positionReached(context)
-        val frames = active.frames ?: return
-        if (frames.firstOrNull()?.sourcePosition == null) frames.firstOrNull { it.sourcePosition != null }?.let { session.setCurrentStackFrame(active, it, false) }
     }
 
     private inner class Suspended(val active: ThreadStack, val all: List<ThreadStack>) : XSuspendContext() {

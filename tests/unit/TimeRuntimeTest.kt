@@ -21,7 +21,7 @@ class TimeRuntimeTest : NvCompilerTestBase() {
     }
 
     @Test fun `time runtime functions are defined in the C runtime`() {
-        val ir = compileOk("module test\nfn main()\n    println(\"ok\")")
+        compileOk("module test\nfn main()\n    println(\"ok\")")
         assertTrue(runtimeDefines("nv_time_now_ms"),       "nv_time_now_ms missing")
         assertTrue(runtimeDefines("nv_time_now_float"), "nv_time_now_float missing")
         assertTrue(runtimeDefines("nv_time_monotonic_ns"), "nv_time_monotonic_ns missing")

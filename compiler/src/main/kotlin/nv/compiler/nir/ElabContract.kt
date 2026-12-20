@@ -17,7 +17,7 @@ internal fun mentions(e: Expr, name: String): Boolean =
     Regex("(?<![\\w.$])" + Regex.escape(name) + "(?!\\w)").containsMatchIn(text(e))
 
 /** The function a clause is written in, for the message: a lambda's clauses belong to the function around it. */
-private fun Elaborator.written(): FnInfo { var c = cur; while (c.parent != null) c = c.parent!!; return c.info }
+private fun Elaborator.written(): FnInfo { var c = cur; while (c.parent != null) c = c.parent; return c.info }
 
 /** `name requires n ≥ 0 (line 3)`: what a broken contract panics with. */
 internal fun contractText(f: FnInfo, word: String, c: Contract): String {
@@ -30,7 +30,7 @@ internal fun Elaborator.contractCheck(c: Contract, message: X): S {
     return SIf(XNot(holds), listOf(SExpr(panicX(message))), emptyList())
 }
 
-private fun Elaborator.concat(a: X, b: X): X = XBin(BinaryOp.PLUS, a, b, TStr, null)
+private fun concat(a: X, b: X): X = XBin(BinaryOp.PLUS, a, b, TStr, null)
 
 /** Each check stands at the line of its clause, which is where a panic from it is reported. */
 internal fun Elaborator.checks(word: String, clauses: List<Contract>): List<S> {
