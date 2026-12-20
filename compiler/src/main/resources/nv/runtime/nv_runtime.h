@@ -94,6 +94,7 @@ extern _Thread_local NvFrame *nv_trace_top;
 
 /* ── strings ────────────────────────────────────────────────────────────── */
 NvStr  *nv_str_new(const char *bytes, int64_t len);
+NvArray *nv_str_bytes(NvStr *s);   /* the bytes of a string as an array of int */
 NvStr  *nv_str_from_c(const char *cstr);
 NvStr  *nv_str_concat(NvStr *a, NvStr *b);
 bool    nv_str_eq(NvStr *a, NvStr *b);

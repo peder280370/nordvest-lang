@@ -1,0 +1,11 @@
+import numbers.squares
+import std.math
+
+/** A circle of a radius that is not negative. */
+pub class Circle(pub radius: float)
+    requires radius ≥ 0.0
+
+    /** The area. */
+    pub fn area() → float
+        ensures result ≥ 0.0
+        → π * square(radius)

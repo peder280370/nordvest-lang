@@ -1,0 +1,6 @@
+import geometry.circle
+import numbers
+
+/** A short description of a circle of radius `r`. */
+pub fn describe(r: float) → str
+    → "circle {r}: area {Circle(r).area().round()}, half square {halfSquare(r)}"

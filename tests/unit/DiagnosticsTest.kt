@@ -239,4 +239,28 @@ class DiagnosticsTest : NvCompilerTestBase() {
         val missing = errors.find { it.message.contains("Rect") || it.message.contains("non-exhaustive") || it.message.contains("missing") }
         assertTrue(missing != null, "Should report missing Rect arm; errors: ${errors.map { it.message }}")
     }
+
+    // ── found while writing the pdf packages ──────────────────────────────
+
+    @Test fun `an arrow with no value says to write return, and the fix does`() {
+        val e = (nv.compiler.Compiler.compile("fn show(n: int)\n    if n < 0\n        →\n    print(n)\nfn main()\n    show(1)\n", "t.nv") as nv.compiler.CompileResult.Failure).errors.single()
+        assertEquals("arrow-without-value", e.code)
+        assertTrue("write `return`" in e.message, e.message)
+        assertEquals("return", e.fixes.single().edits.single().text)
+    }
+
+    @Test fun `an argument that a method of a number does not take is an error`() {
+        fun message(body: String) = (nv.compiler.Compiler.compile("fn main()\n    $body\n", "t.nv") as nv.compiler.CompileResult.Failure).errors.single().let { it.code to it.message }
+        assertEquals("wrong-argument-count" to "'round' takes no argument, but 1 was given; it gives a whole number as a float. For a number of decimals, `x.toFixed(2)` or `\"{x:.2f}\"` gives the text",
+            message("print((12.566).round(2))"))
+        assertEquals("wrong-argument-count" to "'pow' takes 1 argument, but 2 were given", message("print((2.0).pow(3.0, 4.0))"))
+        assertEquals("wrong-argument-count" to "'countOnes' takes no argument, but 1 was given", message("print((7).countOnes(1))"))
+    }
+
+    @Test fun `a comma between the values of a match arm says to write a bar, and the fix does`() {
+        val src = "fn kind(op: str) → str\n    match op\n        \"Td\", \"TD\": → \"move\"\n        _: → \"other\"\nfn main()\n    print(kind(\"Td\"))\n"
+        val e = (nv.compiler.Compiler.compile(src, "t.nv") as nv.compiler.CompileResult.Failure).errors.single()
+        assertEquals("match-arm-comma", e.code)
+        assertEquals(" |", e.fixes.single().edits.single().text)
+    }
 }

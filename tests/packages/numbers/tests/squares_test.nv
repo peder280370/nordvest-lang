@@ -1,0 +1,8 @@
+import numbers
+import numbers.squares
+import std.test
+
+@test
+fn halves()
+    assertEq(halfSquare(4.0), 8.0)
+    assertEq(half(3.0), 1.5)      // pub(pkg): a test is a file of the package

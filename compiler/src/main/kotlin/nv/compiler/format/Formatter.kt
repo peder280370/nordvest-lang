@@ -40,7 +40,12 @@ class Formatter(private val asciiMode: Boolean = false) {
     private fun comments(line: Int) {
         if (line <= 0) return
         trailing?.let { sb.append(indent).append(it).append("\n"); trailing = null }
-        while (pending.isNotEmpty() && pending.first().line < line) writeComment(pending.removeFirst())
+        while (pending.isNotEmpty() && pending.first().line < line) {
+            val c = pending.removeFirst()
+            writeComment(c)
+            // A doc comment with an empty line under it describes the file, not what comes next: the line stays.
+            if (c.text.startsWith("/**") && c.col == 1 && c.blankAfter && indentLevel == 0) sb.append("\n")
+        }
         if (pending.isNotEmpty() && pending.first().line == line && !pending.first().ownLine) trailing = pending.removeFirst().text
     }
 
@@ -64,10 +69,13 @@ class Formatter(private val asciiMode: Boolean = false) {
         sb.clear()
         indentLevel = 0
         pending.clear(); pending.addAll(comments.sortedBy { it.line })
+        // With the lexer's comments in hand every doc comment is among them, and is written from there,
+        // where it stood and as it stood. Only without them is the one the parser kept all there is.
+        docsArePending = comments.any { it.text.startsWith("/**") }
         trailing = null
 
         // Module declaration
-        file.docComment?.let {
+        file.docComment?.takeIf { !docsArePending }?.let {
             val firstLine = (file.module?.span ?: file.imports.firstOrNull()?.span)?.start?.line ?: 0
             // Comments above the doc comment stay above it.
             while (pending.isNotEmpty() && pending.first().line < firstLine - it.lines().size) writeComment(pending.removeFirst())
@@ -214,22 +222,29 @@ class Formatter(private val asciiMode: Boolean = false) {
         is AnnotationIntValue   -> v.text
     }
 
+    private var docsArePending = false
+
     private fun formatDocComment(doc: String?) {
         doc ?: return
+        if (docsArePending) return
         holdTrailing = true
         try { writeDocComment(doc) } finally { holdTrailing = false }
     }
 
     private fun writeDocComment(doc: String) {
-        val lines = doc.lines()
-        if (lines.size == 1) {
-            appendIndented("/** ${lines[0].trim()} */")
+        // The text as it stands between the marks: each line may begin with the ` * ` of the comment's
+        // margin, which is not part of it. What follows the margin keeps its indentation (an example).
+        val lines = doc.lines().map { line ->
+            val t = line.trimStart()
+            (if (t.startsWith("*")) t.drop(1).removePrefix(" ") else t).trimEnd()
+        }.dropWhile { it.isEmpty() }.dropLastWhile { it.isEmpty() }
+        if (lines.size <= 1) {
+            appendIndented("/** ${lines.firstOrNull()?.trim() ?: ""} */")
         } else {
             appendIndented("/**")
             for (line in lines) {
-                val trimmed = line.trim()
-                if (trimmed.isEmpty()) appendIndented(" *")
-                else appendIndented(" * $trimmed")
+                if (line.isEmpty()) appendIndented(" *")
+                else appendIndented(" * $line")
             }
             appendIndented(" */")
         }
@@ -729,6 +744,8 @@ class Formatter(private val asciiMode: Boolean = false) {
      * spawn. Returns false, writing nothing, for any other value.
      */
     private fun appendWithSpawnBlock(prefix: String, value: Expr?): Boolean {
+        // A match as the value: its arms are the lines below, as for a match that is a statement.
+        if (value is MatchExpr) { formatMatchExprLines(value, prefix); return true }
         val lambda = (value as? SpawnExpr)?.expr as? LambdaExpr ?: return false
         val body = lambda.body as? BlockLambdaBody ?: return false
         if (lambda.params.isNotEmpty()) return false
@@ -781,8 +798,8 @@ class Formatter(private val asciiMode: Boolean = false) {
         }
     }
 
-    private fun formatMatchExprLines(expr: MatchExpr) {
-        appendIndented("match ${formatExpr(expr.subject)}")
+    private fun formatMatchExprLines(expr: MatchExpr, prefix: String = "") {
+        appendIndented("${prefix}match ${formatExpr(expr.subject)}")
         indentLevel++
         for (arm in expr.arms) {
             comments(arm.span.start.line)
@@ -791,6 +808,15 @@ class Formatter(private val asciiMode: Boolean = false) {
             when (val body = arm.body) {
                 is ExprMatchArmBody  -> appendIndented("${pat}:${guard} ${arrow()} ${formatExpr(body.expr)}")
                 is BlockMatchArmBody -> {
+                    // An arm written on one line stays on one: `1: print("one")`, `"TL": leading = n[0]`.
+                    val only = body.stmts.singleOrNull()?.takeIf { it.span.start.line == arm.pattern.span.start.line }
+                    val inline = when (only) {
+                        is ExprStmt, is BreakStmt, is ContinueStmt, is ThrowStmt -> formatStmtInline(only)
+                        is ReturnStmt -> if (only.value == null) "return" else null
+                        is AssignStmt -> "${formatExpr(only.target)} ${formatAssignOp(only.op)} ${formatExpr(only.value)}"
+                        else -> null
+                    }
+                    if (inline != null && "{ ... }" !in inline) { appendIndented("${pat}:${guard} $inline"); continue }
                     appendIndented("${pat}:${guard}")
                     indentLevel++
                     for (s in body.stmts) formatStmt(s)

@@ -150,6 +150,23 @@ static bool write_text(NvStr *p, NvStr *t, const char *mode) {
 void    nv_fs_write_text(NvStr *p, NvStr *t)  { write_text(p, t, "wb"); }
 void    nv_fs_append_text(NvStr *p, NvStr *t) { write_text(p, t, "ab"); }
 bool    nv_fs_try_write(NvStr *p, NvStr *t, bool append) { return write_text(p, t, append ? "ab" : "wb"); }
+/* A file as an array of its bytes, each an int in [0, 255]; NULL if it cannot be opened. */
+NvArray *nv_fs_read_bytes(NvStr *p) {
+    FILE *f = fopen(p->data, "rb"); if (!f) return NULL;
+    NvStr *s = slurp(f); fclose(f);
+    return nv_str_bytes(s);
+}
+/* Writes the low byte of each element. False if the file cannot be opened or written in full. */
+bool nv_fs_write_bytes(NvStr *p, NvArray *a) {
+    FILE *f = fopen(p->data, "wb"); if (!f) return false;
+    unsigned char buf[4096]; bool ok = true;
+    for (int64_t i = 0; i < a->len && ok; ) {
+        size_t n = 0;
+        while (n < sizeof buf && i < a->len) buf[n++] = (unsigned char)a->data[i++];
+        ok = fwrite(buf, 1, n, f) == n;
+    }
+    return fclose(f) == 0 && ok;
+}
 bool    nv_fs_exists(NvStr *p)  { return nv_plat_exists(p->data); }
 bool    nv_fs_is_dir(NvStr *p)  { return nv_plat_is_dir(p->data); }
 bool    nv_fs_is_file(NvStr *p) { return nv_plat_is_file(p->data); }

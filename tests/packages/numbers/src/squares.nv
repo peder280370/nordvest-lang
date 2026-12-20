@@ -1,0 +1,8 @@
+/** The square of `x`. */
+pub pure fn square(x: float) → float
+    ensures result ≥ 0.0
+    → x * x
+
+/** Shared inside numbers only. */
+pub(pkg) fn half(x: float) → float
+    → x / 2.0

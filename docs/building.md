@@ -23,6 +23,19 @@ cd nordvest-lang
 ./nv run examples/hello.nv
 ```
 
+To install it, build the release archive, unpack it anywhere, and put its folder on the `PATH`:
+
+```bash
+./gradlew :tools:release   # tools/build/distributions/nv-<version>.tar.gz and .zip
+tar xzf tools/build/distributions/nv-*.tar.gz -C /path/to/tools
+export PATH="$PATH:/path/to/tools/nv-<version>"    # in your shell's start-up file
+nv version
+```
+
+A symbolic link to `nv` from a directory that is already on the `PATH` does as well, and so does a link to the `nv` of a checkout, which then follows each `./gradlew :tools:fatJar`. `tests/install/run.sh` unpacks the archive in a temporary folder and runs a program there.
+
+The archive holds `nv.jar` and the launchers `nv` and `nv.cmd`, which look for the JAR beside themselves. The version is the one line of `compiler/src/main/resources/nv/version.txt`, and pushing the tag `v<version>` makes CI publish the archives as a release.
+
 Three things to know:
 
 - **Gradle needs to find a JDK 25.** The build pins a Java 25 toolchain and downloads none. With a JDK 25 installed in the usual place Gradle finds it by itself; if it says that no Java 25 installation matches, set `JAVA_HOME` to one when running `./gradlew`. The compiler is compiled for Java 25, so `./nv` needs Java 25 or later, and the IntelliJ plugin, which contains the compiler, an IDE that runs on it (2026.2 does).
@@ -46,8 +59,8 @@ The measure of progress is the conformance suite: a feature is done when its pro
 
 | Kind | Where | Run with | What it shows |
 |---|---|---|---|
-| Conformance programs | `tests/conformance/` | `tests/conformance/run.sh` | One small program per feature, each compared with its `.expected` output. 133 of 133 pass. |
-| Unit tests | `tests/unit/` | `./gradlew build` | JUnit tests of the lexer, parser, elaborator, emitter, runtime, formatter, language server, editor support and CLI. 1194 pass. |
+| Conformance programs | `tests/conformance/` | `tests/conformance/run.sh` | One small program per feature, each compared with its `.expected` output. 135 of 135 pass. |
+| Unit tests | `tests/unit/` | `./gradlew build` | JUnit tests of the lexer, parser, elaborator, emitter, runtime, formatter, language server, editor support and CLI. 1218 pass. |
 | Examples | `examples/` | `examples/run.sh` | Every example runs; where an `.expected` file exists the output is compared. 27 of 27 pass. |
 | Proofs | `tests/proofs/` | `LeanProofTest` in the build; `tests/proofs/run.sh` | `nv prove` proves every contract in `cases/` and fails on those in `unproved/`. Skipped without Lean. |
 | Benchmarks | `tests/performance/` | `tests/performance/run.py` | Nineteen problems timed in Nordvest, C and Java. Not part of the build or CI. |

@@ -1529,6 +1529,8 @@ import std.collections.HashMap
 import myapp.utils as utils     // alias
 ```
 
+In a package (a directory with an `nv.pkg`, see [the toolchain](toolchain.md#packages)) a module is named `<package>.<path from the package's src/>`, where the package's name is the one its `nv.pkg` gives, and inside the package its own name may be left out. A `module` line in such a file is optional and must say that name. A file in no package imports the files beside it.
+
 Imported symbols are accessed with the module name prefix unless aliased. A bare `import myapp.utils as utils` makes `utils.symbol` available.
 
 ### 14.2 Visibility Levels
@@ -1536,7 +1538,7 @@ Imported symbols are accessed with the module name prefix unless aliased. A bare
 | Modifier | Visible to |
 |----------|-----------|
 | `pub` | All importers of this package |
-| `pub(pkg)` | All modules within the same package |
+| `pub(pkg)` | All files of the same package: those under one `nv.pkg`, or of one directory where there is none |
 | (none) | The current file only |
 
 ```

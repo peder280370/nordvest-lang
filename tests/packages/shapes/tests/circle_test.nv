@@ -1,0 +1,8 @@
+import shapes.geometry.circle
+import numbers.squares
+import std.test
+
+@test
+fn unitCircle()
+    assertEq(Circle(1.0).area().round(), 3.0)
+    assertEq(square(3.0), 9.0)

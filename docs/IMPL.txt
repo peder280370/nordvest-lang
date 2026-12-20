@@ -3,10 +3,10 @@ NORDVEST — IMPLEMENTATION STATUS
 
 What runs today, measured. The roadmap is in PLAN.txt.
 
-Last measured: 2026-12-19, macOS arm64, Apple Clang 21.
+Last measured: 2026-12-20, macOS arm64, Apple Clang 21.
 
-  Conformance programs    133 of 133 pass     tests/conformance/run.sh
-  Unit tests              1194 pass     ./gradlew build
+  Conformance programs    135 of 135 pass     tests/conformance/run.sh
+  Unit tests              1218 pass     ./gradlew build
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -58,7 +58,8 @@ Basics
   ok     let / var, int, float, bool, str             var_float
   ok     Top-level let                                var_top_level_let
   ok     String interpolation, format specifiers      str_concat_eq, str_format_spec
-  ok     + - * / ÷ % and bitwise & | ⊕                ops_intdiv_bitwise
+  ok     + - * / ÷ % and bitwise & | ⊕ << >>          ops_intdiv_bitwise
+         >> keeps the sign. Shifts bind tighter than & and |.
   ok     ∧ ∨ ¬ and comparisons                        ops_logic_unicode
   ok     ÷ % / with negative operands and zero        arith_division
          ÷ rounds down (-7 ÷ 2 is -4) but % truncates (-7 % 2 is -1), so
@@ -199,10 +200,15 @@ Pattern matching
   ok     Ranges, wildcard, is                         match_int_range, match_is_test
   ok     Sealed variants with any number of fields    match_sealed_two_fields
   ok     Statement arms                               match_statement_arm
+  ok     A match as the value of a let or an
+         assignment, with statements after it; and
+         `nv fmt` writes it back with its arms        match_as_value
   ok     Exhaustiveness for sealed classes, enums,
          bool, nullable and Result                    match_exhaustive_error
          Guards, or-patterns and nested patterns: not measured.
          After a `nil:` arm, a binding arm does not narrow to non-nil.
+         Arms of a match used as a value must have one type: `v` in one
+         and `nil` in another is an error, not a `T?` (PLAN.txt, 7).
 
 Null safety
   ok     T?, ??, if let, guard let, ?.                null_guard_let, null_safe_navigation
@@ -331,8 +337,8 @@ Modules
   ok     import of a file next to the program         mod_import_file
   ok     pub, pub(pkg) and file-private, for          unit test only
          functions, types, fields and methods
-         A package is a directory: pub(pkg) reaches the files beside the
-         declaring one.
+         A package is the files under one nv.pkg, and pub(pkg) reaches all
+         of them; where there is no nv.pkg it is the files of one directory.
 
 
 RUNTIME AND LIBRARY
@@ -394,6 +400,13 @@ compiler and loaded on `import std.x` or on first use of one of their names.
 
   These four are written in Nordvest with no runtime code of their own.
 
+  ok     std.fs: a file as bytes                      lib_file_bytes
+         readBytes(path) and Path(p).readBytes() give Bytes?, nil when the
+         file cannot be opened; writeBytes(path, bytes) and
+         Path(p).writeBytes(bytes) say whether the file was written. The
+         whole file at once, and a Bytes holds a word for each byte, so a
+         file takes eight times its size in memory.
+
   lib_file_path and lib_regex_json exercise File, Path, Regex and Json, and
   lib_bitset exercises BitSet; lib_autoload uses library classes with no
   import. The rest is covered by the *RuntimeTest unit
@@ -424,8 +437,49 @@ TOOLS
          each as a program's own file, so that all its clauses run.
          A false claim or a broken contract fails the test it happens in.
          std.test has panicMessage(body) and assertPanics(body).
-         nv pkg: not measured since the back end was replaced. It does
-         not depend on it.
+  ok     An installed nv (PLAN.txt M12, step 1)        tests/install/run.sh
+         `./gradlew :tools:release` writes nv-<version>.tar.gz and .zip to
+         tools/build/distributions/: nv.jar with the launchers `nv` and
+         `nv.cmd` beside it. The launcher finds the JAR beside itself, also
+         through symbolic links, and uses JAVA_HOME or the `java` on the
+         PATH. The script unpacks the archive elsewhere and compiles and
+         runs a program outside the checkout; CI runs it on macOS and
+         Linux, and a tag v<version> publishes the archives. The version
+         is written once, in compiler/src/main/resources/nv/version.txt.
+         nv.cmd has not been run: nothing has been run on Windows.
+  ok     Packages (PLAN.txt M12, steps 2 and 3)        tests/packages/run.sh
+         A directory with an nv.pkg is a package: its sources in src/, its
+         tests in tests/. nv.pkg holds name, version, description and entry
+         (the file with main; without it the package is a library), then
+         [dependencies], each `name = { path = "../name" }`. A mistake in
+         the file is a compile error at its line (package-file).
+         `import pdf.objects` is src/objects.nv (or src/objects/mod.nv) of
+         the package pdf: the package itself or one it depends on, also
+         through another dependency. `import pdf` is src/pdf.nv or
+         src/mod.nv. The name is the one in nv.pkg, whatever the directory
+         is called. Inside a package its own name may be left out. A
+         `module` line is optional there and must say the name the file's
+         place gives it (module-name, with a fix). The entry is a file in
+         src/. Sources left beside nv.pkg are an error that says to move
+         them. A file in no package imports what lies beside it, as
+         before.
+         In a package, or a directory below it, `nv run` and `nv build`
+         take the entry file (the binary is named after the package) and
+         `nv test` and `nv check` the whole package; .nv-cache is in the
+         package root. A test in tests/ imports its package by name, and a
+         file beside it as a file; nothing under tests/ is a module that
+         another package could import. In another package only `requires` is checked. The language
+         server and `nv prove` resolve imports the same way.
+         Used outside this repository by three packages in
+         ../nordvest-projects (not run by CI): flate (inflate, zlib,
+         Adler-32), pdf (the text of PDF files) which depends on it, and
+         the program pdftext which depends on pdf; each with tests, and
+         flate and pdf with contracts that `nv prove` proves.
+         nv pkg init [--lib], new <name> [--lib], add <name> --path <dir>,
+         list. Not there: dependencies by version (a line `name = "1.0"`
+         is read, and importing it is an error that says so), `nv debug`
+         and `nv prove` without a file, and a check that a package lists
+         every package it imports: one that a dependency lists is found too.
   ok     nv outline <path>… [--pub] [--json]          unit test only
          The declarations of a file or directory without their bodies:
          each as written on one line, with its line, its requires, ensures

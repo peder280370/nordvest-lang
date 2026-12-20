@@ -111,6 +111,7 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
         val top = brackets.lastOrNull() ?: return false
         if ((top.kind != '[' && top.kind != ']') || top.commas != 1 || !lastEndsExpression()) return false
         if (lastTokenKind == TokenKind.INT_LIT || lastTokenKind == TokenKind.FLOAT_LIT) return true
+        if (filterFollows()) return true
         var i = pos + 1
         var depth = 0
         var parens = 0
@@ -130,6 +131,18 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
             i++
         }
         return true
+    }
+
+    /**
+     * True when the filter of a comprehension follows the `[` at [pos]: `[x for i in [0, n[ if p(i)]`.
+     * An `if` there could also begin an index, `xs[if c then 1 else 2]`, which has a `then`.
+     */
+    private fun filterFollows(): Boolean {
+        var i = pos + 1
+        while (i < len && (src[i] == ' ' || src[i] == '\t')) i++
+        if (!src.startsWith("if", i) || i + 2 >= len || !(src[i + 2] == ' ' || src[i + 2] == '(')) return false
+        val line = src.substring(i, src.indexOf('\n', i).let { if (it < 0) len else it })
+        return !Regex("(?<![\\p{L}\\p{N}_])then(?![\\p{L}\\p{N}_])").containsMatchIn(line)
     }
 
     // ── String-interpolation mode stack ──────────────────────────────────────
@@ -274,7 +287,9 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
         var i = from - 1
         while (i >= 0 && (src[i] == ' ' || src[i] == '\t')) i--
         val ownLine = i < 0 || src[i] == '\n' || src[i] == '\r'
-        comments += Comment(start.line, start.col, src.substring(from, pos).trimEnd(), ownLine)
+        var j = pos; var newlines = 0
+        while (j < len && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r' || src[j] == '\n') && newlines < 2) { if (src[j] == '\n') newlines++; j++ }
+        comments += Comment(start.line, start.col, src.substring(from, pos).trimEnd(), ownLine, blankAfter = newlines >= 2)
     }
 
     private fun skipLineComment() {
@@ -302,7 +317,7 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
     }
 
     private fun lexDocComment(): Token {
-        val start = location()
+        val start = location(); val from = pos
         val sb = StringBuilder()
         advance(); advance(); advance() // consume '/**'
         while (pos < len) {
@@ -318,6 +333,8 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
                 advance()
             }
         }
+        // Also with the comments, as every other doc comment is: the formatter writes it back from there.
+        recordComment(start, from)
         return Token(TokenKind.DOC_COMMENT, sb.toString(), span(start))
     }
 

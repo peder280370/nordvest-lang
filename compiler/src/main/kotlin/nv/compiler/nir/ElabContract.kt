@@ -39,8 +39,9 @@ internal fun Elaborator.checks(word: String, clauses: List<Contract>): List<S> {
     return if (checksOn(word)) out else emptyList()
 }
 
-/** A file that is not the program's own: the library, or an installed package. */
-internal fun Elaborator.dependency(): Boolean = currentFile.startsWith("<std>") || "/.nv-packages/" in currentFile.replace('\\', '/')
+/** A file that is not the program's own: the library, or a file of another package than the program's. */
+internal fun Elaborator.dependency(): Boolean = currentFile.startsWith("<std>") || "/.nv-packages/" in currentFile.replace('\\', '/') ||
+    (ownPackage != null && dependencyFiles.getOrPut(currentFile) { nv.compiler.Packages.rootOf(currentFile).let { it != null && it != ownPackage } })
 
 /**
  * Whether clauses of the kind [word] are run here. In the program's own files all are. In a

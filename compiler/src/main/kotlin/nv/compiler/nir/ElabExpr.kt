@@ -66,7 +66,10 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
     is ConstPiExpr -> XFloat(Math.PI)
     is ConstInfExpr -> XFloat(Double.POSITIVE_INFINITY)
     // A local, parameter or pattern binding named `e` shadows Euler's number.
-    is ConstEExpr -> if (lookupVar("e") != null) ident(IdentExpr(e.span, "e"), expected) else XFloat(Math.E)
+    // Anything the program itself calls `e` hides the constant: a variable, a field or property of the
+    // type whose method this is, or a global. (A field once lost to the constant, without an error.)
+    is ConstEExpr -> if (lookupVar("e") != null || globals["e"] != null ||
+        cur.selfClass?.let { it.fieldIndex("e") >= 0 || it.findProperty("e") != null } == true) ident(IdentExpr(e.span, "e"), expected) else XFloat(Math.E)
     is InterpolatedStringExpr -> interpolate(e)
     is IdentExpr -> ident(e, expected)
     is WildcardExpr -> err("'_' is only meaningful in a pattern or on the right of |>", e.span)

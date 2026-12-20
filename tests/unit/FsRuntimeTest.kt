@@ -90,6 +90,26 @@ class FsRuntimeTest : NvCompilerTestBase() {
         assertEquals("hello 54\nrenamed ok\ndeleted ok", out)
     }
 
+    @Test fun `a file is written and read as bytes`() {
+        assumeTrue(clangAvailable())
+        val ir = compileOk("""
+            import std.fs
+            import std.bytes
+            fn main()
+                let p = Path.of("/tmp/nv_fs_bytes.bin")
+                println(p.writeBytes(Bytes.of([0, 1, 255, 0, 128])))
+                println(p.size())
+                println((p.readBytes() ?? Bytes()).toArray())
+                p.delete()
+                println(readBytes(p.value) == nil)
+                println(writeBytes("/no/such/dir/x.bin", Bytes()))
+        """.trimIndent())
+        val out = runProgram(ir)
+        assertEquals("true\n5\n[0, 1, 255, 0, 128]\ntrue\nfalse", out)
+        assertTrue(runtimeDefines("nv_fs_read_bytes"))
+        assertTrue(runtimeDefines("nv_fs_write_bytes"))
+    }
+
     @Test fun `fs joinPath parentDir fileName fileExt run correctly`() {
         assumeTrue(clangAvailable())
         val ir = compileOk("""

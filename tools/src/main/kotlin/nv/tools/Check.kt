@@ -111,7 +111,10 @@ class CheckReport(val files: List<String>, val errors: List<CompileError>, val h
                 (Compiler.compile(source, f.path) as? CompileResult.Failure)?.let { errors += it.errors }
                 if ("todo(" in source) holes += try { Compiler.analyze(source, f.path).holes } catch (_: Exception) { emptyList() }
             }
-            return CheckReport(files.map { it.path }, errors.toList(), holes)
+            // A file is compiled by itself and again by each file that imports it, and a package names
+            // its files by their full paths: the same error is one error, under the path it was first seen by.
+            fun same(path: String) = runCatching { File(path).canonicalPath }.getOrDefault(path)
+            return CheckReport(files.map { it.path }, errors.distinctBy { listOf(same(it.sourcePath), it.line, it.column, it.message) }, holes)
         }
     }
 }

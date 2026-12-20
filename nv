@@ -1,18 +1,39 @@
 #!/usr/bin/env bash
-# nv — Nordvest language toolchain wrapper
+# nv: the Nordvest toolchain.
 #
-# Invokes the nv fat JAR.  Build it first with:
-#   ./gradlew :tools:fatJar
-#
+# Runs nv.jar, which is looked for beside this script (an installed release) and then in
+# tools/build/libs/ (a checkout of the repository, after ./gradlew :tools:fatJar).
+# The script may be reached through symbolic links, so that ~/bin/nv can point at it.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-JAR="$SCRIPT_DIR/tools/build/libs/nv.jar"
+SELF="${BASH_SOURCE[0]}"
+while [[ -L "$SELF" ]]; do
+    DIR="$(cd -P "$(dirname "$SELF")" && pwd)"
+    SELF="$(readlink "$SELF")"
+    [[ "$SELF" != /* ]] && SELF="$DIR/$SELF"
+done
+DIR="$(cd -P "$(dirname "$SELF")" && pwd)"
 
-if [[ ! -f "$JAR" ]]; then
-    echo "nv: toolchain JAR not found. Build it first:" >&2
+if [[ -f "$DIR/nv.jar" ]]; then
+    JAR="$DIR/nv.jar"
+elif [[ -f "$DIR/tools/build/libs/nv.jar" ]]; then
+    JAR="$DIR/tools/build/libs/nv.jar"
+elif [[ -f "$DIR/settings.gradle.kts" ]]; then
+    echo "nv: nv.jar is not built. In $DIR, run:" >&2
     echo "    ./gradlew :tools:fatJar" >&2
+    exit 1
+else
+    echo "nv: nv.jar is missing from $DIR, where it should be beside this script." >&2
     exit 1
 fi
 
-exec java -jar "$JAR" "$@"
+if [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]]; then
+    JAVA="$JAVA_HOME/bin/java"
+elif command -v java >/dev/null 2>&1; then
+    JAVA=java
+else
+    echo "nv: java was not found. nv needs Java 25 or later on the PATH, or JAVA_HOME set to one." >&2
+    exit 1
+fi
+
+exec "$JAVA" -jar "$JAR" "$@"

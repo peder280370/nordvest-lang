@@ -558,9 +558,26 @@ private val STR_METHODS: Map<String, StrM> = HashMap<String, StrM>().apply {
     m("count_of,occurrences", "nv_str_count", TInt, s)
 }
 
+/**
+ * A method of a built-in type. On a number an argument that the method does not take is an error:
+ * `x.round(2)` once compiled and rounded to a whole number, with the 2 never looked at.
+ */
 private fun Elaborator.builtinMethod(recv: X, name: String, args: List<CallArg>, span: SourceSpan?): X? {
+    val taken = IntArray(1)
+    val x = builtinMethodOf(recv, name, args, span, taken) ?: return null
+    val head = recv.ty.head()
+    if ((head == TInt || head == TFloat) && args.size > taken[0]) {
+        val takes = if (taken[0] == 0) "no argument" else "${taken[0]} argument${if (taken[0] == 1) "" else "s"}"
+        val hint = if (name in setOf("round", "floor", "ceil", "trunc")) "; it gives a whole number as a float. For a number of decimals, `x.toFixed(2)` or `\"{x:.2f}\"` gives the text" else ""
+        err("'$name' takes $takes, but ${args.size} ${if (args.size == 1) "was" else "were"} given$hint", span)
+    }
+    return x
+}
+
+private fun Elaborator.builtinMethodOf(recv: X, name: String, args: List<CallArg>, span: SourceSpan?, taken: IntArray): X? {
     fun arg(i: Int, ty: Ty? = null): X {
         val a = args.getOrNull(i) ?: err("'$name' needs ${i + 1} argument(s)", span)
+        taken[0] = maxOf(taken[0], i + 1)
         val x = expr(a.expr, ty)
         return if (ty != null) coerce(x, ty, a.expr.span) else x
     }

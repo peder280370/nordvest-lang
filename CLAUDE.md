@@ -6,7 +6,7 @@ Guidance for Claude Code (claude.ai/code) when working in this repository.
 
 Nordvest is a statically typed, compiled, indentation-sensitive language with mathematical notation in the grammar. This repository holds the compiler (Kotlin, emits textual LLVM IR, links with Clang), its C runtime, the standard library (Nordvest source), the `nv` CLI, an IntelliJ plugin, and the design documents.
 
-**Status:** `docs/PLAN.txt` milestones M1 to M7 are implemented: 133 of 133 programs in `tests/conformance/` and 27 of 27 examples pass on macOS arm64, and the conformance programs on Linux arm64 and x86_64. Memory is reclaimed by a collector in the runtime. The gaps are listed at the top of `docs/IMPL.txt`; the large one is that nothing has been linked or run on Windows. The Kotlin compiler is the permanent implementation; self-hosting is not a goal. Portability to macOS, Linux and Windows is a goal (`docs/PLAN.txt` section 4).
+**Status:** `docs/PLAN.txt` milestones M1 to M7 are implemented: 135 of 135 programs in `tests/conformance/` and 27 of 27 examples pass on macOS arm64, and the conformance programs on Linux arm64 and x86_64. Memory is reclaimed by a collector in the runtime. The gaps are listed at the top of `docs/IMPL.txt`; the large one is that nothing has been linked or run on Windows. The Kotlin compiler is the permanent implementation; self-hosting is not a goal. Portability to macOS, Linux and Windows is a goal (`docs/PLAN.txt` section 4).
 
 | Document | Use it for |
 |---|---|
@@ -24,6 +24,9 @@ Nordvest is a statically typed, compiled, indentation-sensitive language with ma
 ```bash
 ./gradlew build                 # compile everything and run all JUnit tests
 ./gradlew :tools:fatJar         # build tools/build/libs/nv.jar, which ./nv needs
+./gradlew :tools:release        # nv-<version>.tar.gz and .zip: nv.jar with the launchers nv and nv.cmd beside it
+tests/install/run.sh            # the archive unpacked elsewhere and used outside the checkout
+tests/packages/run.sh           # three packages that depend on each other by path: run, build, test, check
 ./gradlew :tests:test --tests 'nv.tests.ParserTest'            # one test class
 ./gradlew :tests:test --tests 'nv.tests.ParserTest.some name'  # one test
 
@@ -42,7 +45,7 @@ Nordvest is a statically typed, compiled, indentation-sensitive language with ma
 ./nv test  --std [module…]      # the example clauses of the library, each module as a program's own file
 ./nv doc   [path] [--html]
 ./nv doc --check <path>… | --std [module…]   # what the doc comments of public declarations lack
-./nv pkg   init | new <name> | add <pkg[@ver]> | install | list
+./nv pkg   init [--lib] | new <name> [--lib] | add <name> --path <dir> | list
 ./nv lsp                        # LSP server on stdio
 ./nv clean                      # delete .nv-cache/ in the current directory
 tests/conformance/run.sh        # every conformance program against its .expected
@@ -79,6 +82,7 @@ Things that are not obvious from the file list:
 
 - **The runtime is C**, in `compiler/src/main/resources/nv/runtime/`: `nv_gc.c` (the heap and its collector), `nv_core.c` (strings, arrays, maps, printing, dispatch), `nv_std.c` (methods, test runner), `nv_conc.c` (tasks, channels, generators), `nv_lib.c` (files, processes, time, JSON, hashes, …), `nv_regex.c`. Only `nv_platform_posix.c` and `nv_platform_win32.c` may include system headers; everything else uses the C standard library and `nv_platform.h`.
 - **The library is Nordvest source.** `stdlib/std/*.nv` is packed into the JAR. A module is loaded on `import std.x`, or when a program first uses a name the module defines (an index of names is built by regular expression in `Compiler.kt`). Library function bodies are elaborated only when called, and only what is reached is emitted, so a module costs a program nothing until it is used; the C runtime, by contrast, is linked whole. The names in the index are first come, first served across modules, so a new module puts its functions in classes (`Base64.encode`, `Csv.parse`) unless a bare name is unmistakably its own (`mean`). Inside a class a bare name means the method, so library classes call `_name` duplicates of their `@extern` functions.
+- **Packages.** `Package.kt` in the compiler reads `nv.pkg` (name, version, description, entry, `[dependencies]` by path) and finds the package of a file: the nearest `nv.pkg` at or above it. `Compiler.front` resolves imports with it, so the CLI, the language server and `nv prove` agree. The sources of a package are in `src/` (`Package.sources`) and a module's full name is `<package>.<path from src/>`, the package's name being the one in `nv.pkg`; a `module` line that says anything else is the error `module-name` (`moduleLine` in `Compiler.kt`); what is beside `src/` (`tests/`) is no module, and imports its helpers as files beside it; `Elaborator.canonicalModule` turns the short name that a file of the package may write into that, so one file is one module however it was imported. `Elaborator.ownPackage` is the program's package root: files of any other package are dependencies (`dependency()` in `ElabContract.kt`), and `checkVisible` holds `pub(pkg)` to one root. The commands that take no file (`entryFile`, `project` in `Main.kt`) and the cache directory look for the package from the working directory. With no `nv.pkg` everything is as before: imports beside the entry file, `pub(pkg)` for one directory. Never put an `nv.pkg` above `tests/` or the repository root, or every test file becomes part of that package.
 - **One representation per type.** `int`, `char`, enums and type parameters are `i64`; `float` is `double`; `bool` is `i1`; everything else is a pointer to a heap object with a header. `T?` of a reference is that reference or null; of anything else (a number, a bool, an enum, another nullable) it is null or a box. For a type parameter the descriptor decides at run time: `optKind` in `Elaborator.kt` and `nv_some` / `nv_opt_value` in the runtime hold the one rule, so a type parameter's descriptor must be right, and a runtime function that returns a `T?` builds it with `nv_some`. Where a `T?` of a number comes straight from a runtime call and is taken apart at once (`??`, `if let`, `guard let`, `for`), `taken` in `Elaborator.kt` calls the function's `_into` twin instead, which writes the value to a local and returns whether there was one; the names with a twin are in `INTO`. Generics are erased, with type descriptors as hidden arguments. Dynamic calls go through per-type method tables of word-ABI thunks.
 - **`@extern` ABI.** A symbol starting with `nv_` uses the runtime's types. Any other symbol is foreign: `str` crosses as `char*` and a nullable reference as a pointer that may be NULL.
 - **Memory is collected** by `nv_gc.c`: conservative, non-moving, stop-the-world mark-and-sweep. The compiler tells it nothing except where the module's globals are (`nv_gc_add_root`, emitted in `main`). Any word that looks like an address into a block keeps the block alive, so runtime C code may hold objects in locals. Rules for runtime code: allocate with `nv_alloc` (may hold references), `nv_alloc_atomic` (holds none: strings) or `nv_alloc_final` (has a finaliser: tasks, channels); never store an object's only reference in `malloc` memory, a C `static` or a thread-local, which are not scanned unless registered as a root; `free` is for `malloc` memory only, `nv_free` for the rest. While the world is stopped the collector must not call `malloc` or `free`. `NV_GC=stress` collects at every allocation: run the tests that way after touching the runtime. `NV_GC=off` and `NV_GC_STATS=1` also exist. The `rc` field of the object header is unused, and nothing counts references.
@@ -113,7 +117,7 @@ Things that are not obvious from the file list:
 
 ## Tests
 
-All compiler tests are in `tests/unit/`, one flat folder that Gradle is pointed at in `tests/build.gradle.kts`; the package is still `nv.tests` (JUnit 5; 1194 tests, all passing, in December 2026). Extend `NvCompilerTestBase` and use `compileOk(src)` to get IR, `compileErrors(src)` to get messages, and `runProgramOrSkip(ir)` to link with Clang and capture stdout. Test behaviour, not the text of the IR; `runtimeDefines(name)` checks that the C runtime has a function.
+All compiler tests are in `tests/unit/`, one flat folder that Gradle is pointed at in `tests/build.gradle.kts`; the package is still `nv.tests` (JUnit 5; 1218 tests, all passing, in December 2026). Extend `NvCompilerTestBase` and use `compileOk(src)` to get IR, `compileErrors(src)` to get messages, and `runProgramOrSkip(ir)` to link with Clang and capture stdout. Test behaviour, not the text of the IR; `runtimeDefines(name)` checks that the C runtime has a function.
 
 - `tests/conformance/<area>_<feature>.nv` with `.expected`: one small program per feature, run by `tests/conformance/run.sh` (a script, also run in CI; all pass). `examples/run.sh` does the same for the examples that have an `.expected` file. This is the measure of progress. `CompileErrorTest` holds the programs that must be rejected. Add the conformance program before implementing or fixing a feature.
 
@@ -156,7 +160,7 @@ All compiler tests are in `tests/unit/`, one flat folder that Gradle is pointed 
 | `GpuBuffer` and the planned library modules (`docs/PLAN.txt` M11: toml, net, sql, …) are compile errors | — |
 | A string ends on its line | `\n`, or a raw string `r"""…"""` for several lines |
 
-`e` and `π` are constants, but a local binding named `e` hides the constant. `xor` is reserved. `static`, `override`, `get` and `set` are words only where the grammar needs them, and `from`, `after` and `default` only in the arms of a `select`.
+`e` and `π` are constants, but a variable, a field (in the methods of its type) or a global named `e` hides the constant. `xor` is reserved. `static`, `override`, `get` and `set` are words only where the grammar needs them, and `from`, `after` and `default` only in the arms of a `select`.
 
 ## Language reference
 

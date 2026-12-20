@@ -95,6 +95,8 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         if (at(SEMICOLON)) { advance() }
         else if (at(NEWLINE)) { advance() }
         else if (at(DEDENT) || at(EOF)) { /* acceptable */ }
+        // The statement ended in a block, as `let x = match …` does: the block's last line was the statement's.
+        else if (pos > 0 && tokens[pos - 1].kind == DEDENT) { /* acceptable */ }
         else if (pos > 0 && tokens[pos - 1].kind == NEWLINE && errors.isNotEmpty()) { /* recovery from an error on this line has already read past its end */ }
         else {
             errors += ParseError.UnexpectedToken(peek().kind, peek().text, "newline", peek().span)
@@ -1620,6 +1622,13 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         val start = peek().span
         if (at(ARROW)) {
             advance()
+            // `→` alone: the habit of a bare `return`, which is the word to write.
+            if (at(NEWLINE) || at(EOF) || at(DEDENT)) {
+                errors += ParseError.Idiom("arrow-without-value", "`→` gives a value back, and none follows it; to leave a function that returns nothing, write `return`",
+                    start, nv.compiler.Suggestion("write `return`", start, "return"))
+                expectNewline()
+                return ReturnStmt(spanFrom(start), null)
+            }
             val expr = parseExpr()
             expectNewline()
             return ReturnStmt(spanFrom(start), expr)
@@ -2927,6 +2936,14 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseMatchArm(): MatchArm {
         val start = peek().span
         val pattern = parsePattern()
+        // `1, 2:` as other languages write an arm for several values: here the values are joined by `|`.
+        while (at(COMMA)) {
+            val comma = peek().span
+            errors += ParseError.Idiom("match-arm-comma", "the values of one match arm are separated by `|`, not by a comma: `\"a\" | \"b\":`",
+                comma, nv.compiler.Suggestion("write `|`", comma, " |"))
+            advance()
+            parsePattern()
+        }
         val guard = if (at(IF)) {
             advance()
             parseExpr()

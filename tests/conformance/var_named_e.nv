@@ -1,5 +1,11 @@
 // A variable named e hides the constant, and can be assigned.
+// So does a field named e, in the methods of its type.
+struct Shift(d: float, e: float)
+    fn total() → float
+        → d + e
+
 fn main()
+    println(Shift(1.0, 2.0).total())
     println(e > 2.7)
     var e = 1.0
     e += 0.5

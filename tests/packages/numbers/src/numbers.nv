@@ -1,0 +1,5 @@
+import squares
+
+/** Half the square of `x`. */
+pub fn halfSquare(x: float) → float
+    → half(square(x))

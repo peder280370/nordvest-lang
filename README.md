@@ -16,7 +16,7 @@ fn main()
 
 Nordvest is statically typed, indentation-based and compiled to native code through LLVM. `∀ ∃ ∑ ∏ ∈` and interval notation are grammar, contracts are part of a function's signature, and the same contracts can be checked at run time, tested on arbitrary values, or proved by Lean 4.
 
-> **Status.** An exploration of language design, not a product. All 133 feature programs in [`tests/conformance/`](tests/conformance/) pass on macOS arm64 and on Linux arm64 and x86_64; nothing has been linked or run on Windows. On [19 benchmarks](tests/performance/) Nordvest takes 1.02 times as long as C (geometric mean). [`IMPL.txt`](docs/IMPL.txt) lists what runs, feature by feature.
+> **Status.** An exploration of language design, not a product. All 135 feature programs in [`tests/conformance/`](tests/conformance/) pass on macOS arm64 and on Linux arm64 and x86_64; nothing has been linked or run on Windows. On [19 benchmarks](tests/performance/) Nordvest takes 1.02 times as long as C (geometric mean). [`IMPL.txt`](docs/IMPL.txt) lists what runs, feature by feature.
 
 ## Highlights
 
@@ -222,6 +222,8 @@ cd nordvest-lang
 ./gradlew :tools:fatJar        # builds tools/build/libs/nv.jar, which ./nv runs
 ./nv run examples/hello.nv
 ```
+
+To use `nv` outside the checkout, `./gradlew :tools:release` writes `tools/build/distributions/nv-<version>.tar.gz` (and a `.zip`): unpack it anywhere and add its folder to the `PATH` (`export PATH="$PATH:/path/to/nv-<version>"`). It needs Java 25 or later and Clang.
 
 [Building and testing](docs/building.md) has the details.
 

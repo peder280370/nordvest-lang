@@ -75,12 +75,12 @@ Open:
 
 Each is designed afresh as classes in the style of the existing library, with doc comments, contracts and a conformance program. `PLAN.txt` says what each covers.
 
-**M12 Projects and packages.** What it takes to write a program outside this repository. Today `nv` runs only from this checkout, an import is looked up beside the entry file and in the library, and `nv pkg install` writes a placeholder.
+**M12 Projects and packages.** What it takes to write a program outside this repository. The first three steps are done: `./gradlew :tools:release` builds an archive that is unpacked anywhere and runs from there, a directory with an `nv.pkg` is a package, and a package depends on another by its path. Dependencies by version are next.
 
 | Step | What it adds |
 |---|---|
 | An installable toolchain | A release archive with the JAR and launchers that work from any directory. |
-| A project | `nv.pkg` marks the package root; imports resolve from it; `nv build`, `run` and `test` need no argument. |
+| A project | `nv.pkg` marks the package root and names the package; the sources are in `src/` and imports resolve from there; `nv build`, `run` and `test` need no argument. |
 | Dependencies by path | Another package on disk, named in `nv.pkg` and imported by name. |
 | Dependencies by version | Packages from git tags, minimum versions, checksums. No registry. |
 | The toolchain version | `nv.pkg` states the oldest compiler, and so the oldest library, the package builds with. |

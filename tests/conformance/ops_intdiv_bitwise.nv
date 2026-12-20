@@ -1,2 +1,6 @@
 fn main()
-    print("{7 ÷ 2} {4 | 2} {6 ⊕ 3}")
+    print("{7 ÷ 2} {4 | 2} {6 ⊕ 3} {6 & 3}")
+    // Shifts: << fills with zeros, >> keeps the sign. They bind tighter than & and |.
+    print("{1 << 4} {256 >> 2} {-8 >> 1} {1 << 63 < 0}")
+    let word = 0xCAFE
+    print("{(word >> 8) & 0xFF} {word & 0xFF} {1 << 3 | 1}")

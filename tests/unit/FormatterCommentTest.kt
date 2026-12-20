@@ -28,6 +28,18 @@ class FormatterCommentTest {
         assertEquals("// adds\nfn add(a: int, b: int) → int\n    → a + b\n", out)
     }
 
+    @Test fun `a doc comment that opens a file stays first and as written, with the first declaration's own under it`() {
+        val src = "/**\n * What the file is.\n *\n *     an example    f()\n */\n\n/** One. */\npub let ONE = 1\n\n/** Gives one. */\nfn f() → int\n    → ONE\n"
+        assertEquals(src, format(src))
+        val imported = "/**\n * What the file is.\n */\n\nimport std.math\n\n/** A point. */\nstruct P(x: float)\n"
+        assertEquals(imported, format(imported))
+    }
+
+    @Test fun `a match that is a value keeps its arms, and an arm on one line stays on one`() {
+        val src = "fn f(n: int) → int\n    let a = match n\n        0: 10\n        _: 20\n    match n\n        0: println(a)\n        _: println(0)\n    → a\n"
+        assertEquals(src, format(src))
+    }
+
     @Test fun `a file header stays above module and imports`() {
         val out = format("// header\nmodule a.b\n\n// maths\nimport std.math\n\nfn f() → int\n    → 1\n")
         assertTrue(out.startsWith("// header\nmodule a.b\n\n// maths\nimport std.math\n"), out)

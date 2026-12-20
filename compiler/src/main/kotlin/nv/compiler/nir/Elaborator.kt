@@ -53,6 +53,13 @@ class Elaborator(
     internal val targetArch: String,
     private val loadModule: (String) -> SourceFile?,
 ) {
+    /** The full name of a module, given the name an import of the file [from] wrote (`Package.kt`). */
+    var canonicalModule: (name: String, from: String) -> String = { name, _ -> name }
+    /** What to add to "cannot find module": where it was looked for, when that is known. */
+    var whyMissing: (name: String, from: String) -> String? = { _, _ -> null }
+    /** The root of the package the program belongs to; null for a file in no package. */
+    var ownPackage: String? = null
+    internal val dependencyFiles = HashMap<String, Boolean>()
     /** Set to collect types and name uses of the main file. */
     var analysis: Analysis? = null
     /** For each file with syntax errors, the lines the parser reported on: statements there are not elaborated. */
@@ -178,17 +185,31 @@ class Elaborator(
 
     /**
      * Reports a use, from the file being checked, of something that another file keeps to itself
-     * (no `pub`) or to its package (`pub(pkg)`: the files of one directory). The library's own
+     * (no `pub`) or to its package (`pub(pkg)`: the files under one nv.pkg, or of one directory). The library's own
      * files are not checked: their helpers are reached only through the public names that use them.
      */
     internal fun checkVisible(name: String, home: String?, vis: Visibility?, span: SourceSpan?) {
         if (home == null || vis == null || vis == Visibility.PUBLIC || home == currentFile) return
+        // The program's own file, reached again through an import that names it by another path, is still that file.
+        if (!home.startsWith("<") && !currentFile.startsWith("<") && sameFile(home, currentFile)) return
         if (home.startsWith("<") || currentFile.startsWith("<") || home.isEmpty() || currentFile.isEmpty()) return
         if (vis == Visibility.PACKAGE) {
+            // A package is the files under an nv.pkg; where there is none, the files of one directory.
+            val there = nv.compiler.Packages.rootOf(home); val here = nv.compiler.Packages.rootOf(currentFile)
+            if (there != null || here != null) {
+                if (there == here) return
+                err("'$name' is visible only inside its package${there?.let { ", " + java.io.File(it).name } ?: ""}; declare it `pub` to use it from here", span)
+            }
             if (java.io.File(home).absoluteFile.parent == java.io.File(currentFile).absoluteFile.parent) return
             err("'$name' is visible only inside its package, the directory of ${java.io.File(home).name}; declare it `pub` to use it from here", span)
         }
         err("'$name' is private to ${java.io.File(home).name}; declare it `pub` to use it from another file", span)
+    }
+
+    private val canonicalPaths = HashMap<String, String>()
+    private fun sameFile(a: String, b: String): Boolean {
+        fun canonical(p: String) = canonicalPaths.getOrPut(p) { runCatching { java.io.File(p).canonicalPath }.getOrDefault(p) }
+        return canonical(a) == canonical(b)
     }
 
     internal inline fun guard(span: SourceSpan?, block: () -> Unit) {
@@ -273,7 +294,7 @@ class Elaborator(
             modules.putIfAbsent(modName.substringAfterLast('.'), table)
         }
         for (imp in file.imports) {
-            val n = imp.name.text
+            val n = if (imp.name.text.startsWith("std.")) imp.name.text else canonicalModule(imp.name.text, file.sourcePath)
             val short = n.removePrefix("std.")
             if (n.startsWith("std.") && short in PLANNED_MODULES) {
                 if (!library) errors += Diagnostic("std.$short is not available yet: the module is planned and not implemented (PLAN.txt, M11)", imp.span, file.sourcePath)
@@ -285,7 +306,8 @@ class Elaborator(
                 (modules[short] ?: modules[n])?.let { t -> modules[imp.alias ?: n.substringAfterLast('.')] = t; modules[n] = t }
             } else if (!loadLibrary(n)) {
                 currentFile = file.sourcePath
-                if (!library) errors += Diagnostic("cannot find module '$n'", imp.span, currentFile)
+                // Also for a file that was imported: its author could not have seen the error otherwise.
+                if (!library || !file.sourcePath.startsWith("<")) errors += Diagnostic("cannot find module '$n'" + (whyMissing(n, currentFile)?.let { ": $it" } ?: ""), imp.span, currentFile)
             } else {
                 currentFile = file.sourcePath
                 modules[n]?.let { t -> modules[imp.alias ?: n.substringAfterLast('.')] = t }

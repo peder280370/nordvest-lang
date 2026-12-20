@@ -60,7 +60,43 @@ These commands exist so that a writer, human or a coding agent, can find things 
 | `nv fmt file.nv [--check] [--stdout]` | Rewrites a file in the standard form. ASCII spellings become symbols (`forall` → `∀`, `->` → `→`); `--ascii` goes the other way. Comments are kept. |
 | `nv doc [path] [--html]` | Generates documentation from doc comments |
 | `nv doc --check path…` \| `--std [module…]` | Says what the doc comments of public declarations lack |
-| `nv pkg init \| new <name> \| add <pkg[@ver]> \| install \| list` | Package management |
+| `nv pkg init [--lib] \| new <name> [--lib] \| add <name> --path <dir> \| list` | Writes `nv.pkg`, makes a new package, adds a dependency, lists the packages this one can import |
+
+## Packages
+
+A directory with an `nv.pkg` in it is a package. Its sources are in `src/` and its tests in `tests/`:
+
+```
+pdftext/                           # any name: the package's name is the one in nv.pkg
+    nv.pkg
+    src/
+        main.nv                    # the entry
+        options.nv                 # the module pdftext.options
+    tests/
+        options_test.nv
+```
+
+The file holds keys and values:
+
+```
+name = "pdftext"
+version = "0.1.0"
+description = "the text of a PDF"
+entry = "main.nv"                  # a program; a package without this line is a library
+
+[dependencies]
+pdf = { path = "../pdf" }
+```
+
+- **Modules.** A module is one file, and its place gives it its name: `<package>.<path from src/>`. `import pdf.objects` is `src/objects.nv` (or `src/objects/mod.nv`) of the package `pdf`, `import pdf.render.glyphs` is `src/render/glyphs.nv`, and `import pdf` is `src/pdf.nv` or `src/mod.nv`. The first part is the `name` in `nv.pkg`, never the name of the directory. The package is this one or one it depends on. Inside a package its own name may be left out. Library modules are `std.…` as always.
+- **The `module` line.** A file of a package needs none. One that is written must say the name the file's place gives it, or it is the error `module-name`.
+- **The entry.** `entry = "main.nv"` is a file in `src/`. The binary that `nv build` writes is named after the package and lands where the command was run.
+- **Commands.** In a package, or in a directory below it, `nv run` and `nv build` take the entry file and `nv test` and `nv check` the whole package. `nv run -- args` passes arguments on. A library has no entry: `nv test` is how it is run.
+- **Tests.** A test is a file under `tests/` with `@test` functions. It imports the package by name, as another package would, and also sees what is `pub(pkg)`. Code that several tests share is a file beside them, imported as a file: `import build` is `tests/build.nv`. What is under `tests/` is no module of the package, so nothing outside can import it.
+- **Visibility and contracts.** `pub(pkg)` reaches the whole package and no further. In another package's files only `requires` is checked, unless `--contracts all`.
+- **Not yet.** Dependencies by version, from git tags (`PLAN.txt` M12, step 4).
+
+[`tests/packages/`](../tests/packages/) has a program and two libraries that depend on each other, and the script that runs them.
 
 A doc comment has a fixed shape: a summary, paragraphs, then the fields `nil:`, `Err:`, `panics:`, `aka:` and `see:`. The `aka:` names feed "did you mean" when a name is not found.
 

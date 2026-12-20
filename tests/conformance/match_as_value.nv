@@ -1,0 +1,23 @@
+// A match is a value: of a let with statements after it, of an assignment, of a return.
+fn size(n: int) → str
+    let word = match n
+        0: "none"
+        [1, 9]: "few"
+        _: "many"
+    let shout = word.upper()
+    → "{word} {shout}"
+
+fn sign(n: int) → int
+    var s = 0
+    s = match n
+        0: 0
+        _: if n < 0 then -1 else 1
+    s *= 10
+    → s
+
+fn main()
+    println(size(0))
+    println(size(5))
+    println(size(50))
+    println(sign(-3))
+    println(sign(3))

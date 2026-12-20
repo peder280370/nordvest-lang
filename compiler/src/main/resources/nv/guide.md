@@ -608,6 +608,27 @@ working
 closed
 ```
 
+## Programs of more than one file
+
+A directory with an `nv.pkg` is a package. In it, or below it, `nv run` and
+`nv build` need no file, and `nv test` and `nv check` take every file:
+
+    name = "pdftext"
+    version = "0.1.0"
+    entry = "main.nv"              a program; without this line, a library
+
+    [dependencies]
+    pdf = { path = "../pdf" }
+
+The sources are in `src/` beside nv.pkg, the entry among them, and the tests
+in `tests/`. A file's place is its module's name, after the name nv.pkg
+gives the package: `import pdf.objects` is `src/objects.nv` of the package
+`pdf`, and `import pdf` is `src/pdf.nv`. No `module` line is needed. Inside
+`pdf` both `import pdf.objects` and `import objects` mean that file. What another file may use is `pub`;
+`pub(pkg)` is for the package's own files, its tests included. `nv pkg new
+name [--lib]` makes a package, and `nv pkg add pdf --path ../pdf` adds the
+dependency.
+
 ## When something goes wrong
 
 A compile error names what was found and, for a habit from another language,

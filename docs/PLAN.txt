@@ -334,20 +334,26 @@ M12 Projects and packages
     looked up beside the entry file and in the library, and nowhere else,
     so nothing under .nv-packages/ can be imported; `nv build` needs a
     file argument; and nv.pkg is read by `nv pkg` alone, whose `install`
-    writes a placeholder. The design is D21. In this order, each step
+    writes a placeholder. (So it was on 2026-12-19; steps 1 to 3 have
+    changed it.) The design is D21. In this order, each step
     useful without the next:
-    1. An installable toolchain. A release archive, built in CI, holding
+    1. DONE 2026-12-20 (IMPL.txt, TOOLS), except the later part.
+       An installable toolchain. A release archive, built in CI, holding
        nv.jar and the launchers `nv` and `nv.cmd`, which find the JAR
        beside themselves (also through a symbolic link). `nv version`
        prints a release number. Clang remains a prerequisite. Later: a
        bundled Java runtime or a native image, so that Java is not one.
-    2. A project. `nv` looks for nv.pkg in the current directory and
+    2. DONE 2026-12-20 (IMPL.txt, TOOLS).
+       A project. `nv` looks for nv.pkg in the current directory and
        upwards; where it is found is the package root. Imports resolve
        from the root, whichever file is compiled. nv.pkg names the entry
        file, and `nv build`, `nv run`, `nv test` and `nv check` work with
        no argument. `pub(pkg)` then reaches the whole package, not one
        directory. The language server reads the same file.
-    3. Dependencies by path: `geometry = { path = "../geometry" }` in
+    3. DONE 2026-12-20, with one thing left: a package can import what
+       only a dependency of its dependency lists. To be refused in step
+       4, where the graph is resolved anyway.
+       Dependencies by path: `geometry = { path = "../geometry" }` in
        nv.pkg, and `import geometry.shapes` finds it. No versions yet;
        this is enough to split a program into packages and to develop
        two side by side.
@@ -363,6 +369,18 @@ M12 Projects and packages
     Finished when a package in a directory of its own, depending on a
     second by path and a third by version, builds and passes its tests
     with an installed `nv`, on macOS and Linux, in CI.
+
+    Then, before anything is added to the language on their account:
+    6. Evaluate the code of the external packages (flate, pdf, pdftext),
+       once they are complete. They are the first programs of any size
+       written in Nordvest outside this repository, so their source is
+       evidence of what the language makes easy and what it makes
+       clumsy. Read it for the places where the code is longer, more
+       nested or less direct than what it says, and for each decide
+       whether the language or the library should change. The
+       candidates noted so far are D23; the errors and gaps met on the
+       way are section 7. Nothing in D23 is to be implemented before
+       this evaluation and a decision on each item.
 
 
 6. DESIGN DECISIONS
@@ -402,7 +420,11 @@ D3  Compiler-known annotations. @builder, @lazy, @config and @env are
     out as well or dropping them.
 
 D4  The constant e. PARTLY SETTLED: a local variable, parameter or pattern
-    binding named `e` hides the constant, so `Err(e)` works. Still open:
+    binding named `e` hides the constant, so `Err(e)` works. Since
+    2026-12-20 so does a field or property named `e` in the methods of
+    its type, and a global: before that `e` in a method of
+    `struct M(…, e: float)` was silently 2.718…, which made a wrong
+    program with no error. Still open:
     whether to drop the bare constant for `math.e`.
 
 D5  Range syntax. SETTLED for now: interval brackets stay. Where something
@@ -568,8 +590,24 @@ D21 Projects, packages and versions. PROPOSED 2026-12-19, not implemented
     metadata in Semantic Versioning); version ranges with a solver, as
     Cargo and npm have (more machinery, and a lock file to get back the
     reproducibility that minimums give for nothing).
-    Open: the syntax of nv.pkg beyond what `nv pkg init` writes today;
-    how a package states the C libraries it links; whether a single file
+    Decided 2026-12-20 with steps 2 and 3 of M12: nv.pkg is keys with
+    string values (name, version, description, entry), then
+    [dependencies] with a line for each, `name = { path = "…" }` or
+    `name = "version"`. A package with `entry` is a program, one without
+    is a library. A module is named `<package>.<path>`, so a file is
+    imported by the same name from inside the package and from outside.
+    Changed later on 2026-12-20, after three packages had been written
+    with their sources beside nv.pkg: the sources are in `src/`, as in
+    Cargo, Zig and Gleam, and the path of a module is counted from
+    there. Beside nv.pkg the sources mixed with the README, the tests
+    and the built binary, and worse, `tests/build.nv` was the module
+    `pdf.tests.build`, which a dependent could import. Now `tests/` is
+    outside the module tree: a test imports the package by name and a
+    helper beside it as a file. One layout, with no key to change it.
+    The package's name is the `name` of nv.pkg and never the
+    directory's. A `module` line is optional in a package and must
+    agree with the file's place.
+    Open: how a package states the C libraries it links; whether a single file
     without nv.pkg may name its dependencies in a comment at its top;
     private git hosts and credentials.
 
@@ -605,3 +643,130 @@ D22 Where a contract can stand. DECIDED and implemented 2026-12-19,
     Decided with it: `from`, `after` and `default` are words only in
     the arms of a `select`, and names anywhere else, as the contract
     words are words only in their places.
+
+D23 Building and filling collections. PROPOSED 2026-12-20, nothing
+    decided, nothing implemented. To be taken up in the evaluation of
+    the external packages (M12 step 6). A comprehension with several
+    `for` clauses and one filter builds an array from nested loops, and
+    arrays have map, flatMap, filter, reduce and forEach. What is
+    missing shows where the result is a map, or goes into a collection
+    that exists. Of the 22 loops left in the three packages whose body
+    is one statement, 10 only fill a map and 3 only append to an array.
+    The example that raised it, from pdf/document.nv:
+        for stream in streams
+            for (number, inner) in objectsIn(stream)
+                if number ∉ objects
+                    objects[number] = inner
+    Candidates, in the order they seem to pay:
+      A. A comprehension that builds a map, in the shape of the map
+         literal: `[name: Font.of(f) for (name, f) in entries]`.
+      B. A map method that takes another map in: `objects.setAll(m)`,
+         a key that is there taking the new value. The name is open
+         (`set` is the method for one entry; putAll, merge, update as
+         `aka`). With it, a copy: `entries.copy()`.
+      C. An array method that appends another array: `out.pushAll(xs)`
+         (F2). `a = a + b` copies all of `a` each time.
+      D. A filter on a `for` statement:
+         `for (n, o) in found if n ∉ objects`.
+      E. A filter after any `for` clause of a comprehension, not only
+         the last.
+      F. A lambda that takes a tuple apart:
+         `pairs.filter((n, o) → n ∉ objects)`. Today a lambda over
+         tuples has one parameter. Needed before method chains read
+         well over pairs.
+    With A and B the example is one statement:
+        objects.setAll([number: inner for s in streams
+                        for (number, inner) in objectsIn(s)
+                        if number ∉ objects])
+    A, B and C follow syntax and names that exist; D and E change the
+    grammar; F is the largest. A, B and C were written and run on
+    2026-12-20 (some thirty lines of compiler, two runtime functions)
+    and taken out again, since nothing is added before it is decided.
+    Not everything is a gap: a loop run for its effect
+    (`for kid in kids: collect(…)`) stays a loop, or the function is
+    rewritten to return what it collects.
+
+
+7. OPEN FINDINGS
+--------------------------------------------------------------------------------
+
+Errors and deficiencies that were found and not fixed at once. Each says how
+it was found. An entry leaves this list when it is fixed (and IMPL.txt says
+so) or becomes a decision in section 6.
+
+Found 2026-12-20, writing the packages flate, pdf and pdftext outside this
+repository:
+
+F1  A `pure fn` cannot read a top-level `let`, even one that holds
+    numbers: "reads the global 'X', which can change". A `let` of a
+    number or a string cannot change and should be readable. A `let` of
+    an array can have its elements changed, so it needs a decision:
+    refuse writes to the elements of a top-level `let` array, or a
+    `const` form. Until then a table (the length codes of DEFLATE) keeps
+    its users from being pure, and so from `nv prove`.
+F2  Arrays have no method that appends another array. `a = a + b`
+    copies all of `a` each time; the alternative is a loop of `push`.
+    Proposed: `a.pushAll(b)`, with `addAll`, `extend`, `append` in its
+    `aka:`. Part of D23 (item C), to be decided there.
+F3  The arms of a match used as a value must have one type. `Ok(v): v`
+    beside `Err(e): nil` is "expected int, found _?". Decide whether a
+    value and `nil` join to `T?`, or keep it and make the message say
+    to write the type on the `let`.
+F4  A function that shifts bits is skipped by `nv prove` (M10). The
+    proofs of flate and pdf sit on arithmetic alone; nothing about
+    inflate itself is proved.
+F5  A name declared in a class hides a top-level function of that name
+    in the class's methods, whatever its parameters: a method
+    `textOf(code)` made a call to the imported `textOf(content, fonts)`
+    a missing-argument error against the wrong signature. The message
+    should name the top-level function as the other candidate.
+F6  `then` is reserved, so a method cannot be called `then`
+    (`a.then(b)`). The error is clear. Consider allowing reserved words
+    after a `.`, as member names.
+F7  `xs.pop()` on an empty array panics and there is no form that
+    gives `T?`; `xs.pop() ?? d` is refused, rightly. Proposed: say so
+    in the doc comment's `panics:` and add a form that gives nil.
+F8  `nv debug` and `nv prove` need a file argument inside a package;
+    `run`, `build`, `test` and `check` do not. `nv prove` with none
+    should take every file of the package.
+F9  The Visual Studio Code extension carries its own nv.jar, which goes
+    stale when the compiler is rebuilt: an import of a package was
+    reported missing by the editor and not by `nv check`. The extension
+    should prefer the `nv` on PATH (or `nordvest.path`) and fall back
+    to its own JAR, and say in its output which it runs.
+F10 A package can import a module of a package that only one of its
+    dependencies lists (M12 step 3). To be refused in step 4.
+F11 nv.cmd has never been run: no part of M12 has been tried on
+    Windows.
+F12 The release job in ci.yml (tags `v*`) and the install and packages
+    steps have not run in CI: nothing has been pushed since they were
+    written.
+F13 `nv fmt` changes more of a hand-written file than it should. It
+    removes the empty line between a class's first line and its first
+    member and between members' groups; it puts a wrapped array literal
+    back on one line however long (250 columns for a table of 32
+    numbers); and it sets every comment after code two spaces from the
+    code, undoing a column of them. None loses anything, but together
+    they are why the three packages are not kept formatted. Decide what
+    the formatter keeps of the writer's layout: empty lines inside a
+    body, a line break inside brackets, aligned comments.
+F14 The pdf package reads simple fonts as WinAnsiEncoding whatever
+    they say: with MacRomanEncoding or a `Differences` array, accented
+    letters and ligatures are wrong characters (Czech, Polish and
+    Slovak licence texts on this machine). Fonts of two-byte codes
+    without a ToUnicode map give nothing (Japanese, Korean). Listed in
+    the package's README; here because the package is this plan's test
+    of M12.
+
+Fixed on the day and listed in IMPL.txt, for the record of what the three
+packages turned up: a field named `e` lost to the constant with no error
+(D4); a statement could not follow `let x = match …`; a filter after a
+half-open interval in a comprehension did not lex; `"a", "b":` in a match
+arm, a bare `→`, and `x.round(2)` had errors that did not say what to write;
+a file imported back by the file it imports saw its own private names
+refused; an imported file with a syntax error was reported as missing;
+`nv fmt` wrote a match used as a value as `match n { ... }`, dropped or
+moved the doc comment that opens a file with no import, doubled the margin
+of one that stands before an import, and split one-line match arms in two;
+a `module` line in a file of a package was not checked against the file's
+place (now the error module-name).

@@ -22,7 +22,8 @@ import nv.compiler.parser.toCompileError
  * the compiler) or to a file next to the importing source: `a/b.nv`, then `b.nv`.
  */
 object Compiler {
-    const val VERSION = "0.1.0-SNAPSHOT"
+    /** The release number, from `nv/version.txt`: the one place it is written. The archive of a release is named after it. */
+    val VERSION: String by lazy { Compiler::class.java.getResourceAsStream("/nv/version.txt")!!.bufferedReader().readText().trim() }
 
     /** A short reference to the language as this compiler runs it (`nv guide`). Its programs are compiled and run by GuideTest. */
     val guide: String by lazy { Compiler::class.java.getResourceAsStream("/nv/guide.md")!!.bufferedReader().readText() }
@@ -49,6 +50,7 @@ object Compiler {
         val slashes = if (path.startsWith("<std>")) emptyList() else divisionWrittenAsComment(tokens, lexer.comments, path)
         return when (val r = Parser(tokens, path).parse()) {
             is ParseResult.Success -> {
+                moduleLine(r.file, path)?.let { errors += it }
                 errors += slashes
                 if (slashes.isNotEmpty() && damaged != null) damaged[path] = slashes.map { it.line }.toSet()
                 r.file
@@ -66,6 +68,22 @@ object Compiler {
             }
             is ParseResult.Failure -> { errors += r.errors.map { it.toCompileError(path) }; null }
         }
+    }
+
+    /**
+     * A `module a.b` line in a file of a package: the path gives the module its name, so the line
+     * is not needed, and one that says something else is an error.
+     */
+    private fun moduleLine(file: SourceFile, path: String): CompileError? {
+        val written = file.module?.name ?: return null
+        if (path.startsWith("<")) return null
+        val expected = Packages.of(java.io.File(path))?.moduleOf(java.io.File(path)) ?: return null
+        if (written.text == expected) return null
+        val s = written.span
+        return CompileError("this file is the module '$expected', which its place in the package gives it, and the line says '${written.text}'; " +
+            "write `module $expected`, or leave the line out", path, s.start.line, s.start.col, s.end.line, s.end.col, "module-name",
+            expected = expected, found = written.text,
+            fixes = listOf(Suggestion("write `$expected`", s, expected).toFix(path)))
     }
 
     /**
@@ -143,17 +161,50 @@ object Compiler {
         val baseDir = java.io.File(sourcePath).absoluteFile.parentFile
         Elaborator.LIBRARY_NAMES.putAll(libraryIndex.first)
         Elaborator.LIBRARY_TYPES.putAll(libraryIndex.second)
+        // The package the file belongs to, and those it can import (Package.kt). A file in no package has none.
+        val graph = if (sourcePath.startsWith("<")) null else Packages.of(java.io.File(sourcePath))?.graph
+        graph?.problems?.forEach { errors += CompileError(it.message, it.file, it.line, 1, it.line, 1, "package-file") }
+        fun packageOf(file: String): Package? = Packages.rootOf(file)?.let { r -> graph?.packages?.values?.firstOrNull { it.root.path == r } }
+        fun packaged(name: String): java.io.File? = name.split('.').let { graph?.packages?.get(it[0])?.module(it.drop(1)) }
+        val parsed = HashMap<String, SourceFile?>()
         val elab = Elaborator(listOf(main), testMode, targetArch) { name ->
+            // A package's own module shadows a library module only under its full name, `pkg.name`.
+            (if ('.' in name) packaged(name) else null)?.let { f -> return@Elaborator parsed.getOrPut(f.path) { dependencies += f.path; parseSource(f.readText(), f.path, errors) } }
             libraryModule(name.removePrefix("std."), errors) ?: run {
                 val rel = name.replace('.', '/')
-                val candidates = listOf(java.io.File(baseDir, "$rel.nv"), java.io.File(baseDir, name.substringAfterLast('.') + ".nv"),
+                val candidates = listOfNotNull(packaged(name), java.io.File(baseDir, "$rel.nv"), java.io.File(baseDir, name.substringAfterLast('.') + ".nv"),
                     java.io.File(baseDir, "$rel/mod.nv"))
                 candidates.firstOrNull { it.isFile && !sourcePath.startsWith("<") }?.let { f ->
-                    dependencies += f.path
-                    parseSource(f.readText(), f.path, errors)
+                    parsed.getOrPut(f.path) { dependencies += f.path; parseSource(f.readText(), f.path, errors) }
                 }
             }
         }
+        // Inside a package its own name may be left out of an import: `objects` in a file of pdf is `pdf.objects`.
+        elab.canonicalModule = { name, from ->
+            val parts = name.split('.')
+            val home = packageOf(from)
+            if (graph == null || home == null || parts[0] in graph.packages || parts[0] in graph.byVersion || home.module(parts) == null) name
+            else "${home.name}.$name"
+        }
+        elab.whyMissing = { name, from ->
+            val parts = name.split('.'); val rel = parts.drop(1).joinToString("/")
+            val there = graph?.packages?.get(parts[0])
+            when {
+                graph == null -> null
+                parts[0] in graph.byVersion -> "nv.pkg gives the dependency '${parts[0]}' by version, and only dependencies by path are implemented (PLAN.txt M12, step 4); write `${parts[0]} = { path = \"…\" }`"
+                // The file is there and could not be used: its own errors are in the list.
+                there?.module(parts.drop(1)) != null -> "its file ${there.module(parts.drop(1))!!.path} has errors of its own, which come first"
+                // Written before the sources had a directory of their own, or by the habit of another language.
+                there?.misplaced(parts.drop(1)) != null -> there.misplaced(parts.drop(1))!!.let { "the sources of a package are in `src/`: move ${it.path} to ${java.io.File(there.sources, it.relativeTo(there.root).path).path}" }
+                there != null && rel.isEmpty() -> "the package '${there.name}' has no ${there.name}.nv or mod.nv in ${there.sources.path}"
+                there != null -> "the package '${there.name}' has no $rel.nv in ${there.sources.path}"
+                else -> (packageOf(from) ?: graph.packages.values.first()).let { own ->
+                    own.misplaced(parts)?.let { "the sources of a package are in `src/`: move ${it.path} to ${java.io.File(own.sources, it.relativeTo(own.root).path).path}" }
+                        ?: "it is not a library module (`std.…`), not a dependency in ${own.file.path}, and there is no ${name.replace('.', '/')}.nv in ${own.sources.path} or beside this file"
+                }
+            }
+        }
+        elab.ownPackage = Packages.rootOf(sourcePath)
         elab.debugInfo = debugInfo
         elab.release = release
         elab.contracts = contracts

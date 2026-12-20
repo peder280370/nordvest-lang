@@ -1,0 +1,32 @@
+// A file read and written as bytes: every value from 0 to 255 survives, a zero byte included.
+
+import std.fs
+import std.bytes
+
+fn main()
+    let p = Path.of("nv_conformance_bytes.bin")
+    let all = Bytes.of([i for i in [0, 255]])
+    all.appendU32(0xCAFEBABE)
+    println(p.writeBytes(all))
+    println(p.size())
+
+    if let back = p.readBytes()
+        println(back.length)
+        println(back.toArray() == all.toArray())
+        println(back[0])
+        println(back[255])
+        println(back.slice(256, 260).toHex())
+    else
+        println("read failed")
+
+    // The functions under the methods.
+    println(writeBytes(p.value, Bytes.of([80, 68, 70])))
+    println((readBytes(p.value) ?? Bytes()).toArray())
+
+    // An empty file is an empty buffer, not nil.
+    p.writeBytes(Bytes())
+    println((p.readBytes() ?? Bytes.of([1])).length)
+    p.delete()
+
+    println(p.readBytes() == nil)
+    println(Path.of("no/such/dir/file.bin").writeBytes(all))

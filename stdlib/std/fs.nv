@@ -3,11 +3,14 @@
  *
  *     read a file         Path(p).readText()             → str?
  *     write a file        Path(p).writeText(text), Path(p).appendText(text)
+ *     binary files        Path(p).readBytes() → Bytes?, Path(p).writeBytes(bytes) → bool
  *     what is there       Path(p).exists(), .isFile(), .isDir(), .size(), .list()
  *     change the disk     Path(p).mkdir(), .delete(), .rename(to)
  *     take a path apart   Path(p).parent(), .name(), .ext(), .join(part)
  */
 module std.fs
+
+import std.bytes
 
 // ── The C surface ─────────────────────────────────────────────────────────────
 
@@ -60,6 +63,28 @@ module std.fs
 @extern(fn: "nv_fs_mkdir") fn _mkdir(path: str) → int
 @extern(fn: "nv_fs_rename") fn _rename(src: str, dst: str) → int
 @extern(fn: "nv_fs_cwd") fn _cwd() → str
+@extern(fn: "nv_fs_read_bytes") fn _readByteValues(path: str) → [int]?
+@extern(fn: "nv_fs_write_bytes") fn _writeByteValues(path: str, values: [int]) → bool
+
+/**
+ * The contents of a file as bytes, for a file that is not text.
+ *
+ * nil: the file does not exist or cannot be opened for reading.
+ * aka: readBinary, readAllBytes, slurp
+ */
+pub fn readBytes(path: str) → Bytes?
+    if let values = _readByteValues(path)
+        → Bytes.of(values)
+    → nil
+
+/**
+ * Replace the contents of a file with the bytes, creating it if needed.
+ * False if it cannot be written.
+ *
+ * aka: writeBinary, writeAllBytes
+ */
+pub fn writeBytes(path: str, bytes: Bytes) → bool
+    → _writeByteValues(path, bytes.toArray())
 
 // ── Path ──────────────────────────────────────────────────────────────────────
 
@@ -105,6 +130,19 @@ pub class Path(pub value: str)
     /** Add to the end of the file, creating it if needed. Nothing is reported if it cannot be written. */
     pub fn appendText(content: str)
         _appendText(value, content)
+
+    /**
+     * The contents of the file as bytes, for a file that is not text.
+     *
+     * nil: the file does not exist or cannot be opened for reading.
+     * aka: readBinary, readAllBytes
+     */
+    pub fn readBytes() → Bytes?
+        → _readBytes(value)
+
+    /** Replace the contents of the file with the bytes, creating it if needed. False if it cannot be written. */
+    pub fn writeBytes(bytes: Bytes) → bool
+        → _writeBytes(value, bytes)
 
     /** Create this directory. True on success. */
     pub fn mkdir() → bool
@@ -157,3 +195,10 @@ pub class Path(pub value: str)
     /** The path as it was written. */
     pub fn toString() → str
         → value
+
+// For the methods of Path, where the bare names mean the methods.
+fn _readBytes(path: str) → Bytes?
+    → readBytes(path)
+
+fn _writeBytes(path: str, bytes: Bytes) → bool
+    → writeBytes(path, bytes)

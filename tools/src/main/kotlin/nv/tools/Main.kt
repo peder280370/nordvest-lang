@@ -47,6 +47,8 @@ private fun printUsage() {
 
         Usage:
           nv run   <file.nv>              compile and run a Nordvest program
+          In a package (a directory with nv.pkg, or one below it) run and build need no file: they take
+          the entry file that nv.pkg names; test and check take the whole package
           nv build <file.nv> [-o <output>] [--release] [-g] [--emit-llvm]  compile to a native binary
                    --contracts own|all|none (also run, test): which requires/ensures/invariant clauses run.
                    own, the default: all in your files, only `requires` in the library and packages
@@ -65,9 +67,9 @@ private fun printUsage() {
           nv test  --std [module…]        run the example clauses of the library
           nv doc   [path] [--html]        generate documentation
           nv doc --check <path>… | --std [module…]  what the doc comments of public declarations lack
-          nv pkg   <cmd>                  package management (init, add, install, list, new)
+          nv pkg   <cmd>                  packages: init, new <name> [--lib], add <name> --path <dir>, list
           nv lsp                          start Language Server Protocol server (stdio)
-          nv clean                        remove the .nv-cache directory
+          nv clean                        remove the .nv-cache directory (of the package, or here)
           nv version                      print version information
           nv help                         show this message
     """.trimIndent())
@@ -75,11 +77,34 @@ private fun printUsage() {
 
 // ── nv run ────────────────────────────────────────────────────────────────────
 
-private fun cmdRun(args: List<String>) {
-    if (args.isEmpty()) {
-        System.err.println("nv run: expected <file.nv>")
+/** The package of the working directory: the nearest nv.pkg at or above it. */
+private fun project(): nv.compiler.Package? = nv.compiler.Packages.of(File(".").absoluteFile)
+
+/** A path as the user would write it from the working directory. */
+private fun fromHere(f: File): File = runCatching { f.canonicalFile.relativeTo(File(".").canonicalFile) }.getOrDefault(f).let { if (it.path.isEmpty()) File(".") else it }
+
+/**
+ * The entry file of the package of the working directory, for a command given no file. Ends the
+ * process when there is no package or it is a library.
+ */
+private fun entryFile(command: String): File {
+    val p = project()
+    if (p == null) {
+        System.err.println("nv $command: expected <file.nv>, or a package to work in: there is no nv.pkg here or in a directory above (`nv pkg init` writes one)")
         exitProcess(1)
     }
+    if (p.entry == null) {
+        System.err.println("nv $command: the package '${p.name}' is a library: ${fromHere(p.file).path} names no entry file. " +
+            "`nv test` runs its tests; `entry = \"main.nv\"` makes it a program")
+        exitProcess(1)
+    }
+    return fromHere(p.entryFile!!)
+}
+
+private fun cmdRun(allArgs: List<String>) {
+    // With no file, the package's entry file runs, and everything given goes to the program (`--` may separate).
+    val named = allArgs.firstOrNull()?.endsWith(".nv") == true
+    val args = if (named) allArgs else listOf(entryFile("run").path) + (if (allArgs.firstOrNull() == "--") allArgs.drop(1) else allArgs)
     val sourceFile = File(args[0])
     if (!sourceFile.exists()) {
         System.err.println("nv run: file not found: ${args[0]}")
@@ -109,11 +134,10 @@ private fun cmdRun(args: List<String>) {
 
 // ── nv build ──────────────────────────────────────────────────────────────────
 
-private fun cmdBuild(args: List<String>) {
-    if (args.isEmpty()) {
-        System.err.println("nv build: expected <file.nv>")
-        exitProcess(1)
-    }
+private fun cmdBuild(allArgs: List<String>) {
+    // With no file, the package's entry file is built, into a binary named after the package.
+    val named = allArgs.firstOrNull()?.endsWith(".nv") == true
+    val args = if (named) allArgs else listOf(entryFile("build").path) + allArgs
     val sourceFile = File(args[0])
     if (!sourceFile.exists()) {
         System.err.println("nv build: file not found: ${args[0]}")
@@ -123,6 +147,8 @@ private fun cmdBuild(args: List<String>) {
     val outputIdx = args.indexOf("-o")
     val outputPath = if (outputIdx >= 0 && outputIdx + 1 < args.size) {
         args[outputIdx + 1]
+    } else if (!named) {
+        project()!!.name
     } else {
         sourceFile.nameWithoutExtension
     }
@@ -273,7 +299,7 @@ private fun cmdTest(allArgs: List<String>) {
     // `--std [module…]`: the `example` clauses and laws of the library, each module tested as a file of its own.
     val stdDir = if ("--std" in allArgs) Files.createTempDirectory("nv_std_").toFile() else null
     val args = allArgs.filter { it != "--std" }
-    val searchPath = if (stdDir != null) libraryModulesIn(stdDir, args) else if (args.isNotEmpty()) File(args[0]) else File(".")
+    val searchPath = if (stdDir != null) libraryModulesIn(stdDir, args) else if (args.isNotEmpty()) File(args[0]) else (project()?.let { fromHere(it.root) } ?: File("."))
     fun shown(f: File): String = if (stdDir != null) "std.${f.nameWithoutExtension}" else f.path
     if (!searchPath.exists()) {
         System.err.println("nv test: path not found: ${searchPath.path}")
@@ -281,6 +307,7 @@ private fun cmdTest(allArgs: List<String>) {
     }
 
     val nvFiles = searchPath.walkTopDown()
+        .onEnter { it == searchPath || !it.name.startsWith(".") }      // not .nv-cache, .nv-packages, .git
         .filter { it.isFile && it.extension == "nv" }
         .toList()
         .sortedBy { it.path }
@@ -390,9 +417,10 @@ private fun cmdTest(allArgs: List<String>) {
 
 private fun cmdCheck(args: List<String>) {
     val json = "--json" in args
-    val paths = args.filter { !it.startsWith("--") }
+    // With no path, the package of the working directory.
+    val paths = args.filter { !it.startsWith("--") }.ifEmpty { listOfNotNull(project()?.let { fromHere(it.root).path }) }
     if (paths.isEmpty()) {
-        System.err.println("nv check: expected a file or a directory")
+        System.err.println("nv check: expected a file or a directory, or a package to work in (there is no nv.pkg here or above)")
         exitProcess(2)
     }
     paths.firstOrNull { !File(it).exists() }?.let {
@@ -581,171 +609,93 @@ private fun htmlEscape(s: String): String = s
 // ── nv pkg ────────────────────────────────────────────────────────────────────
 
 private fun cmdPkg(args: List<String>) {
-    val sub = args.firstOrNull()
-    when (sub) {
+    fun fail(message: String): Nothing { System.err.println(message); exitProcess(1) }
+    fun manifest(name: String, entry: String?) = "name = \"$name\"\nversion = \"0.1.0\"\ndescription = \"\"\n" +
+        (entry?.let { "entry = \"$it\"\n" } ?: "") + "\n[dependencies]\n"
+    fun checked(name: String, command: String) {
+        val problems = nv.compiler.Packages.parse(File(name), manifest(name, null)).problems
+        if (problems.isNotEmpty()) fail("nv pkg $command: ${problems.first().message.removePrefix("nv.pkg: ")}")
+    }
+    /** The package of the working directory, for a command that needs one. */
+    fun here(command: String): nv.compiler.Package = project() ?: fail("nv pkg $command: there is no nv.pkg here or in a directory above; `nv pkg init` writes one")
+
+    when (val sub = args.firstOrNull()) {
         null, "help" -> {
             println("""
-                nv pkg — package management
+                nv pkg — packages (a directory with an nv.pkg)
 
                 Usage:
-                  nv pkg init              create nv.pkg in current directory
-                  nv pkg new <name>        scaffold a new project directory
-                  nv pkg add <pkg[@ver]>   add a dependency to nv.pkg
-                  nv pkg install           install all declared dependencies
-                  nv pkg list              list declared and installed packages
+                  nv pkg init [--lib]               write nv.pkg in the current directory
+                  nv pkg new <name> [--lib]         a new package in a directory of that name; --lib for a library
+                  nv pkg add <name> --path <dir>    depend on the package in <dir>
+                  nv pkg list                       the packages this one can import, and where they are
             """.trimIndent())
         }
         "init" -> {
             val pkgFile = File("nv.pkg")
-            if (pkgFile.exists()) {
-                System.err.println("nv pkg init: nv.pkg already exists")
-                exitProcess(1)
-            }
-            val dirName = File(".").canonicalFile.name
-            pkgFile.writeText("""
-                name = "$dirName"
-                version = "0.1.0"
-                description = ""
-
-                [dependencies]
-            """.trimIndent() + "\n")
-            println("nv pkg init: created nv.pkg")
+            if (pkgFile.exists()) fail("nv pkg init: nv.pkg already exists")
+            val name = File(".").canonicalFile.name.lowercase().replace('-', '_')
+            checked(name, "init")
+            // A program if there is a src/main.nv to be its entry, unless a library is asked for.
+            pkgFile.writeText(manifest(name, "main.nv".takeIf { "--lib" !in args && File("src", it).isFile }))
+            File("src").mkdirs()
+            println("nv pkg init: created nv.pkg for the package '$name'; its sources go in src/")
         }
         "new" -> {
-            val name = args.drop(1).firstOrNull()
-            if (name == null) {
-                System.err.println("nv pkg new: expected <name>")
-                exitProcess(1)
-            }
+            val name = args.drop(1).firstOrNull { !it.startsWith("--") } ?: fail("nv pkg new: expected <name>")
+            val library = "--lib" in args
+            checked(name, "new")
             val dir = File(name)
-            if (dir.exists()) {
-                System.err.println("nv pkg new: directory '$name' already exists")
-                exitProcess(1)
-            }
-            dir.mkdirs()
-            File(dir, "nv.pkg").writeText("""
-                name = "$name"
-                version = "0.1.0"
-                description = ""
-
-                [dependencies]
-            """.trimIndent() + "\n")
-            File(dir, "main.nv").writeText("""
-                fn main()
-                    println("Hello from $name!")
-            """.trimIndent() + "\n")
+            if (dir.exists()) fail("nv pkg new: directory '$name' already exists")
             File(dir, "tests").mkdirs()
-            println("nv pkg new: created project '$name/'")
+            File(dir, "src").mkdirs()
+            if (library) {
+                File(dir, "nv.pkg").writeText(manifest(name, null))
+                File(dir, "src/$name.nv").writeText("/** A greeting for `who`. */\npub fn greeting(who: str) → str\n    example greeting(\"you\") == \"Hello, you!\"\n    → \"Hello, {who}!\"\n")
+                File(dir, "tests/${name}_test.nv").writeText("import $name\nimport std.test\n\n@test\nfn greets()\n    assertEq(greeting(\"$name\"), \"Hello, $name!\")\n")
+            } else {
+                File(dir, "nv.pkg").writeText(manifest(name, "main.nv"))
+                File(dir, "src/main.nv").writeText("fn main()\n    println(\"Hello from $name!\")\n")
+            }
+            println("nv pkg new: created the ${if (library) "library" else "program"} '$name' in $name/")
         }
         "add" -> {
-            val spec = args.drop(1).firstOrNull()
-            if (spec == null) {
-                System.err.println("nv pkg add: expected <package[@version]>")
-                exitProcess(1)
+            val pkg = here("add")
+            val rest = args.drop(1)
+            val name = rest.firstOrNull { !it.startsWith("--") } ?: fail("nv pkg add: expected <name> --path <dir>")
+            val at = rest.indexOf("--path")
+            if (at < 0 || at + 1 >= rest.size) fail("nv pkg add: only dependencies by path are implemented (PLAN.txt M12, step 4): nv pkg add $name --path <dir>")
+            val dir = rest[at + 1]
+            val target = (if (File(dir).isAbsolute) File(dir) else File(dir).absoluteFile).canonicalFile
+            if (!File(target, "nv.pkg").isFile) fail("nv pkg add: there is no nv.pkg in $dir")
+            val found = nv.compiler.Packages.load(target)
+            if (found.name != name) fail("nv pkg add: the package in $dir is named '${found.name}', not '$name'")
+            // As written in nv.pkg the path is relative to the package root, wherever the command was run.
+            val written = if (File(dir).isAbsolute) dir else target.relativeTo(pkg.root).path.replace('\\', '/')
+            val entry = "$name = { path = \"$written\" }"
+            val lines = pkg.file.readLines().toMutableList()
+            val section = lines.indexOfFirst { it.trim() == "[dependencies]" }
+            val old = pkg.dependencies.firstOrNull { it.name == name }
+            when {
+                old != null -> lines[old.line - 1] = entry
+                section < 0 -> { if (lines.lastOrNull()?.isNotBlank() == true) lines += ""; lines += "[dependencies]"; lines += entry }
+                else -> lines.add(section + 1 + lines.drop(section + 1).takeWhile { it.isNotBlank() && !it.trim().startsWith("[") }.size, entry)
             }
-            val (pkgName, pkgVersion) = if ("@" in spec) {
-                spec.substringBefore("@") to spec.substringAfter("@")
-            } else {
-                spec to "latest"
-            }
-            val pkgFile = File("nv.pkg")
-            if (!pkgFile.exists()) {
-                System.err.println("nv pkg add: no nv.pkg found; run 'nv pkg init' first")
-                exitProcess(1)
-            }
-            val lines = pkgFile.readLines().toMutableList()
-            val depIdx = lines.indexOfFirst { it.trim() == "[dependencies]" }
-            if (depIdx < 0) {
-                lines += "\n[dependencies]"
-                lines += "$pkgName = \"$pkgVersion\""
-            } else {
-                // Check if already present
-                val existingIdx = lines.drop(depIdx + 1).indexOfFirst { it.startsWith("$pkgName ") || it.startsWith("$pkgName=") }
-                if (existingIdx >= 0) {
-                    lines[depIdx + 1 + existingIdx] = "$pkgName = \"$pkgVersion\""
-                    println("nv pkg add: updated $pkgName to $pkgVersion")
-                } else {
-                    lines.add(depIdx + 1, "$pkgName = \"$pkgVersion\"")
-                    println("nv pkg add: added $pkgName@$pkgVersion")
-                }
-            }
-            pkgFile.writeText(lines.joinToString("\n") + "\n")
-        }
-        "install" -> {
-            val pkgFile = File("nv.pkg")
-            if (!pkgFile.exists()) {
-                System.err.println("nv pkg install: no nv.pkg found; run 'nv pkg init' first")
-                exitProcess(1)
-            }
-            val deps = parsePkgDependencies(pkgFile)
-            if (deps.isEmpty()) {
-                println("nv pkg install: no dependencies declared")
-                return
-            }
-            val pkgDir = File(".nv-packages")
-            pkgDir.mkdirs()
-            var installed = 0
-            for ((name, version) in deps) {
-                val resolvedVersion = if (version == "latest") "0.1.0" else version
-                val depDir = File(pkgDir, "$name-$resolvedVersion")
-                if (!depDir.exists()) {
-                    depDir.mkdirs()
-                    File(depDir, "mod.nv").writeText("""
-                        module $name
-
-                        // Package $name@$resolvedVersion — stub installed by nv pkg install
-                    """.trimIndent() + "\n")
-                    println("nv pkg install: installed $name@$resolvedVersion → .nv-packages/$name-$resolvedVersion/")
-                    installed++
-                } else {
-                    println("nv pkg install: $name@$resolvedVersion already installed")
-                }
-            }
-            println("nv pkg install: $installed package(s) installed")
+            pkg.file.writeText(lines.joinToString("\n") + "\n")
+            println("nv pkg add: ${pkg.name} now depends on $name at $written")
         }
         "list" -> {
-            val pkgFile = File("nv.pkg")
-            if (!pkgFile.exists()) {
-                println("nv pkg list: no nv.pkg found")
-                return
-            }
-            val deps = parsePkgDependencies(pkgFile)
-            val pkgDir = File(".nv-packages")
-            if (deps.isEmpty()) {
-                println("No dependencies declared in nv.pkg")
-                return
-            }
-            println("Declared dependencies:")
-            for ((name, version) in deps) {
-                val resolvedVersion = if (version == "latest") "0.1.0" else version
-                val installed = File(pkgDir, "$name-$resolvedVersion").exists()
-                val status = if (installed) "✓ installed" else "✗ not installed (run nv pkg install)"
-                println("  $name@$version  $status")
-            }
+            val pkg = here("list")
+            val graph = pkg.graph
+            println("${pkg.name} ${pkg.version}  ${fromHere(pkg.root).path}  (${pkg.entry?.let { "program, entry $it" } ?: "library"})")
+            for (p in graph.packages.values.drop(1)) println("  ${p.name} ${p.version}  ${fromHere(p.root).path}")
+            for (d in graph.byVersion.values) println("  ${d.name} ${d.version}  by version: not implemented (PLAN.txt M12, step 4)")
+            for (x in graph.problems) System.err.println("${fromHere(File(x.file)).path}:${x.line}: error: ${x.message}")
+            if (graph.problems.isNotEmpty()) exitProcess(1)
         }
-        else -> {
-            System.err.println("nv pkg: unknown subcommand '$sub'")
-            exitProcess(1)
-        }
+        "install" -> fail("nv pkg install: there is nothing to install: a dependency by path is read where it is, and dependencies by version are not implemented (PLAN.txt M12, step 4)")
+        else -> fail("nv pkg: unknown subcommand '$sub'")
     }
-}
-
-/** Parse `[dependencies]` section from a nv.pkg TOML-lite file. */
-private fun parsePkgDependencies(pkgFile: File): Map<String, String> {
-    val result = mutableMapOf<String, String>()
-    var inDeps = false
-    for (line in pkgFile.readLines()) {
-        val trimmed = line.trim()
-        when {
-            trimmed.startsWith("[") -> inDeps = trimmed == "[dependencies]"
-            inDeps && trimmed.contains("=") && !trimmed.startsWith("#") -> {
-                val key   = trimmed.substringBefore("=").trim()
-                val value = trimmed.substringAfter("=").trim().removeSurrounding("\"")
-                if (key.isNotBlank()) result[key] = value
-            }
-        }
-    }
-    return result
 }
 
 // ── nv lsp ────────────────────────────────────────────────────────────────────
@@ -758,7 +708,7 @@ private fun cmdLsp(@Suppress("UNUSED_PARAMETER") args: List<String>) {
 // ── nv clean ──────────────────────────────────────────────────────────────────
 
 private fun cmdClean(@Suppress("UNUSED_PARAMETER") args: List<String>) {
-    val cacheDir = File(".nv-cache")
+    val cacheDir = cacheDir()
     if (cacheDir.exists()) {
         cacheDir.deleteRecursively()
         println("nv clean: removed .nv-cache/")
@@ -804,11 +754,14 @@ private fun takeContracts(args: List<String>, beforeFile: Boolean = false): List
     return out
 }
 
+/** Where compiled IR is kept: in the root of the package, or in the working directory when there is none. */
+private fun cacheDir(): File = File(project()?.root ?: File("."), ".nv-cache")
+
 private fun compileToIr(sourceFile: File, debugInfo: Boolean = false, release: Boolean = false): String? {
     val source = sourceFile.readText()
     // The key covers the compiler build, so a new compiler never reuses old IR.
     val cacheKey = sha256Hex(Compiler.fingerprint + "\u0000" + sourceFile.path + "\u0000" + (if (debugInfo) "g" else "") + (if (release) "r" else "") + contractLevel + (if (checkedBuild) "c" else "") + "\u0000" + source)
-    val cacheFile = File(".nv-cache", "$cacheKey.ll")
+    val cacheFile = File(cacheDir(), "$cacheKey.ll")
     if (cacheFile.exists()) {
         return cacheFile.readText()
     }
