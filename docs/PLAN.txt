@@ -357,10 +357,14 @@ M12 Projects and packages
        nv.pkg, and `import geometry.shapes` finds it. No versions yet;
        this is enough to split a program into packages and to develop
        two side by side.
-    4. Dependencies by version, from git: a URL and a minimum version,
-       fetched from the tag of that name into a per-user cache.
+    4. NEXT. Dependencies by version, from git: a URL and a minimum
+       version, fetched from the tag of that name into a per-user cache.
        Resolution by minimal version selection, checksums in nv.sum, and
        `nv pkg add`, `install` and `list` rewritten on top of it.
+       This is the first of two steps decided on 2026-12-20: packages as
+       source from git now, compiled packages afterwards (M13, D24). The
+       nv.pkg syntax, the cache and nv.sum of this step are to leave
+       room for a dependency that arrives compiled.
     5. The toolchain version: `nv = "0.3"` in nv.pkg is the oldest
        compiler the package builds with, and so the oldest library.
        `@since` and `@deprecated` on library declarations, so that the
@@ -370,7 +374,7 @@ M12 Projects and packages
     second by path and a third by version, builds and passes its tests
     with an installed `nv`, on macOS and Linux, in CI.
 
-    Then, before anything is added to the language on their account:
+    Before anything is added to the language on their account:
     6. Evaluate the code of the external packages (flate, pdf, pdftext),
        once they are complete. They are the first programs of any size
        written in Nordvest outside this repository, so their source is
@@ -381,6 +385,34 @@ M12 Projects and packages
        candidates noted so far are D23; the errors and gaps met on the
        way are section 7. Nothing in D23 is to be implemented before
        this evaluation and a decision on each item.
+
+M13 Compiled packages
+    A library handed over without its source (D24): the second of the
+    two steps decided on 2026-12-20, after M12 step 4. Not started. In
+    this order:
+    1. Separate compilation. A package is compiled by itself to an
+       object file and linked, where today the program and everything
+       it imports are one LLVM module (the gap left by M5). Source
+       packages gain a cache of compiled packages from it, which is
+       reason enough to do it first.
+    2. The interface file. The public declarations of a package with
+       their types, contracts, models and doc comments and no bodies,
+       written by the compiler (`nv outline --pub` prints nearly this).
+       A client is compiled, edited and proved against it alone.
+    3. The binary interface. Object headers, the layouts of arrays and
+       maps, type descriptors, method tables, how a `T?` is held and
+       the runtime's functions: fixed from one compiler to the next,
+       or given a version so that `nv` refuses a library built for a
+       compiler it does not fit. Decided before anyone ships against
+       it.
+    4. The package. An archive of nv.pkg, the interface and the
+       compiled code for each platform the vendor builds for; a
+       command that makes it; a line of nv.pkg that depends on it by
+       version, fetched and checked as a source package is.
+    Finished when a package built on one machine, without its source,
+    is depended on by version from another, and the program builds,
+    runs, passes its tests and has its contracts with the library
+    proved, on macOS and Linux.
 
 
 6. DESIGN DECISIONS
@@ -685,6 +717,42 @@ D23 Building and filling collections. PROPOSED 2026-12-20, nothing
     Not everything is a gap: a loop run for its effect
     (`for kid in kids: collect(…)`) stays a loop, or the function is
     rewritten to return what it collects.
+
+D24 Compiled packages. REQUIRED, stated 2026-12-20; the order of work
+    decided the same day (versions from git first, M12 step 4; then
+    this, M13); no design decided, nothing implemented. A company that has written a library must be
+    able to sell its use without handing over the source: distribution
+    as source from git (D21) cannot be the only way. Wanted: a package
+    in compiled form, with an interface that says what it exports.
+    What that takes, as far as is known:
+      - An interface file: the public declarations with their types,
+        contracts, models and doc comments, and no bodies. `nv outline
+        --pub` prints nearly this today. The compiler checks a client
+        against it, the editor reads it, and `nv prove` reasons from
+        its contracts as it already does for a client of a class.
+      - Compiled code for each platform the vendor supports (macOS,
+        Linux, Windows; arm64, x86_64), since Nordvest is native code.
+      - Separate compilation: today the program is one LLVM module
+        (M5). A package must become a unit that is compiled by itself
+        and linked. The same work gives a per-package cache, which
+        source packages need for build times.
+      - A binary interface that holds from one compiler version to the
+        next, or a rule that says which versions fit together: object
+        headers, the layout of arrays and maps (written into the
+        emitter today), type descriptors, method tables, how a `T?` is
+        represented, and the runtime's own functions.
+      - Decisions that the program's build makes for source packages
+        and a compiled package has made already: which contracts run,
+        `--checked`, `--release`, debug information.
+    Generics are erased, so a generic function can be shipped compiled;
+    that is what makes this feasible here and not in Rust. The nearest
+    model is Swift: a binary framework for each platform with a textual
+    interface file, and a mode of the compiler that keeps the binary
+    interface stable. To be designed before the binary interface is
+    relied on by anyone, since it constrains the emitter and runtime.
+    How such a package is named in nv.pkg, fetched and verified follows
+    what M12 step 4 builds for source packages, which is why that step
+    comes first.
 
 
 7. OPEN FINDINGS

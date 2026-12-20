@@ -11,7 +11,7 @@ Nordvest is a statically typed, compiled, indentation-sensitive language with ma
 | Document | Use it for |
 |---|---|
 | `docs/IMPL.txt` | What runs today, feature by feature, each row backed by a conformance program. |
-| `docs/PLAN.txt` | Goals, principles, architecture and where it departs from the decisions on record, portability rules, roadmap (M1–M12), design decisions. |
+| `docs/PLAN.txt` | Goals, principles, architecture and where it departs from the decisions on record, portability rules, roadmap (M1–M13), design decisions. |
 | `docs/EXAMPLE.txt` | Language design by example. Authoritative for intended syntax and semantics. |
 | `docs/language.md`, `docs/nv.peg` | Prose specification and PEG grammar. |
 | `docs/decisions/ADR-*.md` | Accepted decisions: garbage collection (ADR-004, which replaced the reference counting of ADR-001), proofs in Lean and library models (ADR-005, which also lists what `nv prove` does not do yet), what the language and its tools do for coding agents (ADR-006: diagnostics, the commands that answer questions, doc comments, one error model), UTF-8/Unicode policy, textual LLVM IR backend. |

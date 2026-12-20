@@ -94,7 +94,7 @@ pdf = { path = "../pdf" }
 - **Commands.** In a package, or in a directory below it, `nv run` and `nv build` take the entry file and `nv test` and `nv check` the whole package. `nv run -- args` passes arguments on. A library has no entry: `nv test` is how it is run.
 - **Tests.** A test is a file under `tests/` with `@test` functions. It imports the package by name, as another package would, and also sees what is `pub(pkg)`. Code that several tests share is a file beside them, imported as a file: `import build` is `tests/build.nv`. What is under `tests/` is no module of the package, so nothing outside can import it.
 - **Visibility and contracts.** `pub(pkg)` reaches the whole package and no further. In another package's files only `requires` is checked, unless `--contracts all`.
-- **Not yet.** Dependencies by version, from git tags (`PLAN.txt` M12, step 4).
+- **Not yet.** Dependencies by version, from git tags (`PLAN.txt` M12, step 4), which is next; and after it packages that are handed over compiled, without their source (M13).
 
 [`tests/packages/`](../tests/packages/) has a program and two libraries that depend on each other, and the script that runs them.
 

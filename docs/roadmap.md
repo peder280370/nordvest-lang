@@ -1,6 +1,6 @@
 # Roadmap
 
-Nordvest is planned as twelve milestones. Each is finished when its conformance programs pass. This page is the overview; [`PLAN.txt`](PLAN.txt) holds the roadmap in full, with the design decisions behind it, and [`IMPL.txt`](IMPL.txt) says what runs today.
+Nordvest is planned as thirteen milestones. Each is finished when its conformance programs pass. This page is the overview; [`PLAN.txt`](PLAN.txt) holds the roadmap in full, with the design decisions behind it, and [`IMPL.txt`](IMPL.txt) says what runs today.
 
 ```mermaid
 flowchart LR
@@ -15,13 +15,14 @@ flowchart LR
     M5 --> M10["<b>M10</b><br/>Proofs"]
     M5 --> M11["<b>M11</b><br/>Library, second tier"]
     M9 --> M12["<b>M12</b><br/>Projects and packages"]
+    M12 --> M13["<b>M13</b><br/>Compiled packages"]
 
     classDef done fill:#d9f2e3,stroke:#2f855a,color:#1c4532
     classDef part fill:#fdf1cf,stroke:#b7791f,color:#5f370e
     classDef open fill:#eeeeee,stroke:#888888,color:#333333
     class M1,M2,M3,M4,M5,M6,M7 done
-    class M9,M10,M11 part
-    class M8,M12 open
+    class M9,M10,M11,M12 part
+    class M8,M13 open
 ```
 
 Green is implemented, yellow is implemented in part, grey is not started. The arrows show the order the milestones were planned in, not strict dependencies.
@@ -85,7 +86,18 @@ Each is designed afresh as classes in the style of the existing library, with do
 | Dependencies by version | Packages from git tags, minimum versions, checksums. No registry. |
 | The toolchain version | `nv.pkg` states the oldest compiler, and so the oldest library, the package builds with. |
 
-`nv` is the build tool and `nv.pkg` a declarative file; versions are stated there and never in an import. `PLAN.txt` decision D21 gives the reasons.
+`nv` is the build tool and `nv.pkg` a declarative file; versions are stated there and never in an import. `PLAN.txt` decision D21 gives the reasons. Dependencies by version come next, and with them a package is still its source.
+
+**M13 Compiled packages.** A library handed over without its source, for those whose source is what they sell. Not started; it follows dependencies by version, which give it naming, fetching and checksums.
+
+| Step | What it adds |
+|---|---|
+| Separate compilation | A package is compiled by itself and linked; source packages get a cache of compiled packages from it. |
+| The interface file | The public declarations with contracts and doc comments and no bodies; a client is compiled, edited and proved against it. |
+| The binary interface | Object and collection layouts fixed or versioned, so a library fits the compilers it says it fits. |
+| The package | An archive of `nv.pkg`, the interface and compiled code for each platform, depended on by version. |
+
+`PLAN.txt` decision D24 says what is required and what is still to be designed.
 
 ## Where the implementation departs from the plan
 
