@@ -8,3 +8,6 @@
 
 *.jar binary
 *.png binary
+
+# GitHub does not know Nordvest: colour its files with the nearest grammar it has.
+*.nv linguist-language=Rust
