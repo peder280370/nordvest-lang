@@ -454,8 +454,11 @@ M13 Compiled packages
        from `nv pkg key`. A dependency on it is
        `pdf = { url = "…/pdf-0.1.0.zip", version = "0.1.0", key =
        "<public key>" }`: `nv pkg install` fetches the zip (https, or
-       a file; `${NAME}` in the address is the environment's, for a
-       token), refuses it unless the key signed it, unpacks it in the
+       a file; a host that `~/.netrc` has a line for is sent that
+       login, as curl, git, Go and Swift Package Manager do, and a
+       redirect does not carry it to another host; `sig = "…"` where
+       the signature is not at the zip's address with `.sig`),
+       refuses it unless the key signed it, unpacks it in the
        cache under the SHA-256 of its bytes and writes that into
        nv.lock (as `commit`), with a line for every package of the
        zip the build uses. A zip that changed is refused as a moved
@@ -488,6 +491,13 @@ M13 Compiled packages
     - A function that a compiled package adds to a type (`extend`)
       cannot be passed as a value (compile error; call it in a
       lambda).
+    - A release of a public GitHub repository is such an address
+      (an asset was fetched from one by hand, through its redirect).
+      For a private one the address is the API's
+      (`https://api.github.com/repos/<o>/<r>/releases/assets/<id>`,
+      with `sig` for the other asset) and the login in `.netrc`:
+      written to GitHub's documentation, not tried against a private
+      repository.
     - No registry, no version ranges for a zip (the address names one
       version), no revoking of keys: the key on the line is the
       trust, as a pinned key is anywhere else.

@@ -117,7 +117,8 @@ object Install {
                 "nv pkg install: ${d.git} is no longer the file nv.lock records for '${d.name}' (${known.commit}); it is now $sum.\n" +
                     "  If that is intended, delete the line of '${d.name}' from nv.lock and install again.")
             if (d.key != null) {
-                val sig = Zip.fetch(Zip.beside(d.git!!, ".sig")) ?: throw Failed("nv pkg install: '${d.name}' is to be signed (its line has a key), and there is no ${Zip.beside(d.git!!, ".sig")}")
+                val at = d.sig ?: Zip.beside(d.git!!, ".sig")
+                val sig = Zip.fetch(at) ?: throw Failed("nv pkg install: '${d.name}' is to be signed (its line has a key), and there is no $at")
                 if (!Signing.verify(d.key!!, bytes, String(sig).trim())) throw Failed("nv pkg install: the signature of ${d.git} is not by the key on the line of '${d.name}': the file was changed, or signed by someone else")
             }
             dest = Packages.checkout(d.git!!, sum)

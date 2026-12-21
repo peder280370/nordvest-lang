@@ -11,7 +11,9 @@ data class Dependency(val name: String, val path: String?, val git: String?, val
                       /** [git] is not a repository but the address of a zip of packages, as `nv pkg dist` writes one. */
                       val url: Boolean = false,
                       /** For a zip: the public key (Ed25519, Base64) that must have signed it. */
-                      val key: String? = null) {
+                      val key: String? = null,
+                      /** For a zip: where its signature is, when that is not the zip's address with `.sig`. */
+                      val sig: String? = null) {
     /** The tag that holds [version]: `v1.2.0`, or `pdf/v1.2.0` for a package in the directory `pdf`. */
     val tag: String get() = Versions.tag(dir, version ?: "")
 }
@@ -332,9 +334,9 @@ object Packages {
                     if (!Versions.valid(table["version"]!!)) problem("the version of '$key' is three numbers, as in \"1.0.0\"; found \"${table["version"]}\"")
                     else deps += Dependency(key, null, table["git"], table["version"], table["dir"]?.trim('/')?.takeIf { it.isNotEmpty() }, n)
                 }
-                else if (table != null && "url" in table && (table.keys - setOf("url", "version", "dir", "key")).isEmpty()) {
+                else if (table != null && "url" in table && (table.keys - setOf("url", "version", "dir", "key", "sig")).isEmpty()) {
                     if (table["version"]?.let { Versions.valid(it) } != true) problem("the dependency '$key' needs its version, three numbers: `version = \"1.0.0\"`")
-                    else deps += Dependency(key, null, table["url"], table["version"], table["dir"]?.trim('/')?.takeIf { it.isNotEmpty() }, n, url = true, key = table["key"])
+                    else deps += Dependency(key, null, table["url"], table["version"], table["dir"]?.trim('/')?.takeIf { it.isNotEmpty() }, n, url = true, key = table["key"], sig = table["sig"])
                 }
                 else if (table != null && "git" in table && "version" !in table && (table.keys - setOf("git", "dir")).isEmpty())
                     problem("the dependency '$key' needs the least version that will do: `version = \"1.0.0\"`, fetched from the tag `${Versions.tag(table["dir"], "1.0.0")}`")

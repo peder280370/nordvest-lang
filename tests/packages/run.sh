@@ -216,6 +216,8 @@ else
     contains "a zip that was changed is not signed by the key" "$("$NV" pkg install 2>&1)" "the signature of file://$T/signed/kit-0.3.0.zip is not by the key on the line of 'kit'"
     cp "$T/first.zip" "$T/signed/kit-0.3.0.zip" && rm "$T/signed/kit-0.3.0.zip.sig"
     contains "a key on the line and no signature" "$("$NV" pkg install 2>&1)" "'kit' is to be signed (its line has a key), and there is no"
+    printf 'name = "kitapp"\nversion = "0.1.0"\nentry = "main.nv"\n\n[dependencies]\nkit = { url = "%s", version = "0.3.0" }\n' "$T/vendor.key" > nv.pkg
+    check "a file that is no zip of packages" "nv pkg install: what was fetched is not a zip of packages, as \`nv pkg dist\` writes one: it has no nv.index" "$("$NV" pkg install 2>&1)"
     unset NV_CACHE_DIR
 
     cd "$DIR"

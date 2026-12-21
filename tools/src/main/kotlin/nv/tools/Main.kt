@@ -645,7 +645,7 @@ private fun cmdPkg(args: List<String>) {
                                                     write the package without its source, and those it depends on by path:
                                                     interface files and LLVM IR in <name>-<version>/, and one zip of them
                   nv pkg key <file>                 a new key pair to sign with: the private key into the file, the public one printed
-                  nv pkg add <name> --url <zip> --version 1.2.0 [--key <public key>]
+                  nv pkg add <name> --url <zip> --version 1.2.0 [--key <public key>] [--sig <url>]
                                                     depend on a package in a zip that `nv pkg dist` wrote
                   nv pkg list [--of <program>]      the packages of this build and where they are; or those a built program holds
                   nv pkg licenses                   the licence each package of the build states
@@ -691,7 +691,7 @@ private fun cmdPkg(args: List<String>) {
             if (zip != null) {
                 val version = option("--version") ?: fail("nv pkg add: a package from a zip needs its version: --version 1.2.0")
                 if (!nv.compiler.Versions.valid(version)) fail("nv pkg add: a version is three numbers, as in 1.0.0; found $version")
-                entry = "$name = { url = \"$zip\", version = \"$version\"" + (option("--key")?.let { ", key = \"$it\"" } ?: "") + " }"
+                entry = "$name = { url = \"$zip\", version = \"$version\"" + (option("--key")?.let { ", key = \"$it\"" } ?: "") + (option("--sig")?.let { ", sig = \"$it\"" } ?: "") + " }"
                 said = "$name $version from $zip"
             } else if (git != null) {
                 val inside = option("--dir")?.trim('/')

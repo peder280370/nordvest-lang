@@ -54,6 +54,7 @@ object Zip {
                     if (e.isDirectory) f.mkdirs() else { f.parentFile.mkdirs(); f.writeBytes(z.readBytes()) }
                 }
             }
+            if (!File(tmp, INDEX).isFile) throw Install.Failed("nv pkg install: what was fetched is not a zip of packages, as `nv pkg dist` writes one: it has no $INDEX")
             if (!dest.exists() && !tmp.renameTo(dest)) tmp.copyRecursively(dest, overwrite = true)
         } finally { tmp.deleteRecursively() }
     }
@@ -66,18 +67,62 @@ object Zip {
     /** The address of the file that goes with [url]: its name with [suffix], in front of any `?…`. */
     fun beside(url: String, suffix: String): String = url.substringBefore('?') + suffix + (if ('?' in url) "?" + url.substringAfter('?') else "")
 
-    /** The bytes at [url]: `https://…`, `http://…`, `file:…` or a path; null where there is nothing. */
-    fun fetch(url: String): ByteArray? {
-        val u = expanded(url)
+    /**
+     * The login and password that `~/.netrc` (or the file `NETRC` names) has for [host], as curl, git,
+     * Go and Swift Package Manager read it: `machine <host> login <name> password <token>`.
+     */
+    fun netrc(host: String, file: File? = null): Pair<String, String>? {
+        val f = file ?: System.getenv("NETRC")?.takeIf { it.isNotEmpty() }?.let { File(it) }
+            ?: listOf(".netrc", "_netrc").map { File(System.getProperty("user.home"), it) }.firstOrNull { it.isFile } ?: return null
+        val words = try { f.readLines().filter { !it.trimStart().startsWith("#") }.joinToString(" ").split(Regex("\\s+")).filter { it.isNotEmpty() } } catch (_: Exception) { return null }
+        var applies = false; var login: String? = null; var password: String? = null; var i = 0
+        fun found() = if (applies && password != null) (login ?: "") to password!! else null
+        while (i < words.size) {
+            when (words[i]) {
+                "machine" -> { found()?.let { return it }; applies = words.getOrNull(i + 1).equals(host, ignoreCase = true); login = null; password = null; i += 2 }
+                "default" -> { found()?.let { return it }; applies = true; login = null; password = null; i += 1 }
+                "login" -> { login = words.getOrNull(i + 1); i += 2 }
+                "password" -> { password = words.getOrNull(i + 1); i += 2 }
+                else -> i += 1
+            }
+        }
+        return found()
+    }
+
+    private fun loopback(host: String) = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+
+    /**
+     * The bytes at [url]: `https://…`, `http://…`, `file:…` or a path; null where there is nothing.
+     * A host that `.netrc` has a line for is sent that login, over https only (or to this machine).
+     * A redirect is followed by hand, so that the login goes to the host it is for and no further:
+     * a release asset of a private repository is answered with an address elsewhere that needs none.
+     */
+    fun fetch(url: String, netrc: File? = null): ByteArray? {
+        var u = expanded(url)
         if (!u.startsWith("http://") && !u.startsWith("https://")) {
             val f = if (u.startsWith("file:")) File(java.net.URI(u)) else File(u)
             return if (f.isFile) f.readBytes() else null
         }
+        val shown = url.substringBefore('?')
         return try {
-            val client = java.net.http.HttpClient.newBuilder().followRedirects(java.net.http.HttpClient.Redirect.NORMAL).build()
-            val r = client.send(java.net.http.HttpRequest.newBuilder(java.net.URI(u)).header("User-Agent", "nv").build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray())
-            if (r.statusCode() == 200) r.body() else null
-        } catch (e: java.io.IOException) { throw Install.Failed("nv pkg install: cannot reach ${url.substringBefore('?')}: ${e.message}") }
+            val client = java.net.http.HttpClient.newBuilder().followRedirects(java.net.http.HttpClient.Redirect.NEVER).build()
+            for (hop in 0 until 8) {
+                val uri = java.net.URI(u); val host = uri.host ?: return null
+                val request = java.net.http.HttpRequest.newBuilder(uri).header("User-Agent", "nv").header("Accept", "application/octet-stream")
+                if (uri.scheme == "https" || loopback(host)) netrc(host, netrc)?.let { (login, password) ->
+                    request.header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString("$login:$password".toByteArray()))
+                }
+                val r = client.send(request.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray())
+                when (r.statusCode()) {
+                    200 -> return r.body()
+                    301, 302, 303, 307, 308 -> u = uri.resolve(r.headers().firstValue("Location").orElse(null) ?: return null).toString()
+                    401, 403 -> throw Install.Failed("nv pkg install: $shown answered ${r.statusCode()}: it wants a login. Put one in ~/.netrc:\n" +
+                        "  machine $host login <name> password <token>")
+                    else -> return null
+                }
+            }
+            throw Install.Failed("nv pkg install: $shown redirects without end")
+        } catch (e: java.io.IOException) { throw Install.Failed("nv pkg install: cannot reach $shown: ${e.message}") }
     }
 }
 

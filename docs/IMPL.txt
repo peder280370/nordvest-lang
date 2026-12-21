@@ -6,7 +6,7 @@ What runs today, measured. The roadmap is in PLAN.txt.
 Last measured: 2026-12-21, macOS arm64, Apple Clang 21.
 
   Conformance programs    136 of 136 pass     tests/conformance/run.sh
-  Unit tests              1236 pass     ./gradlew build
+  Unit tests              1238 pass     ./gradlew build
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -549,7 +549,8 @@ TOOLS
          cache, and an optimised build links with -flto.
          From a zip: `name = { url = "…zip", version = "1.0.0", key =
          "…" }` (nv pkg add --url). `nv pkg install` fetches it (https
-         or a file), checks the Ed25519 signature in `….zip.sig`
+         or a file; the login of a host from ~/.netrc, which a redirect
+         to another host does not get), checks the Ed25519 signature in `….zip.sig`
          against the key where the line has one, unpacks it in the
          cache and writes its SHA-256 into nv.lock; a zip that changed
          afterwards, or is not signed by that key, is refused.
@@ -559,8 +560,8 @@ TOOLS
          that extends a class of a compiled package (closed-class).
          Not there (PLAN.txt M13 has the list): run on Linux or
          Windows; the per-target files other than this machine's were
-         never compiled; nothing has been fetched over https by a
-         test (files only).
+         never compiled; fetching is tested against local servers, and
+         against GitHub (a public release) only by hand.
   ok     nv outline <path>… [--pub] [--json]          unit test only
          The declarations of a file or directory without their bodies:
          each as written on one line, with its line, its requires, ensures

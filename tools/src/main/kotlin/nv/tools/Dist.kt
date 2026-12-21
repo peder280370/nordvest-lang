@@ -115,7 +115,7 @@ object Dist {
             for (d in p.dependencies) {
                 if (d.path != null) appendLine("${d.name} = { path = ${q("../" + (graph.packages[d.name]?.let { dirOf(it) } ?: d.name))} }")
                 else appendLine("${d.name} = { " + listOfNotNull(d.git?.let { "${if (d.url) "url" else "git"} = ${q(it)}" }, d.version?.let { "version = ${q(it)}" }, d.dir?.let { "dir = ${q(it)}" },
-                    d.key?.let { "key = ${q(it)}" }).joinToString(", ") + " }")
+                    d.key?.let { "key = ${q(it)}" }, d.sig?.let { "sig = ${q(it)}" }).joinToString(", ") + " }")
             }
         }
         appendLine().appendLine("# Written by `nv pkg dist`: the package without its source.")
