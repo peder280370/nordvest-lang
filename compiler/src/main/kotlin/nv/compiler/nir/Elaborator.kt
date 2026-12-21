@@ -57,6 +57,8 @@ class Elaborator(
     var canonicalModule: (name: String, from: String) -> String = { name, _ -> name }
     /** What to add to "cannot find module": where it was looked for, when that is known. */
     var whyMissing: (name: String, from: String) -> String? = { _, _ -> null }
+    /** Why the file [from] may not import the module [name], though it exists; null when it may. */
+    var refuseImport: (name: String, from: String) -> String? = { _, _ -> null }
     /** The root of the package the program belongs to; null for a file in no package. */
     var ownPackage: String? = null
     internal val dependencyFiles = HashMap<String, Boolean>()
@@ -298,6 +300,10 @@ class Elaborator(
             val short = n.removePrefix("std.")
             if (n.startsWith("std.") && short in PLANNED_MODULES) {
                 if (!library) errors += Diagnostic("std.$short is not available yet: the module is planned and not implemented (PLAN.txt, M11)", imp.span, file.sourcePath)
+                continue
+            }
+            if (!n.startsWith("std.")) refuseImport(n, file.sourcePath)?.let { why ->
+                errors += Diagnostic(why, imp.span, file.sourcePath)
                 continue
             }
             if (n.startsWith("std.") || loadModule(short) != null) {

@@ -183,7 +183,7 @@ object Compiler {
         elab.canonicalModule = { name, from ->
             val parts = name.split('.')
             val home = packageOf(from)
-            if (graph == null || home == null || parts[0] in graph.packages || parts[0] in graph.byVersion || home.module(parts) == null) name
+            if (graph == null || home == null || parts[0] in graph.packages || home.module(parts) == null) name
             else "${home.name}.$name"
         }
         elab.whyMissing = { name, from ->
@@ -191,7 +191,9 @@ object Compiler {
             val there = graph?.packages?.get(parts[0])
             when {
                 graph == null -> null
-                parts[0] in graph.byVersion -> "nv.pkg gives the dependency '${parts[0]}' by version, and only dependencies by path are implemented (PLAN.txt M12, step 4); write `${parts[0]} = { path = \"…\" }`"
+// A dependency that nv.pkg names and the graph does not hold: the line of nv.pkg has its own error.
+                there == null && (packageOf(from) ?: graph.packages.values.first()).dependencies.any { it.name == parts[0] } ->
+                    "the dependency '${parts[0]}' of nv.pkg could not be used, which is an error of its own"
                 // The file is there and could not be used: its own errors are in the list.
                 there?.module(parts.drop(1)) != null -> "its file ${there.module(parts.drop(1))!!.path} has errors of its own, which come first"
                 // Written before the sources had a directory of their own, or by the habit of another language.
@@ -203,6 +205,13 @@ object Compiler {
                         ?: "it is not a library module (`std.…`), not a dependency in ${own.file.path}, and there is no ${name.replace('.', '/')}.nv in ${own.sources.path} or beside this file"
                 }
             }
+        }
+        // A package imports what its own nv.pkg lists, not what a dependency happens to bring with it.
+        elab.refuseImport = { name, from ->
+            val first = name.substringBefore('.')
+            val home = packageOf(from); val target = graph?.packages?.get(first)
+            if (home == null || target == null || target === home || home.dependencies.any { it.name == first }) null
+            else "the package '${home.name}' does not list '$first' in its nv.pkg, so it cannot import '$name'; '$first' is in this build because another package depends on it. Add it to [dependencies] in ${home.file.path}"
         }
         elab.ownPackage = Packages.rootOf(sourcePath)
         elab.debugInfo = debugInfo

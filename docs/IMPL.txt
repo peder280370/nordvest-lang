@@ -6,7 +6,7 @@ What runs today, measured. The roadmap is in PLAN.txt.
 Last measured: 2026-12-20, macOS arm64, Apple Clang 21.
 
   Conformance programs    135 of 135 pass     tests/conformance/run.sh
-  Unit tests              1218 pass     ./gradlew build
+  Unit tests              1224 pass     ./gradlew build
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -447,15 +447,18 @@ TOOLS
          Linux, and a tag v<version> publishes the archives. The version
          is written once, in compiler/src/main/resources/nv/version.txt.
          nv.cmd has not been run: nothing has been run on Windows.
-  ok     Packages (PLAN.txt M12, steps 2 and 3)        tests/packages/run.sh
+  ok     Packages (PLAN.txt M12, steps 2 to 4)         tests/packages/run.sh
          A directory with an nv.pkg is a package: its sources in src/, its
-         tests in tests/. nv.pkg holds name, version, description and entry
-         (the file with main; without it the package is a library), then
-         [dependencies], each `name = { path = "../name" }`. A mistake in
-         the file is a compile error at its line (package-file).
+         tests in tests/. nv.pkg holds name, version, description, license and
+         entry (the file with main; without it the package is a library),
+         then [dependencies], each `name = { path = "../name" }` or, from
+         git, `name = { git = "<url>", version = "1.2.0" }` with
+         `dir = "…"` for a package in a directory of its repository. A
+         mistake in the file is a compile error at its line
+         (package-file).
          `import pdf.objects` is src/objects.nv (or src/objects/mod.nv) of
-         the package pdf: the package itself or one it depends on, also
-         through another dependency. `import pdf` is src/pdf.nv or
+         the package pdf: the package itself or one that its nv.pkg lists.
+         `import pdf` is src/pdf.nv or
          src/mod.nv. The name is the one in nv.pkg, whatever the directory
          is called. Inside a package its own name may be left out. A
          `module` line is optional there and must say the name the file's
@@ -475,11 +478,29 @@ TOOLS
          Adler-32), pdf (the text of PDF files) which depends on it, and
          the program pdftext which depends on pdf; each with tests, and
          flate and pdf with contracts that `nv prove` proves.
-         nv pkg init [--lib], new <name> [--lib], add <name> --path <dir>,
-         list. Not there: dependencies by version (a line `name = "1.0"`
-         is read, and importing it is an error that says so), `nv debug`
-         and `nv prove` without a file, and a check that a package lists
-         every package it imports: one that a dependency lists is found too.
+         A package imports only what its own nv.pkg lists: a package
+         that is in the build for another's sake is refused, with what
+         to add.
+         From git (D21): a version is the least that will do and is the
+         tag `v1.2.0`, or `<dir>/v1.2.0`; the build takes the highest
+         that any package asks for. `nv pkg install` fetches with the
+         `git` command into the per-user cache (packages/, a whole
+         repository at one commit) and writes nv.lock: a line for every
+         package of the build with version, source, commit, the SHA-256
+         of its files and its licence. A build reads nv.lock and the
+         cache and never the network; what is missing or does not agree
+         is an error on the line of nv.pkg that says to install. A tag
+         that was moved is refused, since the lock has the commit. A
+         path inside a fetched repository is read at the same commit,
+         and one that leaves it is an error. One name is one package:
+         two sources for a name are an error unless the files are the
+         same. `nv build` puts the lines of nv.lock into the program,
+         and `nv pkg list --of <program>` prints them.
+         nv pkg init [--lib], new <name> [--lib], add <name> --path <dir>
+         or --git <url> [--version v] [--dir d] (the newest tag without
+         a version), install, list [--of <program>], licenses.
+         Not there: `nv debug` and `nv prove` without a file. Nothing
+         has been fetched on Linux or Windows yet.
   ok     nv outline <path>… [--pub] [--json]          unit test only
          The declarations of a file or directory without their bodies:
          each as written on one line, with its line, its requires, ensures

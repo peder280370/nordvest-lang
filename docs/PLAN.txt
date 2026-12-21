@@ -357,7 +357,9 @@ M12 Projects and packages
        nv.pkg, and `import geometry.shapes` finds it. No versions yet;
        this is enough to split a program into packages and to develop
        two side by side.
-    4. NEXT. Dependencies from git (D21 as amended 2026-12-21, D25):
+    4. DONE 2026-12-21 (IMPL.txt, TOOLS), on macOS; not yet run on
+       Linux or in CI.
+       Dependencies from git (D21 as amended 2026-12-21, D25):
        `pdf = { git = "<url>", version = "0.1.0", dir = "pdf" }`,
        fetched with the `git` command from the tag `v0.1.0` (or
        `pdf/v0.1.0` with `dir`) into a per-user cache. A dependency by
@@ -369,7 +371,7 @@ M12 Projects and packages
        build that does not agree with it fails. `license` in nv.pkg,
        `nv pkg licenses`, and the rows of nv.lock carried in the built
        program. A module of a package that nv.pkg does not list is
-       refused (F10). The line of nv.pkg, the cache and nv.lock are
+       refused. The line of nv.pkg, the cache and nv.lock are
        the same for a package that arrives compiled (M13).
     5. The toolchain version: `nv = "0.3"` in nv.pkg is the oldest
        compiler the package builds with, and so the oldest library.
@@ -617,8 +619,8 @@ D20 Unary minus and ^. DECIDED 2026-12-19, implemented. `^` binds tighter
     x = 3 with no error: a program that looked like the formula computed
     something else. Unary minus still binds tighter than `*` and `+`.
 
-D21 Projects, packages and versions. PROPOSED 2026-12-19, not implemented
-    (M12). `nv` is the build tool and nv.pkg its only input: a
+D21 Projects, packages and versions. PROPOSED 2026-12-19, implemented
+    2026-12-20 and 21 (M12, steps 2 to 4). `nv` is the build tool and nv.pkg its only input: a
     declarative file of keys and values, with no rules, scripts, phases or
     plugins. The compiler already knows the dependency graph from the
     imports, caches what it compiled, and builds C through `@c`,
@@ -922,8 +924,6 @@ F9  The Visual Studio Code extension carries its own nv.jar, which goes
     reported missing by the editor and not by `nv check`. The extension
     should prefer the `nv` on PATH (or `nordvest.path`) and fall back
     to its own JAR, and say in its output which it runs.
-F10 A package can import a module of a package that only one of its
-    dependencies lists (M12 step 3). To be refused in step 4.
 F11 nv.cmd has never been run: no part of M12 has been tried on
     Windows.
 F12 The release job in ci.yml (tags `v*`) and the install and packages

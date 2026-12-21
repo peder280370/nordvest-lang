@@ -2,8 +2,27 @@ package nv.compiler
 
 import java.io.File
 
-/** A line of `[dependencies]`: another package by where it is ([path], as written) or by [version]. */
-data class Dependency(val name: String, val path: String?, val version: String?, val line: Int)
+/**
+ * A line of `[dependencies]`: another package by where it is ([path], as written), or by the
+ * repository it is fetched from ([git]), the least [version] that will do, and the directory
+ * of the repository it is in ([dir], for a repository that holds several packages).
+ */
+data class Dependency(val name: String, val path: String?, val git: String?, val version: String?, val dir: String?, val line: Int) {
+    /** The tag that holds [version]: `v1.2.0`, or `pdf/v1.2.0` for a package in the directory `pdf`. */
+    val tag: String get() = Versions.tag(dir, version ?: "")
+}
+
+/** Version numbers: `major.minor.patch`, compared as numbers (Semantic Versioning without its additions). */
+object Versions {
+    private val FORM = Regex("""\d+\.\d+\.\d+""")
+    fun valid(v: String): Boolean = FORM.matches(v)
+    fun compare(a: String, b: String): Int {
+        val x = a.split('.').map { it.toIntOrNull() ?: 0 }; val y = b.split('.').map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(x.size, y.size)) { val c = (x.getOrElse(i) { 0 }).compareTo(y.getOrElse(i) { 0 }); if (c != 0) return c }
+        return 0
+    }
+    fun tag(dir: String?, version: String): String = (dir?.trim('/')?.takeIf { it.isNotEmpty() }?.let { "$it/" } ?: "") + "v" + version
+}
 
 /** Something wrong in an nv.pkg, at one of its lines. */
 data class PackageProblem(val file: String, val line: Int, val message: String)
@@ -15,10 +34,15 @@ data class PackageProblem(val file: String, val line: Int, val message: String)
  *     name = "pdftext"
  *     version = "0.1.0"
  *     description = "the text of a PDF"
+ *     license = "MIT"                    an SPDX identifier
  *     entry = "main.nv"                  an executable; a package without it is a library
  *
  *     [dependencies]
  *     pdf = { path = "../pdf" }
+ *     flate = { git = "https://example.com/flate", version = "1.2.0" }
+ *
+ * A dependency from git is fetched by `nv pkg install`, which writes what it chose into
+ * `nv.lock` beside the file ([Lock]); reading a package never touches the network.
  *
  * The name is the one in the file, never the directory's. The sources are in `src/` beside the
  * file, and the entry is a file there. A module is named `<package>.<path from src>`:
@@ -27,7 +51,7 @@ data class PackageProblem(val file: String, val line: Int, val message: String)
  * beside `src/` (`tests/`, later `examples/`) uses the package and is no module of it.
  */
 class Package(val root: File, val name: String, val version: String, val entry: String?,
-              val dependencies: List<Dependency>, val problems: List<PackageProblem>) {
+              val dependencies: List<Dependency>, val problems: List<PackageProblem>, val license: String? = null) {
     val file: File get() = File(root, FILE)
 
     /** Where the package's modules are. */
@@ -56,33 +80,66 @@ class Package(val root: File, val name: String, val version: String, val entry: 
     }
 
     /**
-     * Every package this one can import, by name: itself and what it depends on by path, and what
-     * those depend on. A name stands for one package in a build.
+     * Every package this one can import, by name: itself, what it depends on, and what those
+     * depend on. A name stands for one package in a build. A dependency from git is the one
+     * that this package's `nv.lock` names, where `nv pkg install` put it; what is missing or
+     * does not agree with the lock is a problem that says to run it.
      */
-    val graph: Graph by lazy {
+    val graph: Graph get() {
+        val lock = File(root, Lock.FILE)
+        val stamp = lock.lastModified() to lock.length()
+        graphs?.let { if (it.first == stamp) return it.second }
+        return resolve().also { graphs = stamp to it }
+    }
+    @Volatile private var graphs: Pair<Pair<Long, Long>, Graph>? = null
+
+    private fun resolve(): Graph {
         val byName = LinkedHashMap<String, Package>(); val problems = ArrayList<PackageProblem>(this.problems)
-        val byVersion = LinkedHashMap<String, Dependency>()
+        val fetched = HashMap<String, File>()                 // a package's root -> the checkout it is in
+        val locked = Lock.read(root)
         byName[name] = this
         val queue = ArrayDeque(listOf(this))
         while (queue.isNotEmpty()) {
             val p = queue.removeFirst()
+            val checkout = fetched[p.root.path]
             for (d in p.dependencies) {
-                if (d.path == null) { byVersion.putIfAbsent(d.name, d); continue }
-                val dir = (if (File(d.path).isAbsolute) File(d.path) else File(p.root, d.path)).let { runCatching { it.canonicalFile }.getOrDefault(it) }
                 fun problem(text: String) { problems += PackageProblem(p.file.path, d.line, "nv.pkg: $text") }
+                val install = "run `nv pkg install` in ${root.path}"
+                val row = locked[d.name]
+                val dir: File = when {
+                    d.path != null -> (if (File(d.path).isAbsolute) File(d.path) else File(p.root, d.path)).let { runCatching { it.canonicalFile }.getOrDefault(it) }.also {
+                        if (checkout != null && !it.path.startsWith(checkout.path + File.separator)) {
+                            problem("the dependency '${d.name}' of the fetched package '${p.name}' is at ${d.path}, outside its repository; a path in a package from git must stay inside the repository")
+                            continue
+                        }
+                    }
+                    row == null || row.git == null -> { problem("the dependency '${d.name}' has not been fetched: nv.lock has no line for it; $install"); continue }
+                    row.git != d.git || (row.dir ?: "") != (d.dir ?: "") -> { problem("nv.lock has '${d.name}' from ${row.where}, and nv.pkg asks for it from ${Locked.where(d.git, d.dir)}; $install"); continue }
+                    Versions.compare(row.version, d.version ?: "") < 0 -> { problem("nv.lock has '${d.name}' ${row.version}, and nv.pkg asks for ${d.version} or later; $install"); continue }
+                    else -> File(Packages.checkout(row.git, row.commit ?: ""), row.dir ?: "").also {
+                        if (!File(it, FILE).isFile) { problem("the dependency '${d.name}' ${row.version} is not in the cache (${it.path}); $install"); continue }
+                    }
+                }
                 val q = if (File(dir, FILE).isFile) Packages.load(dir) else null
+                val had = byName[d.name]
                 when {
                     q == null -> problem("the dependency '${d.name}' has no package at ${d.path}: there is no ${File(dir, FILE).path}")
-                    q.name != d.name -> problem("the package at ${d.path} is named '${q.name}', not '${d.name}'; a dependency goes by the name its own nv.pkg gives it")
-                    byName[d.name] == null -> { byName[d.name] = q; problems += q.problems; queue += q }
-                    byName[d.name]!!.root != q.root -> problem("two packages are named '${d.name}': ${byName[d.name]!!.root.path} and ${q.root.path}")
+                    q.name != d.name -> problem("the package at ${d.path ?: Locked.where(d.git, d.dir)} is named '${q.name}', not '${d.name}'; a dependency goes by the name its own nv.pkg gives it")
+                    had == null -> {
+                        byName[d.name] = q; problems += q.problems; queue += q
+                        (if (d.path != null) checkout else Packages.checkout(row!!.git!!, row.commit ?: ""))?.let { fetched[q.root.path] = it }
+                    }
+                    // The same files in two places are one package: a tag of its own and a path beside another package, say.
+                    had.root != q.root && Packages.treeHash(had.root) != Packages.treeHash(q.root) ->
+                        problem("two packages are named '${d.name}': ${had.root.path} and ${q.root.path}")
                 }
             }
         }
-        Graph(byName, byVersion, problems)
+        return Graph(byName, fetched, problems)
     }
 
-    class Graph(val packages: Map<String, Package>, val byVersion: Map<String, Dependency>, val problems: List<PackageProblem>)
+    /** The packages of a build by name, the checkout of each one that came from git, and what is wrong. */
+    class Graph(val packages: Map<String, Package>, val fetched: Map<String, File>, val problems: List<PackageProblem>)
 
     companion object {
         const val FILE = "nv.pkg"
@@ -125,9 +182,47 @@ object Packages {
         return pkg
     }
 
+    /** Where the repository [git] at [commit] is kept, in the per-user cache: the whole repository, as it was fetched. */
+    fun checkout(git: String, commit: String): File =
+        File(File(nv.compiler.backend.Toolchain.cacheDir("packages"), key(git)), commit.ifEmpty { "none" })
+
+    private fun key(git: String): String {
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(git.toByteArray()).joinToString("") { "%02x".format(it) }.take(8)
+        return git.substringAfter("://").replace(Regex("[^A-Za-z0-9.-]+"), "_").trim('_').takeLast(60) + "-" + hash
+    }
+
+    /**
+     * What identifies the files of a package: the SHA-256 of a line for each file under [dir],
+     * `<SHA-256 of its bytes>  <its path>`, in the order of the paths. A checkout and an archive
+     * of the same files agree. What `nv` and git write there themselves is left out.
+     */
+    fun treeHash(dir: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+        val files = dir.walkTopDown().onEnter { it == dir || it.name !in NOT_HASHED }.filter { it.isFile && it.name !in NOT_HASHED }
+            .map { it.relativeTo(dir).path.replace('\\', '/') to it }.sortedBy { it.first }.toList()
+        for ((path, f) in files) md.update("${hex(java.security.MessageDigest.getInstance("SHA-256").digest(f.readBytes()))}  $path\n".toByteArray())
+        return "sha256:" + hex(md.digest())
+    }
+    private val NOT_HASHED = setOf(".git", ".nv-cache", ".nv-packages", Lock.FILE, ".DS_Store")
+
     private val KEY = Regex("""^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.*)$""")
     private val STRING = Regex("""^"((?:[^"\\]|\\.)*)"$""")
-    private val TABLE = Regex("""^\{\s*([A-Za-z_]+)\s*=\s*"((?:[^"\\]|\\.)*)"\s*}$""")
+    private val PAIR = Regex("""\s*([A-Za-z_]+)\s*=\s*"((?:[^"\\]|\\.)*)"\s*""")
+
+    /** The keys and values of `{ a = "x", b = "y" }`; null if the text is not that. */
+    internal fun table(value: String): Map<String, String>? {
+        if (!value.startsWith("{") || !value.endsWith("}")) return null
+        val out = LinkedHashMap<String, String>()
+        var rest = value.substring(1, value.length - 1)
+        while (rest.isNotBlank()) {
+            val m = PAIR.matchAt(rest, 0) ?: return null
+            if (out.put(m.groupValues[1], m.groupValues[2]) != null) return null
+            rest = rest.substring(m.range.last + 1)
+            if (rest.startsWith(",")) rest = rest.substring(1) else if (rest.isNotBlank()) return null
+        }
+        return out
+    }
     private val NAME = Regex("[a-z][a-z0-9_]*")
 
     /** Reads the text of an nv.pkg. Never fails: what is wrong is in [Package.problems]. */
@@ -151,13 +246,20 @@ object Packages {
             val key = m.groupValues[1]; val value = m.groupValues[2].trim()
             val string = STRING.find(value)?.groupValues?.get(1)
             if (section == "[dependencies]") {
-                val table = TABLE.find(value)
+                val table = table(value)
+                val form = "a dependency is `$key = { path = \"../$key\" }`, or `$key = { git = \"<url>\", version = \"1.0.0\" }` (with `dir = \"…\"` for a package in a directory of the repository)"
                 if (deps.any { it.name == key }) problem("the dependency '$key' is given twice")
-                else if (string != null) deps += Dependency(key, null, string, n)
-                else if (table != null && table.groupValues[1] == "path") deps += Dependency(key, table.groupValues[2], null, n)
-                else problem("a dependency is `$key = { path = \"../$key\" }`, or `$key = \"1.0.0\"` for a version; found `$value`")
+                else if (string != null) problem("`$key = \"$string\"` names no place to fetch '$key' from; write `$key = { git = \"<url>\", version = \"$string\" }`")
+                else if (table != null && table.keys == setOf("path")) deps += Dependency(key, table["path"], null, null, null, n)
+                else if (table != null && "git" in table && "version" in table && (table.keys - setOf("git", "version", "dir")).isEmpty()) {
+                    if (!Versions.valid(table["version"]!!)) problem("the version of '$key' is three numbers, as in \"1.0.0\"; found \"${table["version"]}\"")
+                    else deps += Dependency(key, null, table["git"], table["version"], table["dir"]?.trim('/')?.takeIf { it.isNotEmpty() }, n)
+                }
+                else if (table != null && "git" in table && "version" !in table && (table.keys - setOf("git", "dir")).isEmpty())
+                    problem("the dependency '$key' needs the least version that will do: `version = \"1.0.0\"`, fetched from the tag `${Versions.tag(table["dir"], "1.0.0")}`")
+                else problem("$form; found `$value`")
             } else if (section.isEmpty()) {
-                if (key !in setOf("name", "version", "description", "entry")) problem("there is no key '$key'; the keys are name, version, description and entry")
+                if (key !in setOf("name", "version", "description", "license", "entry")) problem("there is no key '$key'; the keys are name, version, description, license and entry")
                 else if (string == null) problem("the value of '$key' is a string in double quotes; found `$value`")
                 else if (key in keys) problem("'$key' is given twice")
                 else keys[key] = string to n
@@ -174,7 +276,7 @@ object Packages {
         if (entry != null && !File(sources, entry).isFile) problems += PackageProblem(path, keys["entry"]!!.second,
             "nv.pkg: the entry file '$entry' does not exist in ${sources.path}" +
                 (if (File(root, entry).isFile) "; the sources of a package are in `src/`, so move ${File(root, entry).path} there" else ""))
-        return Package(root, name, keys["version"]?.first ?: "0.0.0", entry, deps, problems)
+        return Package(root, name, keys["version"]?.first ?: "0.0.0", entry, deps, problems, keys["license"]?.first?.takeIf { it.isNotBlank() })
     }
 
     /** A line without its `#` comment; a `#` inside a string stays. */
@@ -186,4 +288,46 @@ object Packages {
         }
         return line
     }
+}
+
+/** A line of nv.lock: one package of a build, as `nv pkg install` chose and found it. */
+data class Locked(val name: String, val version: String, val path: String? = null, val git: String? = null, val dir: String? = null,
+                  val commit: String? = null, val hash: String? = null, val license: String? = null) {
+    /** Where it is from, for a message. */
+    val where: String get() = path ?: where(git, dir)
+
+    fun line(): String = listOfNotNull("version" to version, path?.let { "path" to it }, git?.let { "git" to it }, dir?.let { "dir" to it },
+        commit?.let { "commit" to it }, hash?.let { "hash" to it }, license?.let { "license" to it })
+        .joinToString(", ", "$name = { ", " }") { (k, v) -> "$k = \"$v\"" }
+
+    companion object {
+        fun where(git: String?, dir: String?): String = (git ?: "?") + (dir?.let { " ($it)" } ?: "")
+    }
+}
+
+/**
+ * `nv.lock`, beside the nv.pkg of the package that is built: a line for every package of the
+ * build (PLAN.txt D21). Minimal version selection chooses the versions; the file records what
+ * was chosen, with the commit and the hash of the files, so that a tag that moves is noticed
+ * and the whole list can be read in one place. Written by `nv pkg install`, never by hand.
+ */
+object Lock {
+    const val FILE = "nv.lock"
+    private val LINE = Regex("""^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(\{.*})$""")
+
+    fun read(root: File): Map<String, Locked> = parse(runCatching { File(root, FILE).readText() }.getOrDefault(""))
+
+    fun parse(text: String): Map<String, Locked> {
+        val out = LinkedHashMap<String, Locked>()
+        for (raw in text.lineSequence()) {
+            val m = LINE.find(raw.trim()) ?: continue
+            val t = Packages.table(m.groupValues[2]) ?: continue
+            out[m.groupValues[1]] = Locked(m.groupValues[1], t["version"] ?: "0.0.0", t["path"], t["git"], t["dir"], t["commit"], t["hash"], t["license"])
+        }
+        return out
+    }
+
+    fun text(rows: Collection<Locked>): String =
+        "# The packages of this build, written by `nv pkg install`. Not to be edited; kept with the sources.\n" +
+            rows.sortedBy { it.name }.joinToString("") { it.line() + "\n" }
 }

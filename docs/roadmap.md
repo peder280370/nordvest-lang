@@ -76,28 +76,28 @@ Open:
 
 Each is designed afresh as classes in the style of the existing library, with doc comments, contracts and a conformance program. `PLAN.txt` says what each covers.
 
-**M12 Projects and packages.** What it takes to write a program outside this repository. The first three steps are done: `./gradlew :tools:release` builds an archive that is unpacked anywhere and runs from there, a directory with an `nv.pkg` is a package, and a package depends on another by its path. Dependencies by version are next.
+**M12 Projects and packages.** What it takes to write a program outside this repository. The first four steps are done: `./gradlew :tools:release` builds an archive that is unpacked anywhere and runs from there, a directory with an `nv.pkg` is a package, and a package depends on another by its path. Dependencies by version are next.
 
 | Step | What it adds |
 |---|---|
 | An installable toolchain | A release archive with the JAR and launchers that work from any directory. |
 | A project | `nv.pkg` marks the package root and names the package; the sources are in `src/` and imports resolve from there; `nv build`, `run` and `test` need no argument. |
 | Dependencies by path | Another package on disk, named in `nv.pkg` and imported by name. |
-| Dependencies by version | Packages from git tags, minimum versions, checksums. No registry. |
+| Dependencies from git | Packages from git tags, minimum versions, `nv.lock` with the commit and hash of each. No registry. |
 | The toolchain version | `nv.pkg` states the oldest compiler, and so the oldest library, the package builds with. |
 
-`nv` is the build tool and `nv.pkg` a declarative file; versions are stated there and never in an import. `PLAN.txt` decision D21 gives the reasons. Dependencies by version come next, and with them a package is still its source.
+`nv` is the build tool and `nv.pkg` a declarative file; versions are stated there and never in an import. `PLAN.txt` decision D21 gives the reasons. A package from git is still its source.
 
-**M13 Compiled packages.** A library handed over without its source, for those whose source is what they sell. Not started; it follows dependencies by version, which give it naming, fetching and checksums.
+**M13 Compiled packages.** A library handed over without its source, for those whose source is what they sell. Not started; it follows dependencies from git, which give it naming, fetching and `nv.lock`. The code of such a package is the compiler's LLVM text, one file for every platform, beside an interface without bodies.
 
 | Step | What it adds |
 |---|---|
-| Separate compilation | A package is compiled by itself and linked; source packages get a cache of compiled packages from it. |
+| Separate compilation | A package is emitted as a module of its own and linked. |
 | The interface file | The public declarations with contracts and doc comments and no bodies; a client is compiled, edited and proved against it. |
-| The binary interface | Object and collection layouts fixed or versioned, so a library fits the compilers it says it fits. |
-| The package | An archive of `nv.pkg`, the interface and compiled code for each platform, depended on by version. |
+| The compiled package | A directory of `nv.pkg`, the licence, the interface and the code, with a number for the layouts it assumes, so that `nv` refuses one it does not fit. |
+| `nv pkg dist` | Writes that directory and a zip of it, of one package or several; a signature. |
 
-`PLAN.txt` decision D24 says what is required and what is still to be designed.
+`PLAN.txt` decisions D24 and D25 say what was decided and what was tried.
 
 ## Where the implementation departs from the plan
 

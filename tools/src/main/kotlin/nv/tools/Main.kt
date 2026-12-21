@@ -67,7 +67,7 @@ private fun printUsage() {
           nv test  --std [module…]        run the example clauses of the library
           nv doc   [path] [--html]        generate documentation
           nv doc --check <path>… | --std [module…]  what the doc comments of public declarations lack
-          nv pkg   <cmd>                  packages: init, new <name> [--lib], add <name> --path <dir>, list
+          nv pkg   <cmd>                  packages: init, new, add <name> --path <dir> | --git <url>, install, list, licenses
           nv lsp                          start Language Server Protocol server (stdio)
           nv clean                        remove the .nv-cache directory (of the package, or here)
           nv version                      print version information
@@ -162,7 +162,8 @@ private fun cmdBuild(allArgs: List<String>) {
     try {
         val irFile  = File(tmpDir, "out.ll")
         val binFile = File(outputPath)
-        irFile.writeText(llvmIr)
+        // A program of a package carries the list of the packages it was built from (`nv pkg list --of`).
+        irFile.writeText(nv.compiler.Packages.of(sourceFile)?.let { Install.embed(llvmIr, Install.record(it)) } ?: llvmIr)
 
         if ("--emit-llvm" in args) {
             val llFile = File("${outputPath}.ll")
@@ -608,6 +609,14 @@ private fun htmlEscape(s: String): String = s
 
 // ── nv pkg ────────────────────────────────────────────────────────────────────
 
+/** Fetches what [pkg] depends on from git, writes nv.lock and says what the build now holds. */
+private fun install(pkg: nv.compiler.Package) {
+    val result = try { Install.run(pkg) } catch (e: Install.Failed) { System.err.println(e.message); exitProcess(1) }
+    if (result.rows.isEmpty()) { println("nv pkg install: '${pkg.name}' depends on nothing; there is no nv.lock to write"); return }
+    for (r in result.rows) println("  ${r.name} ${r.version}  ${r.where}" + (if (r.name in result.fetched) "  (fetched)" else ""))
+    println("nv pkg install: ${result.rows.size} package${if (result.rows.size == 1) "" else "s"} in nv.lock")
+}
+
 private fun cmdPkg(args: List<String>) {
     fun fail(message: String): Nothing { System.err.println(message); exitProcess(1) }
     fun manifest(name: String, entry: String?) = "name = \"$name\"\nversion = \"0.1.0\"\ndescription = \"\"\n" +
@@ -628,7 +637,12 @@ private fun cmdPkg(args: List<String>) {
                   nv pkg init [--lib]               write nv.pkg in the current directory
                   nv pkg new <name> [--lib]         a new package in a directory of that name; --lib for a library
                   nv pkg add <name> --path <dir>    depend on the package in <dir>
-                  nv pkg list                       the packages this one can import, and where they are
+                  nv pkg add <name> --git <url> [--version 1.2.0] [--dir <dir>]
+                                                    depend on a package from git: the tag v1.2.0, or <dir>/v1.2.0 for a
+                                                    package in a directory of the repository; the newest tag if no version
+                  nv pkg install                    fetch the dependencies from git and write nv.lock
+                  nv pkg list [--of <program>]      the packages of this build and where they are; or those a built program holds
+                  nv pkg licenses                   the licence each package of the build states
             """.trimIndent())
         }
         "init" -> {
@@ -663,37 +677,71 @@ private fun cmdPkg(args: List<String>) {
             val pkg = here("add")
             val rest = args.drop(1)
             val name = rest.firstOrNull { !it.startsWith("--") } ?: fail("nv pkg add: expected <name> --path <dir>")
-            val at = rest.indexOf("--path")
-            if (at < 0 || at + 1 >= rest.size) fail("nv pkg add: only dependencies by path are implemented (PLAN.txt M12, step 4): nv pkg add $name --path <dir>")
-            val dir = rest[at + 1]
-            val target = (if (File(dir).isAbsolute) File(dir) else File(dir).absoluteFile).canonicalFile
-            if (!File(target, "nv.pkg").isFile) fail("nv pkg add: there is no nv.pkg in $dir")
-            val found = nv.compiler.Packages.load(target)
-            if (found.name != name) fail("nv pkg add: the package in $dir is named '${found.name}', not '$name'")
-            // As written in nv.pkg the path is relative to the package root, wherever the command was run.
-            val written = if (File(dir).isAbsolute) dir else target.relativeTo(pkg.root).path.replace('\\', '/')
-            val entry = "$name = { path = \"$written\" }"
+            fun option(flag: String): String? = rest.indexOf(flag).let { if (it < 0) null else rest.getOrNull(it + 1) ?: fail("nv pkg add: $flag needs a value") }
+            val git = option("--git")
+            val dir = option("--path")
+            val entry: String; val said: String
+            if (git != null) {
+                val inside = option("--dir")?.trim('/')
+                val version = option("--version") ?: try { Install.latest(git, inside) } catch (e: Install.Failed) { fail(e.message!!) }
+                    ?: fail("nv pkg add: $git has no tag `${nv.compiler.Versions.tag(inside, "<version>")}`; a version of a package is such a tag" +
+                        (if (inside == null) ", and a package in a directory of the repository needs --dir <dir>" else ""))
+                if (!nv.compiler.Versions.valid(version)) fail("nv pkg add: a version is three numbers, as in 1.0.0; found $version")
+                entry = "$name = { git = \"$git\", version = \"$version\"" + (inside?.let { ", dir = \"$it\"" } ?: "") + " }"
+                said = "$name $version from $git"
+            } else {
+                if (dir == null) fail("nv pkg add: expected where the package is: nv pkg add $name --path <dir>, or nv pkg add $name --git <url> [--version 1.2.0] [--dir <dir>]")
+                val target = (if (File(dir).isAbsolute) File(dir) else File(dir).absoluteFile).canonicalFile
+                if (!File(target, "nv.pkg").isFile) fail("nv pkg add: there is no nv.pkg in $dir")
+                val found = nv.compiler.Packages.load(target)
+                if (found.name != name) fail("nv pkg add: the package in $dir is named '${found.name}', not '$name'")
+                // As written in nv.pkg the path is relative to the package root, wherever the command was run.
+                val written = if (File(dir).isAbsolute) dir else target.relativeTo(pkg.root).path.replace('\\', '/')
+                entry = "$name = { path = \"$written\" }"
+                said = "$name at $written"
+            }
             val lines = pkg.file.readLines().toMutableList()
             val section = lines.indexOfFirst { it.trim() == "[dependencies]" }
-            val old = pkg.dependencies.firstOrNull { it.name == name }
+            // The line that names it now, whatever its form: a line that could not be read is replaced too.
+            val old = if (section < 0) -1 else (section + 1 until lines.size).takeWhile { !lines[it].trim().startsWith("[") }
+                .firstOrNull { Regex("^\\s*" + Regex.escape(name) + "\\s*=").containsMatchIn(lines[it]) } ?: -1
             when {
-                old != null -> lines[old.line - 1] = entry
+                old >= 0 -> lines[old] = entry
                 section < 0 -> { if (lines.lastOrNull()?.isNotBlank() == true) lines += ""; lines += "[dependencies]"; lines += entry }
                 else -> lines.add(section + 1 + lines.drop(section + 1).takeWhile { it.isNotBlank() && !it.trim().startsWith("[") }.size, entry)
             }
             pkg.file.writeText(lines.joinToString("\n") + "\n")
-            println("nv pkg add: ${pkg.name} now depends on $name at $written")
+            println("nv pkg add: ${pkg.name} now depends on $said")
+            if (git != null) install(nv.compiler.Packages.load(pkg.root))
         }
         "list" -> {
+            val of = args.indexOf("--of")
+            if (of >= 0) {
+                val binary = File(args.getOrNull(of + 1) ?: fail("nv pkg list: --of needs a program built by `nv build`"))
+                if (!binary.isFile) fail("nv pkg list: there is no file ${binary.path}")
+                val rows = Install.recorded(binary) ?: fail("nv pkg list: ${binary.path} holds no list of packages: it was not built by `nv build` in a package")
+                for (r in nv.compiler.Lock.parse(rows).values) println(listOfNotNull(r.name, r.version, r.path ?: r.git?.let { nv.compiler.Locked.where(it, r.dir) },
+                    r.commit?.take(12), r.hash, r.license?.let { "($it)" }).joinToString("  "))
+                return
+            }
             val pkg = here("list")
             val graph = pkg.graph
+            val locked = nv.compiler.Lock.read(pkg.root)
             println("${pkg.name} ${pkg.version}  ${fromHere(pkg.root).path}  (${pkg.entry?.let { "program, entry $it" } ?: "library"})")
-            for (p in graph.packages.values.drop(1)) println("  ${p.name} ${p.version}  ${fromHere(p.root).path}")
-            for (d in graph.byVersion.values) println("  ${d.name} ${d.version}  by version: not implemented (PLAN.txt M12, step 4)")
+            for (p in graph.packages.values.drop(1)) println("  ${p.name} ${p.version}  " +
+                (if (p.root.path in graph.fetched) locked[p.name]?.where ?: p.root.path else fromHere(p.root).path))
             for (x in graph.problems) System.err.println("${fromHere(File(x.file)).path}:${x.line}: error: ${x.message}")
             if (graph.problems.isNotEmpty()) exitProcess(1)
         }
-        "install" -> fail("nv pkg install: there is nothing to install: a dependency by path is read where it is, and dependencies by version are not implemented (PLAN.txt M12, step 4)")
+        "install" -> install(here("install"))
+        "licenses", "licences" -> {
+            val pkg = here("licenses")
+            val graph = pkg.graph
+            for (x in graph.problems) System.err.println("${fromHere(File(x.file)).path}:${x.line}: error: ${x.message}")
+            if (graph.problems.isNotEmpty()) exitProcess(1)
+            val width = graph.packages.values.maxOf { it.name.length + it.version.length + 1 }
+            for (p in graph.packages.values) println("${p.name} ${p.version}".padEnd(width) + "  " + (p.license ?: "none stated"))
+        }
         else -> fail("nv pkg: unknown subcommand '$sub'")
     }
 }

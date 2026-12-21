@@ -58,11 +58,14 @@ class PackageTest : NvCompilerTestBase() {
 
     @Test fun `what is wrong in nv_pkg is said with its line`() {
         fun problems(text: String) = Packages.parse(File("/nowhere/thing"), text).problems.map { "${it.line}: ${it.message}" }
-        assertEquals(emptyList<String>(), problems("# a comment\nname = \"thing\"  # the name\nversion = \"1.0.0\"\ndescription = \"a # b\"\n\n[dependencies]\nother = \"1.2.0\"\n"))
-        assertEquals(listOf("2: nv.pkg: there is no key 'main'; the keys are name, version, description and entry"), problems("name = \"thing\"\nmain = \"x.nv\"\n"))
+        assertEquals(emptyList<String>(), problems("# a comment\nname = \"thing\"  # the name\nversion = \"1.0.0\"\ndescription = \"a # b\"\nlicense = \"MIT\"\n\n[dependencies]\nother = { git = \"https://example.com/other\", version = \"1.2.0\", dir = \"other\" }\n"))
+        assertEquals(listOf("2: nv.pkg: there is no key 'main'; the keys are name, version, description, license and entry"), problems("name = \"thing\"\nmain = \"x.nv\"\n"))
         assertEquals(listOf("2: nv.pkg: the value of 'version' is a string in double quotes; found `1`"), problems("name = \"thing\"\nversion = 1\n"))
         assertEquals(listOf("2: nv.pkg: there is no section [build]; the only one is [dependencies]"), problems("name = \"thing\"\n[build]\n"))
-        assertEquals(listOf("3: nv.pkg: a dependency is `a = { path = \"../a\" }`, or `a = \"1.0.0\"` for a version; found `{ git = \"x\" }`"), problems("name = \"thing\"\n[dependencies]\na = { git = \"x\" }\n"))
+        assertEquals(listOf("3: nv.pkg: the dependency 'a' needs the least version that will do: `version = \"1.0.0\"`, fetched from the tag `v1.0.0`"), problems("name = \"thing\"\n[dependencies]\na = { git = \"x\" }\n"))
+        assertEquals(listOf("3: nv.pkg: `a = \"1.0.0\"` names no place to fetch 'a' from; write `a = { git = \"<url>\", version = \"1.0.0\" }`"), problems("name = \"thing\"\n[dependencies]\na = \"1.0.0\"\n"))
+        assertTrue(problems("name = \"thing\"\n[dependencies]\na = { url = \"x\" }\n").single().startsWith("3: nv.pkg: a dependency is `a = { path = \"../a\" }`, or `a = { git = \"<url>\", version = \"1.0.0\" }`"))
+        assertTrue(problems("name = \"thing\"\n[dependencies]\na = { git = \"x\", version = \"1.0\" }\n").single().contains("three numbers"))
         assertEquals(listOf("1: nv.pkg: there is no `name = \"…\"`; a package needs a name, which is how other packages import it"), problems("version = \"1.0.0\"\n"))
         assertTrue(problems("name = \"My-Thing\"\n").single().contains("cannot be imported"))
         assertTrue(problems("name = \"math\"\n").single().contains("taken by the library"))
@@ -108,14 +111,51 @@ class PackageTest : NvCompilerTestBase() {
     @Test fun `a module that is not there is said with where it was looked for`() = inDir(chain + mapOf(
         "app/src/a.nv" to "import geo.nosuch\nfn main()\n    print(1)\n",
         "app/src/b.nv" to "import nosuch.thing\nfn main()\n    print(1)\n",
-        "app/c/nv.pkg" to pkg("c", "[dependencies]", "far = \"1.2.0\""),
+        "app/c/nv.pkg" to pkg("c", "[dependencies]", "far = { git = \"https://example.com/far\", version = \"1.2.0\" }"),
         "app/c/src/c.nv" to "import far.away\nfn main()\n    print(1)\n",
     )) { dir ->
         assertEquals(listOf("unknown-module" to "cannot find module 'geo.nosuch': the package 'geo' has no nosuch.nv in ${File(dir, "geo/src").path}"),
             errors(dir, "app/src/a.nv").map { it.code to it.message })
         assertEquals("cannot find module 'nosuch.thing': it is not a library module (`std.…`), not a dependency in ${File(dir, "app/nv.pkg").path}, and there is no nosuch/thing.nv in ${File(dir, "app/src").path} or beside this file",
             errors(dir, "app/src/b.nv").single().message)
-        assertTrue(errors(dir, "app/c/src/c.nv").single().message.startsWith("cannot find module 'far.away': nv.pkg gives the dependency 'far' by version"))
+        // A dependency from git that `nv pkg install` has not fetched: the line of nv.pkg says to, and the import points there.
+        assertEquals(listOf("package-file", "unknown-module"), errors(dir, "app/c/src/c.nv").map { it.code }.sorted())
+        assertTrue(errors(dir, "app/c/src/c.nv").any { it.message.startsWith("nv.pkg: the dependency 'far' has not been fetched: nv.lock has no line for it; run `nv pkg install`") })
+        assertTrue(errors(dir, "app/c/src/c.nv").any { it.message == "cannot find module 'far.away': the dependency 'far' of nv.pkg could not be used, which is an error of its own" })
+    }
+
+    @Test fun `a package imports what its own nv_pkg lists`() = inDir(chain + mapOf(
+        "app/src/direct.nv" to "import nums\nfn main()\n    print(1)\n")) { dir ->
+        val e = errors(dir, "app/src/direct.nv").single()
+        assertEquals("unknown-module", e.code)
+        assertTrue(e.message.startsWith("the package 'app' does not list 'nums' in its nv.pkg, so it cannot import 'nums'"), e.message)
+    }
+
+    @Test fun `versions are compared as numbers and name their tag`() {
+        assertTrue(nv.compiler.Versions.compare("0.10.0", "0.9.9") > 0)
+        assertEquals(0, nv.compiler.Versions.compare("1.2.0", "1.2.0"))
+        assertTrue(nv.compiler.Versions.valid("1.2.3")); assertFalse(nv.compiler.Versions.valid("1.2")); assertFalse(nv.compiler.Versions.valid("v1.2.3"))
+        assertEquals("v1.2.0", nv.compiler.Versions.tag(null, "1.2.0"))
+        assertEquals("pdf/v1.2.0", nv.compiler.Versions.tag("pdf/", "1.2.0"))
+    }
+
+    @Test fun `nv_lock is read back as it was written`() {
+        val rows = listOf(
+            nv.compiler.Locked("pdf", "0.1.0", git = "https://example.com/p", dir = "pdf", commit = "abc", hash = "sha256:00", license = "MIT"),
+            nv.compiler.Locked("geo", "0.2.0", path = "../geo"))
+        val text = nv.compiler.Lock.text(rows)
+        assertEquals(listOf("geo", "pdf"), nv.compiler.Lock.parse(text).keys.toList(), "the lines are in the order of the names")
+        assertEquals(rows.toSet(), nv.compiler.Lock.parse(text).values.toSet())
+    }
+
+    @Test fun `the hash of a package is of its files, wherever they are`() = inDir(mapOf(
+        "a/nv.pkg" to pkg("a"), "a/src/a.nv" to "pub fn one() → int\n    → 1\n", "a/.nv-cache/x.ll" to "left out", "a/nv.lock" to "left out",
+        "b/nv.pkg" to pkg("a"), "b/src/a.nv" to "pub fn one() → int\n    → 1\n")) { dir ->
+        val a = Packages.treeHash(File(dir, "a"))
+        assertTrue(a.startsWith("sha256:") && a.length == 71, a)
+        assertEquals(a, Packages.treeHash(File(dir, "b")))
+        File(dir, "b/src/a.nv").appendText("\n")
+        assertNotEquals(a, Packages.treeHash(File(dir, "b")))
     }
 
     @Test fun `nv check says an error once, however many files import the one it is in`() = inDir(chain + mapOf(
@@ -204,10 +244,10 @@ class PackageTest : NvCompilerTestBase() {
 
     @Test fun `pub(pkg) reaches the whole package and no further`() = inDir(chain + mapOf(
         "nums/tests/deep/half_test.nv" to "import nums.squares\nfn main()\n    println(half(3.0))\n",
-        "app/src/peek.nv" to "import nums.squares\nfn main()\n    println(half(3.0))\n",
+        "geo/src/peek.nv" to "import nums.squares\nfn main()\n    println(half(3.0))\n",
     )) { dir ->
         assertEquals(emptyList<String>(), errors(dir, "nums/tests/deep/half_test.nv").map { it.message })
-        val e = errors(dir, "app/src/peek.nv").single()
+        val e = errors(dir, "geo/src/peek.nv").single()
         assertEquals("not-visible" to "'half' is visible only inside its package, nums; declare it `pub` to use it from here", e.code to e.message)
     }
 
