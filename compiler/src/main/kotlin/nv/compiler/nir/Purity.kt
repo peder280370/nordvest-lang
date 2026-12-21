@@ -85,7 +85,7 @@ internal class Purity(private val elab: Elaborator) {
     }
 
     /** A global's name as written: the elaborator numbers them. */
-    private fun shown(g: Global) = g.name.replace(Regex("\\.\\d+$"), "")
+    private fun shown(g: Global) = g.shown
 
     private fun local(x: X): Boolean = when (x) { is XLocal -> true; is XConv -> local(x.x); is XLazy -> local(x.force()); else -> false }
 

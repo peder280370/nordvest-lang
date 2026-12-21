@@ -401,7 +401,9 @@ M13 Compiled packages
     1. Separate compilation. A package is emitted as an LLVM module of
        its own, where today the program and everything it imports are
        one. It takes: symbol names made of package, module and name,
-       with no counter that other code moves; an init function for
+       with no counter that other code moves (DONE 2026-12-21:
+       `nv.f.flate.adler.adler32`, `nv.T.pdf.objects.PdfName`;
+       `Elaborator.symbol`); an init function for
        each package, which registers its globals with the collector
        and is called in the order of the dependencies; library
        functions and type descriptors emitted `linkonce_odr`, so that
@@ -835,9 +837,15 @@ D24 Compiled packages. REQUIRED, stated 2026-12-20; the order of work
         type with their slots, and its number of slots; private
         fields have neither name nor type there (as in a .NET
         reference assembly). Every field is one word and the
-        collector needs no map, so a client needs no more. To verify:
-        whether a client ever needs the size of a struct, and how a
-        client's class extends one of the library's.
+        collector needs no map, so a client needs no more. Checked
+        2026-12-21: a struct is copied by `nv_clone`, which takes the
+        number of slots and which of them are structs from the type
+        descriptor of the object, so a client never needs a struct's
+        size, and `nv pkg dist` may take the names of private fields
+        out of a descriptor but not what kind each slot is. A class of
+        the client that extends one of the library's writes a
+        descriptor with the slots of both, so for a class that can be
+        extended the interface gives the kind of every slot.
       - A compiled package records the exact version and interface
         hash of each dependency it was built against; minimal version
         selection is free only among source packages.
@@ -961,6 +969,16 @@ F17 A loop that calls a function, even a small pure one of the same
     code than anything about packages.
 F18 `nv build --release --contracts own` has no checks: there is no
     build that is optimised and keeps `requires`. Needed by M13.
+F20 Names are looked up in one table for the whole program, not file
+    by file. Two files that each declare `fn make()` and call it: the
+    call in the first file runs the second file's function, with no
+    error when both are `pub` (found with a.nv and b.nv that each
+    build their own `Item`; the program printed "bb" for "ab"), and
+    `not-visible` when they are private. The same holds for classes.
+    Two packages that each have a helper of one name meet this. Needs
+    a rule and its implementation: a file's own declarations first,
+    then what it imports, and an error where two imports give the
+    name. The worst kind of error: a wrong result without a message.
 F19 CLAUDE.md shows `parseInt(s)?`, but `parseInt` gives an int (0
     for what is no number) and `?` is refused there.
 

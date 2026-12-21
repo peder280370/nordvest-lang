@@ -174,7 +174,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     /** ` , !dbg !N` for the definition of the global [g]. */
     private fun debugGlobal(g: Global): String {
         if (!program.debugInfo) return ""
-        val name = g.name.substringBeforeLast('.')
+        val name = g.shown
         val type = diTypes.of(g.ty) ?: return ""
         if (!named(name)) return ""
         val variable = md("distinct !DIGlobalVariable(name: \"${DebugTypes.str(name)}\", linkageName: \"${DebugTypes.str(g.llvmName)}\", scope: !$DI_UNIT, file: !$diMainFile, " +

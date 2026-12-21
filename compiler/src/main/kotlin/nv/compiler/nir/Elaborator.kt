@@ -123,6 +123,33 @@ class Elaborator(
 
     internal fun meta() = TMeta(metaCount++)
     internal fun fresh(base: String) = "$base${uniq++}"
+
+    /**
+     * The package and module that a file is, as the symbols of its declarations carry it:
+     * `pdf.parser`, `std.bytes`; for a file in no package, its own name. A symbol must be the
+     * same whatever program the file is compiled into, since a package can be compiled by
+     * itself and linked (PLAN.txt M13).
+     */
+    internal fun scopeOf(file: String): String = scopes.getOrPut(file) {
+        val f = java.io.File(file)
+        val raw = when {
+            file.startsWith("<std>/") -> "std." + file.removePrefix("<std>/").removeSuffix(".nv").replace('/', '.')
+            file.isEmpty() || file.startsWith("<") -> "main"
+            else -> nv.compiler.Packages.of(f)?.let { p ->
+                p.moduleOf(f) ?: (p.name + "." + runCatching { f.canonicalFile.relativeTo(p.root.canonicalFile).path }.getOrDefault(f.name).removeSuffix(".nv").replace('\\', '.').replace('/', '.'))
+            } ?: f.nameWithoutExtension
+        }
+        raw.replace(Regex("[^A-Za-z0-9_.]"), "_")
+    }
+    private val scopes = HashMap<String, String>()
+    private val symbols = HashMap<String, Int>()
+
+    /** `prefix.scope.name` for a declaration of the file being declared; a second of the same name there gets a number. */
+    internal fun symbol(prefix: String, name: String): String {
+        val base = "$prefix.${scopeOf(currentFile)}.$name"
+        val n = symbols.merge(base, 1, Int::plus)!!
+        return if (n == 1) base else "$base.$n"
+    }
     internal fun err(msg: String, span: SourceSpan?): Nothing = throw ElabError(msg, span)
 
     // ── driver ────────────────────────────────────────────────────────────
@@ -323,7 +350,7 @@ class Elaborator(
         val newClasses = mutableListOf<ClassInfo>()
         fun cls(name: String, kind: ClassKind, tps: List<TypeParam>, d: Decl, anns: List<Annotation>): ClassInfo {
             if (!library && classes[name]?.let { fileOf[it] == currentFile } == true) err("type '$name' is declared twice", d.span)
-            val ci = ClassInfo(name, kind, tps.map { it.name }, d)
+            val ci = ClassInfo(name, kind, tps.map { it.name }, d).also { it.home = scopeOf(currentFile) }
             ci.annotations = anns
             for (a in anns) if (a.name == "derive") for (arg in a.args) {
                 val n = (arg.value as? AnnotationIdentValue)?.name?.text ?: (arg.value as? AnnotationStrValue)?.value ?: continue
@@ -342,7 +369,7 @@ class Elaborator(
                 is SealedClassDecl -> {
                     val base = cls(d.name, ClassKind.SEALED, d.typeParams, d, d.annotations)
                     for (v in d.variants) {
-                        val vi = ClassInfo(v.name, ClassKind.VARIANT, base.typeParams, d)
+                        val vi = ClassInfo(v.name, ClassKind.VARIANT, base.typeParams, d).also { it.home = scopeOf(currentFile) }
                         vi.parent = base; base.variants += vi; base.subclasses += vi
                         classes[v.name] = vi; table[v.name] = vi; fileOf[vi] = currentFile
                     }
@@ -351,12 +378,12 @@ class Elaborator(
                     if (d.cases.any { it.associatedParams.isNotEmpty() }) {
                         val base = cls(d.name, ClassKind.SEALED, emptyList(), d, d.annotations)
                         for (c in d.cases) {
-                            val vi = ClassInfo(c.name, ClassKind.VARIANT, emptyList(), d)
+                            val vi = ClassInfo(c.name, ClassKind.VARIANT, emptyList(), d).also { it.home = scopeOf(currentFile) }
                             vi.parent = base; base.variants += vi; base.subclasses += vi
                             classes[c.name] = vi; table[c.name] = vi; fileOf[vi] = currentFile
                         }
                     } else {
-                        val ei = EnumInfo(d.name, d.cases.map { it.name }, null, d)
+                        val ei = EnumInfo(d.name, d.cases.map { it.name }, null, d).also { it.home = scopeOf(currentFile) }
                         d.cases.forEach { ei.rawValues += it.rawValue }
                         enums[d.name] = ei; table[d.name] = ei
                         for (c in d.cases) enumCases.getOrPut(c.name) { mutableListOf() } += ei
@@ -401,7 +428,7 @@ class Elaborator(
     }
 
     private fun declareGlobal(name: String, ann: TypeNode?, d: Decl, table: HashMap<String, Any>) {
-        val g = Global(fresh("$name."), if (ann != null) resolveType(ann, emptySet()) else meta())
+        val g = Global(symbol("", name).removePrefix("."), if (ann != null) resolveType(ann, emptySet()) else meta(), name)
         globals[name] = g; table[name] = g
         globalDecls += Triple(g, d, currentFile)
     }
@@ -434,10 +461,10 @@ class Elaborator(
         val th = throws?.let { resolveType(it, scope) }
         if (th != null) rt = TResult(if (ret == null) TUnit else rt, th)
         val llvm = when {
-            owner != null && anns.any { it.name == "static" } -> "nv.s.${owner.name}.$name"
-            owner != null -> "nv.m.${owner.name}.$name"
+            owner != null && anns.any { it.name == "static" } -> "nv.s.${owner.sym}.$name"
+            owner != null -> "nv.m.${owner.sym}.$name"
             name == "main" && !library -> "nv.user.main"
-            else -> fresh("nv.f.$name.")
+            else -> symbol("nv.f", name)
         }
         val f = FnInfo(name, llvm, tpNames, ps, rt, owner, decl)
         f.throws = th
@@ -488,12 +515,12 @@ class Elaborator(
             }
             is ComputedPropertyDecl -> {
                 if (ci != null) {
-                    val f = FnInfo("get:${m.name}", "nv.m.${ci.name}.get.${m.name}", emptyList(), emptyList(), resolveType(m.returnType, ci.typeParams.toSet()), ci, m)
+                    val f = FnInfo("get:${m.name}", "nv.m.${ci.sym}.get.${m.name}", emptyList(), emptyList(), resolveType(m.returnType, ci.typeParams.toSet()), ci, m)
                     fileOf[f] = currentFile; ci.properties[m.name] = f
                     if (isModel(f)) f.isPure = true
                     if (!library) userFns += f
                 } else {
-                    val f = FnInfo(m.name, fresh("nv.f.${m.name}."), emptyList(), emptyList(), resolveType(m.returnType, emptySet()), null, ExtFn(m, key))
+                    val f = FnInfo(m.name, symbol("nv.f", m.name), emptyList(), emptyList(), resolveType(m.returnType, emptySet()), null, ExtFn(m, key))
                     fileOf[f] = currentFile
                     extProps.getOrPut(key) { HashMap() }[m.name] = f
                     if (!library) userFns += f
@@ -571,7 +598,7 @@ class Elaborator(
                     val slot = FieldInfo("$" + "lazy." + m.name, f.ty, true, null, false).also { it.hidden = true; it.lazyInit = m.initializer }
                     val flag = FieldInfo("$" + "set." + m.name, TBool, true, null, false).also { it.hidden = true }
                     ci.fields += slot; ci.fields += flag
-                    val g = FnInfo("get:${m.name}", "nv.m.${ci.name}.get.${m.name}", emptyList(), emptyList(), f.ty, ci, LazyGetter(slot, flag))
+                    val g = FnInfo("get:${m.name}", "nv.m.${ci.sym}.get.${m.name}", emptyList(), emptyList(), f.ty, ci, LazyGetter(slot, flag))
                     fileOf[g] = currentFile; ci.properties[m.name] = g; pendingOrUser(g)
                 } else ci.fields += f
             }
@@ -591,13 +618,13 @@ class Elaborator(
             }
             is ComputedPropertyDecl -> {
                 val ty = resolveType(m.returnType, scope)
-                val g = FnInfo("get:${m.name}", "nv.m.${ci.name}.get.${m.name}", emptyList(), emptyList(), ty, ci, m)
+                val g = FnInfo("get:${m.name}", "nv.m.${ci.sym}.get.${m.name}", emptyList(), emptyList(), ty, ci, m)
                 fileOf[g] = currentFile; ci.properties[m.name] = g
                 val pure = m.annotations.any { it.name == "pure" }
                 if (pure) g.isPure = true
                 if (ci.kind == ClassKind.INTERFACE && m.getter.isEmpty()) g.isAbstract = true else pendingOrUser(g)
                 m.setter?.let { sb ->
-                    val s = FnInfo("set:${m.name}", "nv.m.${ci.name}.set.${m.name}", emptyList(), listOf(ParamInfo(sb.paramName, ty, null)), TUnit, ci, sb)
+                    val s = FnInfo("set:${m.name}", "nv.m.${ci.sym}.set.${m.name}", emptyList(), listOf(ParamInfo(sb.paramName, ty, null)), TUnit, ci, sb)
                     if (pure) s.isPure = true
                     if (m.visibility == Visibility.PUBLIC) publicSetters += sb
                     fileOf[s] = currentFile; ci.setters[m.name] = s; pendingOrUser(s)
@@ -608,7 +635,7 @@ class Elaborator(
                 val name = if (m.isSetter) "[]=" else "[]"
                 val ps = m.params.map { ParamInfo(it.name, resolveType(it.type, scope), it.default) } +
                     (m.setterValueParam?.let { listOf(ParamInfo(it.name, resolveType(it.type, scope), null)) } ?: emptyList())
-                val f = FnInfo(name, "nv.m.${ci.name}.$name", emptyList(), ps, m.returnType?.let { resolveType(it, scope) } ?: TUnit, ci, m)
+                val f = FnInfo(name, "nv.m.${ci.sym}.$name", emptyList(), ps, m.returnType?.let { resolveType(it, scope) } ?: TUnit, ci, m)
                 if (m.annotations.any { it.name == "pure" }) f.isPure = true
                 fileOf[f] = currentFile
                 ci.methods.getOrPut(name) { mutableListOf() } += f
@@ -635,7 +662,7 @@ class Elaborator(
                     for (m in overloads) {
                         if (m.typeParams.isNotEmpty()) continue
                         val ps = m.params.map { ParamInfo(it.name, it.ty.subst(args), null, it.variadic) }
-                        val f = FnInfo(name, "nv.m.${ci.name}.$name", emptyList(), ps, m.ret.subst(args), ci, Forwarder(slot, m, name))
+                        val f = FnInfo(name, "nv.m.${ci.sym}.$name", emptyList(), ps, m.ret.subst(args), ci, Forwarder(slot, m, name))
                         fileOf[f] = currentFile
                         ci.methods.getOrPut(name) { mutableListOf() } += f
                         pendingOrUser(f)
@@ -643,7 +670,7 @@ class Elaborator(
                 }
                 for ((name, g) in iface.properties) {
                     if (ci.properties.containsKey(name) || ci.fields.any { it.name == name }) continue
-                    val f = FnInfo("get:$name", "nv.m.${ci.name}.get.$name", emptyList(), emptyList(), g.ret.subst(args), ci, Forwarder(slot, g, "get:$name"))
+                    val f = FnInfo("get:$name", "nv.m.${ci.sym}.get.$name", emptyList(), emptyList(), g.ret.subst(args), ci, Forwarder(slot, g, "get:$name"))
                     fileOf[f] = currentFile; ci.properties[name] = f; pendingOrUser(f)
                 }
                 iface.interfaces.forEach { forward(it, emptyMap()) }
@@ -651,12 +678,12 @@ class Elaborator(
             forward(st.info, st.info.typeParams.zip(st.args).toMap())
         }
         if (ci.kind != ClassKind.INTERFACE && ci.kind != ClassKind.SEALED) {
-            val ctor = FnInfo("new", "nv.new.${ci.name}", ci.typeParams, ctorPs, TClass(ci, ci.typeParams.map { TParam(it) }), null, Ctor(ci))
+            val ctor = FnInfo("new", "nv.new.${ci.sym}", ci.typeParams, ctorPs, TClass(ci, ci.typeParams.map { TParam(it) }), null, Ctor(ci))
             fileOf[ctor] = currentFile
             ctors[ci] = ctor
             // @config("prefix"): a generated `T.configLoad() → Result<T, str>` that reads the environment.
             ci.annotations.firstOrNull { it.name == "config" }?.let { a ->
-                val f = FnInfo("configLoad", "nv.s.${ci.name}.configLoad", emptyList(), emptyList(), TResult(TClass(ci, emptyList()), TStr), ci,
+                val f = FnInfo("configLoad", "nv.s.${ci.sym}.configLoad", emptyList(), emptyList(), TResult(TClass(ci, emptyList()), TStr), ci,
                     ConfigLoader(ci, annStr(a, null) ?: ci.name, ctorParams))
                 f.isStatic = true
                 fileOf[f] = currentFile

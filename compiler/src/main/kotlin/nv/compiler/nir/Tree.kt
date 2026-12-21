@@ -21,7 +21,8 @@ class Var(val name: String, var ty: Ty, val mutable: Boolean = true) {
     override fun toString() = "$name#$id"
 }
 
-class Global(val name: String, var ty: Ty) { val llvmName get() = "nv.g.$name" }
+/** A top-level `let` or `var`: [name] is its symbol, with the module it is in; [shown] is the name as written. */
+class Global(val name: String, var ty: Ty, val shown: String = name) { val llvmName get() = "nv.g.$name" }
 
 sealed class X { abstract val ty: Ty }
 

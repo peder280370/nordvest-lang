@@ -97,7 +97,11 @@ class ClassInfo(val name: String, val kind: ClassKind, val typeParams: List<Stri
     var annotations: List<nv.compiler.parser.Annotation> = emptyList()
     var ctorParamCount = 0
     var isNewtype = false
-    val llvmName get() = "nv.T.$name"
+    /** The package and module the type is declared in (`Elaborator.scopeOf`). */
+    var home = ""
+    /** The type's name in symbols: with where it is declared, so two modules may each have a `Parser`. */
+    val sym get() = if (home.isEmpty()) name else "$home.$name"
+    val llvmName get() = "nv.T.$sym"
     val isValueType get() = kind == ClassKind.STRUCT
     val isOpen get() = kind == ClassKind.INTERFACE || kind == ClassKind.SEALED || subclasses.isNotEmpty()
 
@@ -143,7 +147,8 @@ class ClassInfo(val name: String, val kind: ClassKind, val typeParams: List<Stri
 
 class EnumInfo(val name: String, val cases: List<String>, @Suppress("unused") val rawType: Ty?, val decl: Decl?) {
     val rawValues = mutableListOf<Expr?>()
-    val llvmName get() = "nv.E.$name"
+    var home = ""
+    val llvmName get() = "nv.E." + (if (home.isEmpty()) name else "$home.$name")
     override fun toString() = name
 }
 
