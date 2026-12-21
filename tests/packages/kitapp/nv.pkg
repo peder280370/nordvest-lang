@@ -1,0 +1,6 @@
+name = "kitapp"
+version = "0.1.0"
+entry = "main.nv"
+
+[dependencies]
+kit = { path = "../kit" }

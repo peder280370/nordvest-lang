@@ -67,7 +67,7 @@ private fun printUsage() {
           nv test  --std [module…]        run the example clauses of the library
           nv doc   [path] [--html]        generate documentation
           nv doc --check <path>… | --std [module…]  what the doc comments of public declarations lack
-          nv pkg   <cmd>                  packages: init, new, add <name> --path <dir> | --git <url>, install, list, licenses
+          nv pkg   <cmd>                  packages: init, new, add <name> --path <dir> | --git <url>, install, dist, list, licenses
           nv lsp                          start Language Server Protocol server (stdio)
           nv clean                        remove the .nv-cache directory (of the package, or here)
           nv version                      print version information
@@ -641,6 +641,9 @@ private fun cmdPkg(args: List<String>) {
                                                     depend on a package from git: the tag v1.2.0, or <dir>/v1.2.0 for a
                                                     package in a directory of the repository; the newest tag if no version
                   nv pkg install                    fetch the dependencies from git and write nv.lock
+                  nv pkg dist [-o dir] [--contracts none]
+                                                    write the package without its source, and those it depends on by path:
+                                                    interface files and LLVM IR that a program can depend on
                   nv pkg list [--of <program>]      the packages of this build and where they are; or those a built program holds
                   nv pkg licenses                   the licence each package of the build states
             """.trimIndent())
@@ -734,6 +737,14 @@ private fun cmdPkg(args: List<String>) {
             if (graph.problems.isNotEmpty()) exitProcess(1)
         }
         "install" -> install(here("install"))
+        "dist" -> {
+            val pkg = here("dist")
+            val o = args.indexOf("-o")
+            val out = if (o >= 0) File(args.getOrNull(o + 1) ?: fail("nv pkg dist: -o needs a directory")) else File(pkg.root, "dist")
+            val c = args.indexOf("--contracts")
+            val contracts = if (c >= 0) args.getOrNull(c + 1)?.takeIf { it == "own" || it == "none" } ?: fail("nv pkg dist: --contracts takes own or none") else contractLevel
+            if (Dist.run(pkg, out, contracts) != 0) exitProcess(1)
+        }
         "licenses", "licences" -> {
             val pkg = here("licenses")
             val graph = pkg.graph

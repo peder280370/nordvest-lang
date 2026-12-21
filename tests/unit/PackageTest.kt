@@ -3,6 +3,7 @@ package nv.tests
 import nv.compiler.CompileError
 import nv.compiler.CompileResult
 import nv.compiler.Compiler
+import nv.compiler.Package
 import nv.compiler.Packages
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -153,6 +154,45 @@ class PackageTest : NvCompilerTestBase() {
         "t/src/far.nv" to "import b\nimport c\nfn main()\n    println(viaC())\n")) { dir ->
         // b is in the program, since far imports it; c does not import it and so does not see it.
         assertEquals("undefined function 'fromB': it is declared in b.nv, which this file does not import; add `import b`", errors(dir, "t/src/far.nv").single().message)
+    }
+
+    /** A library with a private part, and a program that uses it. */
+    private val vendor = mapOf(
+        "lib/nv.pkg" to pkg("lib"),
+        "lib/src/lib.nv" to "let table = [10, 20, 30]\n\nfn pick(i: int) → int\n    → table[i]\n\n" +
+            "/** The entry at `i`, doubled. */\npub fn entry(i: int) → int\n    requires i >= 0\n    → pick(i) * 2\n\n" +
+            "/** Keeps a total. */\npub class Tally(pub name: str)\n    var total: int = 0\n\n    pub fn add(n: int) → int\n        total = total + n\n        → total\n",
+        "app/nv.pkg" to pkg("app", "entry = \"main.nv\"", "", "[dependencies]", "lib = { path = \"../out/lib\" }"),
+        "app/src/main.nv" to "import lib\n\nfn main()\n    let t = Tally(\"t\")\n    t.add(entry(1))\n    println(\"{t.name} {t.add(2)}\")\n")
+
+    @Test fun `a program builds against a compiled package`() = inDir(vendor) { dir ->
+        assumeTrue(clangAvailable())
+        assertEquals(0, nv.tools.Dist.run(Packages.load(File(dir, "lib")), File(dir, "out"), "own"))
+        val made = File(dir, "out/lib")
+        assertEquals(listOf("code", "interface", "nv.pkg"), made.list()!!.sorted())
+        val shown = File(made, "interface/lib.nvi").readText()
+        // What the package keeps to itself is not in its interface: not the function, not the global, not the field's name.
+        assertFalse("pick" in shown || "table" in shown || "var total" in shown) { shown }
+        assertTrue("pub fn entry(i: int) → int\n    requires i >= 0\n    todo()" in shown) { shown }
+        assertEquals("t 42", output(dir, "app/src/main.nv").trim())
+        // An editor shows the declaration as it shows one from source: the interface file has the doc comment.
+        val main = File(dir, "app/src/main.nv")
+        val hover = nv.compiler.editor.LanguageService().hover(main.readText(), main.path, 5, 11)!!
+        assertEquals("pub fn entry(i: int) → int" to true, hover.signature to (hover.doc.any { "The entry at `i`, doubled." in it }))
+    }
+
+    @Test fun `a compiled package for another binary interface is refused`() = inDir(vendor) { dir ->
+        assertEquals(0, nv.tools.Dist.run(Packages.load(File(dir, "lib")), File(dir, "out"), "own"))
+        File(dir, "out/lib/nv.pkg").let { it.writeText(it.readText().replace("abi = \"${Package.ABI}\"", "abi = \"0\"")) }
+        val all = errors(dir, "app/src/main.nv")
+        assertTrue(all.any { it.code == "package-file" && "was built for the binary interface 0" in it.message }) { all.joinToString("\n") { it.message } }
+    }
+
+    @Test fun `a class of a compiled package cannot be extended`() = inDir(vendor + mapOf(
+        "app/src/more.nv" to "import lib\n\nclass Mine(name: str) : Tally\n")) { dir ->
+        assertEquals(0, nv.tools.Dist.run(Packages.load(File(dir, "lib")), File(dir, "out"), "own"))
+        val e = errors(dir, "app/src/more.nv").single()
+        assertEquals("closed-class", e.code)
     }
 
     @Test fun `versions are compared as numbers and name their tag`() {

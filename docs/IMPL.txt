@@ -3,10 +3,10 @@ NORDVEST — IMPLEMENTATION STATUS
 
 What runs today, measured. The roadmap is in PLAN.txt.
 
-Last measured: 2026-12-20, macOS arm64, Apple Clang 21.
+Last measured: 2026-12-21, macOS arm64, Apple Clang 21.
 
   Conformance programs    135 of 135 pass     tests/conformance/run.sh
-  Unit tests              1227 pass     ./gradlew build
+  Unit tests              1230 pass     ./gradlew build
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -26,8 +26,9 @@ done differently. Each is also noted where it belongs below.
   M4  Generics are erased, not monomorphised: one copy of each generic
       function, with type descriptors passed as hidden arguments. `yield`
       runs the generator on its own thread, not as a state machine.
-  M5  The whole program is compiled as one LLVM module. There is no
-      per-module caching or separate linking.
+  M5  A program and the packages it has the source of are compiled as one
+      LLVM module, with no per-module caching. Only a compiled package
+      (TOOLS, M13) is a module of its own.
   M6  Bindings are not generated from C headers: @include compiles a
       header in, and each C function is still declared by hand with
       @extern. Debug information covers lines, variables and types, but
@@ -506,6 +507,39 @@ TOOLS
          a version), install, list [--of <program>], licenses.
          Not there: `nv debug` and `nv prove` without a file. Nothing
          has been fetched on Windows.
+  ok     Compiled packages (PLAN.txt M13, D27)        tests/packages/run.sh
+         `nv pkg dist [-o dir] [--contracts none]` writes a package
+         without its source, and beside it each package it depends on
+         by path: nv.pkg with a [compiled] section, the licence files,
+         interface/<module>.nvi and code/any.ll. An interface file is
+         Nordvest: the public declarations with their doc comments and
+         contracts, `todo()` for each body, the inferred types written
+         out, a field that is not public as `_p<slot>`, a type that is
+         not public as a name without members. The code is the
+         package's own module as LLVM IR, for the machine and flags of
+         whoever builds the program; what the package does not export
+         is not visible to the linker. A program depends on the
+         directory as on any package: nv build, run, check, test,
+         pkg list and the editors read the interface, and the link
+         takes the code. The program of tests/packages (one of every
+         construct: generics, sealed classes, enums, structs, records,
+         properties with setters, subscripts, statics, extensions,
+         delegation, interfaces with default methods implemented by the
+         program, generators, globals, closures) prints the same
+         against the compiled package as against the source, also with
+         --release and with NV_GC=stress, and with the package it
+         depends on compiled or from source.
+         Contracts: a package built with them checks itself; one built
+         with --contracts none checks nothing, and the program checks
+         the `requires` of the functions and constructors it calls,
+         unless built for release. `nv prove` on the program reasons
+         from `ensures result == …` in the interface.
+         Refused: a package built for another binary interface
+         (Package.ABI) or another machine, and a class that extends a
+         class of a compiled package (closed-class).
+         Not there (PLAN.txt M13 has the list): run on Linux or
+         Windows; a zip, a version in the directory name, a signature;
+         the code compiled once and kept; inlining across the boundary.
   ok     nv outline <path>… [--pub] [--json]          unit test only
          The declarations of a file or directory without their bodies:
          each as written on one line, with its line, its requires, ensures

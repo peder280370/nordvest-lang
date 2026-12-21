@@ -1,0 +1,49 @@
+import kit
+import kit.store
+import std.collections
+import std.test
+
+class Parrot(word: str) : Spoken
+    fn say() → str
+        → word
+
+fn make() → str
+    → "the program's own make"
+
+pure fn quad(x: int) → int
+    ensures result == x * 4
+    → double(double(x))
+
+fn main()
+    println("{area(Circle(2.0))} {area(Rect(2.0, 3.5))} {nameOf(Green)} {nameOf(Colour.Blue)}")
+    println("{hidden()} {half(3.0)} {ratio(7, 2)} {twice(21)} {limit}")
+    println("{total([1, 2, 3], x → x * x)} {total(["a", "bcd"], s → s.length)} {first([4, 5]) ?? 0} {first<str>([]) ?? "none"}")
+    let s = stacked([1, 2, 3])
+    println("{s.pop() ?? 0} {s.size()} {s is Stack<int>}")
+    var seen = 0
+    for n in upFrom(5)
+        if n > 7
+            break
+        seen = seen + n
+    println(seen)
+    let c = Counter("c", 4)
+    c.step = 3
+    println("{c.bump()} {c.value} {c[10]} {c.name} {c.say()} {c.echo()} {hear(c)} {hear(Parrot("hi"))}")
+    c.tens = 5
+    println("{c.tens} {c.value} {Counter.at(2).value} {Counter("d").order()} {made}")
+    let p = Point(1, 2)
+    var q = p
+    q.x = 9
+    println("{p} {q} {p == Point(1, 2)} {Pair("a", 1) == Pair("a", 1)} {Pair("a", 1).left}")
+    let b = Box<str>("in the box")
+    println("{b.open()} {b.open().length} {b.looks()} {Box<int>(7).item}")
+    println("{7.triple()} {"hey".shout()} {make()} {quad(5)}")
+    let st = loudStore()
+    st.put("a", 1)
+    st.put("b", 2)
+    println("{st.get("a") ?? 0} {st.get("z") ?? -1} {st.size()} {st is Loud} {if st is Loud then st.puts else 0}")
+    match attempt(false)
+        Ok(n):  println(n)
+        Err(e): println(e)
+    println(panicMessage(() → ratio(1, 0)) ?? "no panic")
+    println(panicMessage(() → Counter("neg", -1).value) ?? "no panic")

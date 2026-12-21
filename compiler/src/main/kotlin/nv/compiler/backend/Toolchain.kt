@@ -100,14 +100,21 @@ object Toolchain {
         return objects to null
     }
 
+    /** In front of each line, at the top of a module, that names the code file of a compiled package to link with it. */
+    const val LINKED = "; nv-link: "
+
     /** Link the LLVM IR in [irFile] with the runtime into [binFile]. */
     fun link(irFile: File, binFile: File, optimize: Boolean = false, extra: List<String> = emptyList(), debug: Boolean = false): LinkResult {
         val cc = clang ?: return LinkResult(false, "no clang found. Install clang and make sure it is on PATH.")
         val (objects, problem) = runtimeObjects()
         if (problem != null) return LinkResult(false, problem)
         // The C the program carries (@include, @c and @cpp blocks) is compiled next to the binary.
-        val parts = CCompanion.read(irFile)
+        val linked = irFile.useLines { ls -> ls.drop(1).takeWhile { it.startsWith(LINKED) }.map { File(it.removePrefix(LINKED)) }.toList() }
+        linked.firstOrNull { !it.isFile }?.let { return LinkResult(false, "the code of a compiled package is missing: ${it.path}") }
+        val modules = listOf(irFile) + linked
+        val all = modules.map { CCompanion.read(it) }
         val companions = mutableListOf<File>()
+        var parts = all[0]
         fun companion(source: String, suffix: String, flags: List<String>): LinkResult? {
             val srcFile = File(binFile.absolutePath + suffix)
             val obj = File(binFile.absolutePath + suffix + ".o")
@@ -122,15 +129,19 @@ object Toolchain {
             companions += obj
             return null
         }
-        parts.c?.let { src -> companion(src, ".nv.c", listOf("-std=c11"))?.let { return it } }
-        parts.cpp?.let { src -> companion(src, ".nv.cc", listOf("-x", "c++", "-std=c++17"))?.let { return it } }
-        try { return run(linkCommand(cc, irFile, binFile, optimize, extra, debug, objects, companions, parts)) }
+        for ((i, p) in all.withIndex()) {
+            parts = p
+            val n = if (i == 0) "" else "$i"
+            p.c?.let { src -> companion(src, ".nv$n.c", listOf("-std=c11"))?.let { return it } }
+            p.cpp?.let { src -> companion(src, ".nv$n.cc", listOf("-x", "c++", "-std=c++17"))?.let { return it } }
+        }
+        try { return run(linkCommand(cc, modules, binFile, optimize, extra, debug, objects, companions, all)) }
         finally { companions.forEach { it.delete() } }
     }
 
     private fun linkCommand(
-        cc: String, irFile: File, binFile: File, optimize: Boolean, extra: List<String>, debug: Boolean,
-        objects: List<File>, companions: List<File>, parts: CCompanion.Parts,
+        cc: String, modules: List<File>, binFile: File, optimize: Boolean, extra: List<String>, debug: Boolean,
+        objects: List<File>, companions: List<File>, parts: List<CCompanion.Parts>,
     ): List<String> {
         val cmd = buildList {
             add(cc)
@@ -138,12 +149,12 @@ object Toolchain {
             if (debug) add("-g")
             add("-Wno-override-module")
             add("-o"); add(binFile.absolutePath)
-            add(irFile.absolutePath)
+            modules.forEach { add(it.absolutePath) }
             objects.forEach { add(it.absolutePath) }
             companions.forEach { add(it.absolutePath) }
             addAll(extra)
-            parts.libs.forEach { add("-l$it") }
-            if (parts.cpp != null && !isWindows) add(if (System.getProperty("os.name").lowercase().contains("mac")) "-lc++" else "-lstdc++")
+            parts.flatMap { it.libs }.distinct().forEach { add("-l$it") }
+            if (parts.any { it.cpp != null } && !isWindows) add(if (System.getProperty("os.name").lowercase().contains("mac")) "-lc++" else "-lstdc++")
             if (isWindows) { add("-lbcrypt") } else { add("-lm"); add("-lpthread") }
         }
         return cmd

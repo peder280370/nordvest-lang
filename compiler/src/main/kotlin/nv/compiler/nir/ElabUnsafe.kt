@@ -186,7 +186,8 @@ internal fun Elaborator.cBlock(lines: List<String>, cpp: Boolean, span: SourceSp
         if (scalar != null && v.mutable) writeBack += v to copy
     }
     val index = program.cFunctions.size + program.cppFunctions.size
-    val symbol = "nv_cblock_$index"
+    // A package compiled by itself is linked with other modules, which count their blocks from nought too.
+    val symbol = "nv_cblock_" + (program.packageTag?.let { it + "_" } ?: "") + index
     val file = currentFile.replace("\\", "\\\\").replace("\"", "\\\"")
     val fn = buildString {
         append(if (cpp) "extern \"C\" " else "").append("void $symbol(").append(if (params.isEmpty()) "void" else params.joinToString(", ")).append(") {\n")

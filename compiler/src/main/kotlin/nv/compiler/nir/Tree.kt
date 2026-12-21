@@ -22,7 +22,13 @@ class Var(val name: String, var ty: Ty, val mutable: Boolean = true) {
 }
 
 /** A top-level `let` or `var`: [name] is its symbol, with the module it is in; [shown] is the name as written. */
-class Global(val name: String, var ty: Ty, val shown: String = name) { val llvmName get() = "nv.g.$name" }
+class Global(val name: String, var ty: Ty, val shown: String = name) {
+    val llvmName get() = "nv.g.$name"
+    /** Defined in another module of the build. */
+    var external = false
+    /** Not to be seen outside the module: a global that a compiled package does not export. */
+    var hidden = false
+}
 
 sealed class X { abstract val ty: Ty }
 
@@ -130,6 +136,19 @@ class Program {
     @Suppress("unused") val externs = mutableListOf<FnInfo>()
     var globalInit: List<S> = emptyList()
     var main: FnInfo? = null
+    /**
+     * For the module of one package, compiled without the program that uses it (PLAN.txt M13): the
+     * name of the function that sets its globals up, which that program's `main` calls. Such a module has no `main`.
+     */
+    var packageInit: String? = null
+    /** The package's name as part of a C symbol, for such a module. */
+    var packageTag: String? = null
+    /** The set-up functions of the compiled packages the program links, each after those it depends on. */
+    var inits: List<String> = emptyList()
+    /** The build has more than one module, so what they share must have one definition: globals are visible to the linker. */
+    var modules = false
+    /** The code files of those packages, which the link takes with this module. */
+    var linked: List<String> = emptyList()
     val tests = mutableListOf<FnInfo>()
     var testMode = false
     var targetArch = ""

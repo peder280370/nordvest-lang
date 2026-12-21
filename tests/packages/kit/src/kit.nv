@@ -1,0 +1,177 @@
+/**
+ * One of everything a compiled package can export, so that a program built against the
+ * package's interface can be compared with the same program built against its source.
+ */
+import kit.store
+import numbers
+import std.collections
+
+/** How many counters have been made. */
+pub var made: int = 0
+
+/** The most a counter may hold. */
+pub let limit = 3 * 4
+
+let secret = [1, 2, 3]
+
+pub enum Colour
+    Red, Green, Blue
+
+pub sealed class Shape
+    Circle(radius: float)
+    Rect(w: float, h: float)
+
+/** The area of a shape. */
+pub fn area(s: Shape) → float
+    match s
+        Circle(r):  → 3.0 * r * r
+        Rect(w, h): → w * h
+
+/** The name of a colour, in lower case. */
+pub fn nameOf(c: Colour) → str
+    match c
+        Red:   → "red"
+        Green: → "green"
+        Blue:  → "blue"
+
+/** The sum of what the package keeps to itself. */
+pub fn hidden() → int
+    → helper(secret)
+
+fn helper(xs: [int]) → int
+    → ∑ x ∈ xs: x
+
+/** Half of `x`, by the package that this one depends on. */
+pub fn half(x: float) → float
+    → halfSquare(x)
+
+/** `n` divided by `d`. */
+pub fn ratio(n: int, d: int) → int
+    requires d != 0
+    ensures result * d <= n
+    → n ÷ d
+
+/** Twice `x`: a contract that a proof about a caller can use. */
+pub pure fn double(x: int) → int
+    ensures result == x * 2
+    → x + x
+
+/** The result of the type the source leaves out. */
+pub fn twice(x: int)
+    → x * 2
+
+/** `f` applied to each of `xs`, then summed. */
+pub fn total<T>(xs: [T], f: (T) → int) → int
+    → ∑ x ∈ xs: f(x)
+
+/** The first of `xs`, or nil. */
+pub fn first<T>(xs: [T]) → T?
+    if xs.length == 0
+        → nil
+    → xs[0]
+
+/** A stack of the library holding `xs`. */
+pub fn stacked(xs: [int]) → Stack<int>
+    let s = Stack<int>()
+    for x in xs
+        s.push(x)
+    → s
+
+/** The numbers from `from`, without end. */
+pub fn upFrom(from: int) → Sequence<int>
+    var n = from
+    while true
+        yield n
+        n = n + 1
+
+/** Something that can be said aloud. */
+pub interface Spoken
+    fn say() → str
+
+    /** What is said, twice. */
+    pub fn echo() → str
+        → say() + " " + say()
+
+/** What `s` says, as the package hears it. */
+pub fn hear(s: Spoken) → str
+    → "heard: " + s.echo()
+
+/** Counts up to `limit`. */
+pub class Counter(pub name: str, start: int = 0) : Spoken
+    requires start >= 0
+    var count: int = start
+    pub var step: int = 1
+    let born: int = stamp()
+
+    /** One step further. */
+    pub fn bump() → int
+        count = count + step
+        → count
+
+    /** What it has counted to. */
+    pub fn value → int
+        → count
+
+    /** What it has counted to, in tens. */
+    pub fn tens → int
+        get
+            → count ÷ 10
+        set(v)
+            count = v * 10
+
+    pub fn [](i: int) → int
+        → count + i
+
+    pub fn say() → str
+        → "{name} is at {count}"
+
+    /** A counter that starts at `n`. */
+    pub static fn at(n: int) → Counter
+        → Counter("at", n)
+
+    fn stamp() → int
+        made = made + 1
+        → made
+
+    /** Which counter this was, in the order they were made. */
+    pub fn order() → int
+        → born
+
+@derive(Show, Eq)
+pub struct Point(pub x: int, pub y: int)
+
+pub record Pair(pub left: str, pub right: int)
+
+/** A box of one value. */
+pub class Box<T>(pub item: T)
+    var opened: int = 0
+
+    /** The value, counting the look. */
+    pub fn open() → T
+        opened = opened + 1
+        → item
+
+    pub fn looks() → int
+        → opened
+
+extend int
+    /** Three times the number. */
+    pub fn triple() → int
+        → self * 3
+
+extend str
+    pub fn shout() → str
+        → self.upper() + "!"
+
+    fn whisper() → str
+        → self.lower()
+
+/** A store that tells what it does. */
+pub fn loudStore() → Store
+    → Loud(Plain())
+
+/** Fails when `ok` is false. */
+pub fn attempt(ok: bool) → Result<int>
+    if ok
+        → Ok(1)
+    → Err("kit: no")

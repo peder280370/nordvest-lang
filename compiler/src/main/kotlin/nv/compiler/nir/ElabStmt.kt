@@ -42,11 +42,23 @@ internal fun Elaborator.elabFn(f: FnInfo) {
     fun entryChecks(): List<S> = requiresChecks(ownRequires).also { entry = it.size }
     if (inner is FunctionDecl || inner is ComputedPropertyDecl || inner is SetterBlock || inner is SubscriptDecl) { oldSink = olds; oldCtx = ctx }
     var body: List<S> = try { when (inner) {
-        is Elaborator.Ctor -> ctorBody(inner.cls, f, params)
+        is Elaborator.Ctor -> if (f.unchecked != null && compiledFile(fileOf[f])) {
+            // Of a compiled package built without checks: what the class requires of the arguments, then its constructor.
+            val vars = f.params.map { p -> declare(p.name, p.ty, true).also { params += it } }
+            ctorClause = true
+            val before = try { checks("requires", classRequires(inner.cls)) } finally { ctorClause = false }
+            before.also { entry = it.size } + SReturn(invoke(f.unchecked!!, null, vars.map { XLocal(it) }, f.typeParams.associateWith { TParam(it) }, f.ret, false))
+        } else ctorBody(inner.cls, f, params)
         is Elaborator.LazyGetter -> lazyGetterBody(owner!!, inner)
         is Elaborator.Forwarder -> forwarderBody(owner!!, inner, f, params)
         is Elaborator.ConfigLoader -> configLoaderBody(inner, f)
-        is FunctionDecl -> if (f.isSequence && containsYield(inner.body)) {
+        is FunctionDecl -> if (f.unchecked != null && compiledFile(fileOf[f])) {
+            // Of a compiled package built without checks: what it requires, then the function itself.
+            val theirs = f.unchecked!!
+            val self = if (f.hasSelf) lookupVar("self")?.let { XLocal(it) } else null
+            val call = invoke(theirs, self, f.params.map { p -> XLocal(lookupVar(p.name)!!) }, f.typeParams.associateWith { TParam(it) }, f.ret, false)
+            requiresChecks(inner.requires).also { entry = it.size } + if (f.ret.head() == TUnit) listOf(SExpr(call)) else listOf(SReturn(call))
+        } else if (f.isSequence && containsYield(inner.body)) {
             (inner.requires + inner.ensures).firstOrNull()?.let { err("a generator cannot have requires or ensures clauses", it.span) }
             generatorBody(f, inner.body)
         } else requiresChecks(inherited(f).first + inner.requires).also { entry = it.size } + fnBody(inner.body, inner.span)

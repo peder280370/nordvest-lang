@@ -1,0 +1,27 @@
+/** Where things are kept. */
+
+pub interface Store
+    fn put(key: str, value: int)
+    fn get(key: str) → int?
+    fn size() → int
+
+/** Keeps things in memory. */
+pub class Plain : Store
+    var items: [str: int] = [:]
+
+    pub fn put(key: str, value: int)
+        items[key] = value
+
+    pub fn get(key: str) → int?
+        → items[key]
+
+    pub fn size() → int
+        → items.length
+
+/** A store that forwards to another and counts what was put. */
+pub class Loud(inner: Store) : Store by inner
+    pub var puts: int = 0
+
+    override fn put(key: str, value: int)
+        puts = puts + 1
+        inner.put(key, value)

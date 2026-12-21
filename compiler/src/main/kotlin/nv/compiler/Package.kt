@@ -51,11 +51,24 @@ data class PackageProblem(val file: String, val line: Int, val message: String)
  * beside `src/` (`tests/`, later `examples/`) uses the package and is no module of it.
  */
 class Package(val root: File, val name: String, val version: String, val entry: String?,
-              val dependencies: List<Dependency>, val problems: List<PackageProblem>, val license: String? = null) {
+              val dependencies: List<Dependency>, val problems: List<PackageProblem>, val license: String? = null,
+              /** The keys of `[compiled]`, which `nv pkg dist` writes into the nv.pkg of a package without its source. */
+              val built: Map<String, String> = emptyMap()) {
     val file: File get() = File(root, FILE)
 
-    /** Where the package's modules are. */
-    val sources: File get() = File(root, SOURCES)
+    /**
+     * A package that came without its source (PLAN.txt M13): `interface/` holds its public
+     * declarations without bodies, a `.nvi` file for each module, and `code/` what they were
+     * compiled to. Everywhere else it is a package like any other.
+     */
+    val compiled: Boolean get() = !File(root, SOURCES).isDirectory && File(root, INTERFACE).isDirectory
+
+    /** Where the package's modules are: the sources, or the interface of a compiled package. */
+    val sources: File get() = File(root, if (compiled) INTERFACE else SOURCES)
+    private val ext: String get() = if (compiled) ".nvi" else ".nv"
+
+    /** The code of a compiled package: LLVM IR as the compiler wrote it, for the program's own Clang. */
+    val code: File get() = File(root, "$CODE/any.ll")
 
     /** The file with `main`, for a program. */
     val entryFile: File? get() = entry?.let { File(sources, it) }
@@ -68,14 +81,14 @@ class Package(val root: File, val name: String, val version: String, val entry: 
         if (parts.firstOrNull() in BESIDE) null else candidates(root, parts).firstOrNull { it.isFile }
 
     private fun candidates(dir: File, parts: List<String>): List<File> =
-        if (parts.isEmpty()) listOf(File(dir, "$name.nv"), File(dir, "mod.nv"))
-        else parts.joinToString("/").let { listOf(File(dir, "$it.nv"), File(dir, "$it/mod.nv")) }
+        if (parts.isEmpty()) listOf(File(dir, "$name$ext"), File(dir, "mod$ext"))
+        else parts.joinToString("/").let { listOf(File(dir, "$it$ext"), File(dir, "$it/mod$ext")) }
 
     /** The name of the module that [file] is, if it is one of this package's: the path from `src/` gives it. */
     fun moduleOf(file: File): String? {
         val rel = runCatching { file.canonicalFile.relativeTo(sources.canonicalFile).path.replace('\\', '/') }.getOrNull() ?: return null
-        if (rel.startsWith("..") || !rel.endsWith(".nv")) return null
-        val parts = rel.removeSuffix(".nv").split('/').let { if (it.last() == "mod") it.dropLast(1) else it }
+        if (rel.startsWith("..") || !rel.endsWith(ext)) return null
+        val parts = rel.removeSuffix(ext).split('/').let { if (it.last() == "mod") it.dropLast(1) else it }
         return if (parts.isEmpty() || parts == listOf(name)) name else "$name.${parts.joinToString(".")}"
     }
 
@@ -125,6 +138,11 @@ class Package(val root: File, val name: String, val version: String, val entry: 
                 when {
                     q == null -> problem("the dependency '${d.name}' has no package at ${d.path}: there is no ${File(dir, FILE).path}")
                     q.name != d.name -> problem("the package at ${d.path ?: Locked.where(d.git, d.dir)} is named '${q.name}', not '${d.name}'; a dependency goes by the name its own nv.pkg gives it")
+                    q.compiled && q.built["abi"] != ABI.toString() ->
+                        problem("the compiled package '${d.name}' was built for the binary interface ${q.built["abi"] ?: "?"} (nv ${q.built["nv"] ?: "?"}), and this nv has $ABI; it needs a build made with this compiler")
+                    q.compiled && (q.built["target"] ?: "any").let { it != "any" && it != host() } ->
+                        problem("the compiled package '${d.name}' is for ${q.built["target"]}, and this is ${host()}")
+                    q.compiled && !q.code.isFile -> problem("the compiled package '${d.name}' has no ${q.code.path}")
                     had == null -> {
                         byName[d.name] = q; problems += q.problems; queue += q
                         (if (d.path != null) checkout else Packages.checkout(row!!.git!!, row.commit ?: ""))?.let { fetched[q.root.path] = it }
@@ -139,11 +157,38 @@ class Package(val root: File, val name: String, val version: String, val entry: 
     }
 
     /** The packages of a build by name, the checkout of each one that came from git, and what is wrong. */
-    class Graph(val packages: Map<String, Package>, val fetched: Map<String, File>, val problems: List<PackageProblem>)
+    class Graph(val packages: Map<String, Package>, val fetched: Map<String, File>, val problems: List<PackageProblem>) {
+        /** The compiled packages of the build, each after the ones it depends on: the order in which they are set up. */
+        val compiled: List<Package> get() {
+            val out = LinkedHashSet<Package>()
+            fun visit(p: Package, path: Set<String>) {
+                if (p.name in path) return
+                for (d in p.dependencies) packages[d.name]?.let { visit(it, path + p.name) }
+                if (p.compiled) out += p
+            }
+            packages.values.firstOrNull()?.let { visit(it, emptySet()) }
+            return out.toList()
+        }
+    }
 
     companion object {
         const val FILE = "nv.pkg"
         const val SOURCES = "src"
+        const val INTERFACE = "interface"
+        const val CODE = "code"
+        /**
+         * What a compiled package assumes of the compiler that links it: the layout of objects,
+         * arrays and `T?`, the runtime's functions, how symbols are named. A package says the
+         * number it was built with and `nv` refuses another. Raise it with any such change.
+         */
+        const val ABI = 1
+        /** The machine this compiler runs on, as a compiled package names the one it is for: `macos-arm64`. */
+        fun host(): String {
+            val os = System.getProperty("os.name").lowercase().let { if ("mac" in it) "macos" else if ("win" in it) "windows" else "linux" }
+            return "$os-${nv.compiler.backend.detectHostArch()}"
+        }
+        /** The function that sets the globals of the compiled package [name] up. */
+        fun init(name: String) = "nv.init." + name.replace(Regex("[^A-Za-z0-9_.]"), "_")
         /** The directories beside `src/` whose files use the package and are no part of it. */
         val BESIDE = setOf("tests", "examples")
     }
@@ -231,6 +276,7 @@ object Packages {
         val problems = ArrayList<PackageProblem>()
         val keys = LinkedHashMap<String, Pair<String, Int>>()
         val deps = ArrayList<Dependency>()
+        val built = LinkedHashMap<String, String>()
         var section = ""
         text.lineSequence().forEachIndexed { i, raw ->
             val n = i + 1
@@ -239,7 +285,7 @@ object Packages {
             if (line.isEmpty()) return@forEachIndexed
             if (line.startsWith("[")) {
                 section = line
-                if (line != "[dependencies]") problem("there is no section $line; the only one is [dependencies]")
+                if (line != "[dependencies]" && line != "[compiled]") problem("there is no section $line; the only one is [dependencies]")
                 return@forEachIndexed
             }
             val m = KEY.find(line) ?: return@forEachIndexed problem("expected `key = \"value\"`, found `$line`")
@@ -258,6 +304,8 @@ object Packages {
                 else if (table != null && "git" in table && "version" !in table && (table.keys - setOf("git", "dir")).isEmpty())
                     problem("the dependency '$key' needs the least version that will do: `version = \"1.0.0\"`, fetched from the tag `${Versions.tag(table["dir"], "1.0.0")}`")
                 else problem("$form; found `$value`")
+            } else if (section == "[compiled]") {
+                if (string != null) built[key] = string
             } else if (section.isEmpty()) {
                 if (key !in setOf("name", "version", "description", "license", "entry")) problem("there is no key '$key'; the keys are name, version, description, license and entry")
                 else if (string == null) problem("the value of '$key' is a string in double quotes; found `$value`")
@@ -276,7 +324,7 @@ object Packages {
         if (entry != null && !File(sources, entry).isFile) problems += PackageProblem(path, keys["entry"]!!.second,
             "nv.pkg: the entry file '$entry' does not exist in ${sources.path}" +
                 (if (File(root, entry).isFile) "; the sources of a package are in `src/`, so move ${File(root, entry).path} there" else ""))
-        return Package(root, name, keys["version"]?.first ?: "0.0.0", entry, deps, problems, keys["license"]?.first?.takeIf { it.isNotBlank() })
+        return Package(root, name, keys["version"]?.first ?: "0.0.0", entry, deps, problems, keys["license"]?.first?.takeIf { it.isNotBlank() }, built)
     }
 
     /** A line without its `#` comment; a `#` inside a string stays. */

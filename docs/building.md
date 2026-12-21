@@ -60,7 +60,7 @@ The measure of progress is the conformance suite: a feature is done when its pro
 | Kind | Where | Run with | What it shows |
 |---|---|---|---|
 | Conformance programs | `tests/conformance/` | `tests/conformance/run.sh` | One small program per feature, each compared with its `.expected` output. 135 of 135 pass. |
-| Unit tests | `tests/unit/` | `./gradlew build` | JUnit tests of the lexer, parser, elaborator, emitter, runtime, formatter, language server, editor support and CLI. 1227 pass. |
+| Unit tests | `tests/unit/` | `./gradlew build` | JUnit tests of the lexer, parser, elaborator, emitter, runtime, formatter, language server, editor support and CLI. 1230 pass. |
 | Examples | `examples/` | `examples/run.sh` | Every example runs; where an `.expected` file exists the output is compared. 27 of 27 pass. |
 | Proofs | `tests/proofs/` | `LeanProofTest` in the build; `tests/proofs/run.sh` | `nv prove` proves every contract in `cases/` and fails on those in `unproved/`. Skipped without Lean. |
 | Benchmarks | `tests/performance/` | `tests/performance/run.py` | Nineteen problems timed in Nordvest, C and Java. Not part of the build or CI. |

@@ -394,45 +394,82 @@ M12 Projects and packages
        this evaluation and a decision on each item.
 
 M13 Compiled packages
-    A library handed over without its source (D24, D25), after M12
-    step 4. Not started; the experiments of 2026-12-21 (D24) showed
-    each step possible on flate, pdf and pdftext. In this order:
-    1. Separate compilation. A package is emitted as an LLVM module of
-       its own, where today the program and everything it imports are
-       one. It takes: symbol names made of package, module and name,
-       with no counter that other code moves (DONE 2026-12-21:
-       `nv.f.flate.adler.adler32`, `nv.T.pdf.objects.PdfName`;
-       `Elaborator.symbol`); an init function for
-       each package, which registers its globals with the collector
-       and is called in the order of the dependencies; library
-       functions and type descriptors emitted `linkonce_odr`, so that
-       the copies of two modules become one at link; a build that is
-       optimised and keeps `requires`. An ordinary build links the
-       objects; `--release` adds `-flto` (or joins the modules itself
-       where the linker has none).
-    2. The interface. The public declarations of a package with their
-       types, contracts, models and doc comments and no bodies, as
-       Nordvest source that the compiler writes. It needs a method
-       without a body in a class, a type marked as defined in the
-       package's code, and the Nordvest calling convention for such a
-       symbol. Of a type it lists the public fields with the slot of
-       each and the number of slots, and nothing of the private ones.
-       A client is compiled, edited and proved against it alone; the
-       `requires` of what it exports are checked in the client's code.
-    3. The compiled package: a directory of nv.pkg (generated: the
-       exact version and interface hash of each dependency, the
-       compiler, an ABI number, how it was built), the licence,
-       `interface/` and `code/`. `code/any.ll` is the emitter's text,
-       not optimised; functions with `@asm` in a file for each
-       architecture, a package with `@if` a file for each target; C
-       from `@c` as objects for each target or as source, by the
-       vendor's choice. `nv` refuses an ABI number it does not fit.
-       Private names are taken out of the type descriptors.
-    4. `nv pkg dist` writes `dist/<name>-<version>/` and a zip of it
-       with the same bytes on every run; with several packages the zip
-       holds a directory for each and an index. A dependency by `url`,
-       and a signature (Ed25519) checked against the key on the
-       dependency's line.
+    A library handed over without its source (D24, D25, D27). Steps 1
+    to 3 run on macOS (2026-12-21, IMPL.txt, TOOLS): flate and pdf
+    compiled, and pdftext built against them without their source,
+    passes its own tests; `tests/packages/kit` exports one of every
+    construct and `kitapp` prints the same against the compiled
+    package as against the source. What is left is listed after the
+    steps.
+    1. DONE. Separate compilation. `nv pkg dist` emits a package as an
+       LLVM module of its own (`Compiler.packageModule`,
+       `Elaborator.leaveOnly`): all of the package's functions, called
+       or not; nothing of the packages it depends on, which it calls
+       by symbol; what it does not export hidden from the linker
+       (`internal`), and its own copies of the library functions it
+       uses hidden too. Its globals are set by `nv.init.<package>`,
+       which registers them with the collector; the program's `main`
+       calls these first, each after the ones it depends on. A type of
+       the library that two modules use has a descriptor in each,
+       `linkonce_odr`, written whole (every method, called or not) so
+       that the linker may keep either. An ordinary build is still one
+       module, and its code is what it was. The module is built
+       without the record of calls, so a panic inside it names no
+       function of the package, and with its contracts unless
+       `--contracts none`.
+    2. DONE. The interface: `interface/<module>.nvi`, written by
+       `doc/Interface.kt` from the source's own text and the types the
+       elaborator found (D27). A program is compiled, checked, edited
+       and proved against it: `nv prove` reasons from its
+       `ensures result == …` and lists the function as trusted.
+    3. DONE, in part. The compiled package is a directory: nv.pkg (the
+       package's own keys, its dependencies, and `[compiled]`: `abi`,
+       `nv`, `contracts`, `target`, the hash of `interface/`), the
+       licence files, `interface/`, `code/any.ll` (the emitter's text,
+       not optimised; the program's Clang compiles it with the
+       program's flags). `nv` refuses another ABI number
+       (`Package.ABI`) and another target. A package that uses `@asm`,
+       `@c`, `@cpp`, `@include` or `@if` is marked for the machine it
+       was built on.
+    4. `nv pkg dist -o <dir>` writes `<dir>/<name>/` for the package
+       and for each package it depends on by path, so the directory
+       holds all of them and each names the others as `../<name>`;
+       the same source gives the same bytes. NOT YET: the version in
+       the directory's name, the zip and its index, a dependency by
+       `url`, the signature (Ed25519).
+    Left of steps 1 to 3:
+    - Not linked or run on Linux or Windows.
+    - Each build compiles the code of its compiled packages again.
+      Clang takes 0.4 s for pdf; an object kept in the cache by the
+      hash of the code file and the flags would take that away.
+    - No inlining across the package's boundary (measured at most
+      10% on a call for each pixel, D24). `-flto` for `--release`.
+    - `any.unchecked.ll` beside `any.ll`, chosen by the program's
+      `--release`: today the vendor ships one or the other.
+    - A file for each architecture or target where the code differs;
+      `@c` blocks as objects. Today the C of a package travels as
+      source in the code file, and `@include` of a header of the
+      package's own does not find it.
+    - Private field names are still in the type descriptors, which
+      `@derive(Show)` prints from. The interface has none of them.
+    - The interface keeps the imports of the source file, and names
+      every type of the package, the private ones without members.
+    - A program's test build does not run the package's examples
+      (they ran when the package was built); `nv test` of a compiled
+      package itself has nothing to run.
+    - A class of a compiled package cannot be extended (error
+      `closed-class`), as a class is in Swift unless it is `open`:
+      the package calls its methods directly. If that proves too
+      narrow: a word on the class that makes its calls dynamic.
+    - A function that a compiled package adds to a type (`extend`)
+      cannot be passed as a value (compile error; call it in a
+      lambda).
+    - The globals of compiled packages are set before those of
+      packages from source, whatever depends on what. Wrong only
+      when a global of a compiled package is initialised from a
+      global of a source package it depends on.
+    - `nv pkg dist` does not yet say which public pure functions
+      lack `ensures result == …` and so cannot be reasoned about.
     Finished when a package built on one machine, without its source,
     is depended on by version from another, and the program builds,
     runs, passes its tests and has its contracts with the library
@@ -899,6 +936,48 @@ D26 Names by file. DECIDED and implemented 2026-12-21 (found as F20,
     same. Left as it was: the library's modules still share their
     names first come, first served.
 
+D27 Interface files. DECIDED and implemented 2026-12-21. The interface
+    of a compiled package is Nordvest source in a file type of its
+    own, `.nvi`, one for each module, as Swift has `.swiftinterface`,
+    OCaml `.mli`, TypeScript `.d.ts` and Python `.pyi`. No syntax was
+    added: a body is `todo()`, as it is `...` in a Python stub and
+    `definedExternally` in a Kotlin external declaration, and the
+    extension is what tells the compiler that the body is in the
+    package's code. So the formatter, the outline, hover, completion
+    and both editor plugins read an interface as they read a source
+    file, and the doc comments and contracts are the source's own.
+    - A function, method, property, subscript or constructor declared
+      in a `.nvi` file is never elaborated: it is called by its
+      symbol, which is the one the same declaration has in the
+      source (D24, step 1), with the calling convention of the
+      language.
+    - A type lists every slot of its objects, in order, because the
+      program lays an object out as the package did: a field that is
+      not public is `let _p<slot>: int|float|bool|any`, which says
+      how wide it is and nothing else. A delegate (`by`) is such a
+      slot; its slot was moved behind the constructor's parameters
+      to make that possible.
+    - A type that is not public is in the interface as `pub(pkg)`,
+      without constructor or members, since a public declaration may
+      name it. A program cannot.
+    - What the source leaves to inference is written out: the type
+      of a public global, of a field, of a result.
+    - Contracts: the clauses are text for the reader and for
+      `nv prove`. Where the package was built with `--contracts
+      none`, the program checks the `requires` of each function and
+      constructor it calls, in a function of its own
+      (`Elaborator.atBoundary`), and `--release` drops that too. So
+      the vendor's inner loop checks nothing and a caller's mistake
+      is still caught. A call through an interface is not checked.
+    - `nv pkg dist` compiles a program against each interface it
+      wrote before it reports success, so an interface that needs
+      something the package does not export fails for the vendor.
+    Not taken: declarations without bodies (a second grammar for
+    properties, setters and subscripts, in the parser, the formatter
+    and two editors); a binary interface (nothing to read, hover or
+    prove from). Open, and small: `todo()` in an interface reads as
+    "not written yet"; a word of its own would read better.
+
 
 7. OPEN FINDINGS
 --------------------------------------------------------------------------------
@@ -983,9 +1062,15 @@ F17 A loop that calls a function, even a small pure one of the same
     the arithmetic is three multiplications. It matters more to fast
     code than anything about packages.
 F18 `nv build --release --contracts own` has no checks: there is no
-    build that is optimised and keeps `requires`. Needed by M13.
+    build that is optimised and keeps `requires`. A compiled package
+    no longer needs it (its code is optimised by the program's
+    Clang); a program may still want it.
 F19 CLAUDE.md shows `parseInt(s)?`, but `parseInt` gives an int (0
     for what is no number) and `?` is refused there.
+F21 A method named without its brackets is the method as a value:
+    `"{s.size}"` prints `<fn>` and compiles. Nearly always a mistake
+    in an interpolation or a `println`; a warning or an error there
+    would catch it (written so in tests/packages/kitapp at first).
 
 Fixed on the day and listed in IMPL.txt, for the record of what the three
 packages turned up: a field named `e` lost to the constant with no error

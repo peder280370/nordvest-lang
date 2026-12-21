@@ -29,7 +29,7 @@
             implementationClass="nv.intellij.lang.NordvestFileType"
             fieldName="INSTANCE"
             language="Nordvest"
-            extensions="nv"/>
+            extensions="nv;nvi"/>
 
         <!-- ── Syntax highlighting ────────────────────────────────────────── -->
         <lang.syntaxHighlighterFactory

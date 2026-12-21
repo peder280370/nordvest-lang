@@ -112,6 +112,69 @@ else
     rm -rf "$T"
 fi
 
+# ── Compiled packages ───────────────────────────────────────────────────────────────────────
+# `kit` exports one of everything; `kitapp` uses all of it. The program built against the
+# compiled package (its interface files and its code as LLVM IR) must print what it prints
+# built from the source.
+if ! command -v clang >/dev/null 2>&1; then
+    echo "skip compiled packages: no clang"
+else
+    contains() {  # name, text, part
+        if [[ "$2" == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1"; echo "  expected to find: $3"; echo "  in: $2"; failed=1; fi
+    }
+    T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+    cd "$DIR/kitapp"
+    FROM_SOURCE="$("$NV" run 2>&1)"
+    contains "the program, from source" "$FROM_SOURCE" "Counter requires start ≥ 0"
+
+    cd "$DIR/kit"
+    check "nv pkg dist" $'nv pkg dist: kit 0.3.0 → '"$T"$'/dist/kit  (2 modules, contracts checked)\nnv pkg dist: numbers 0.1.0 → '"$T"$'/dist/numbers  (2 modules, contracts checked)' "$("$NV" pkg dist -o "$T/dist" 2>&1)"
+    check "a compiled package has no source" "LICENSE code interface nv.pkg" "$(ls "$T/dist/kit" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    contains "its nv.pkg says how it was built" "$(cat "$T/dist/kit/nv.pkg")" $'[compiled]\nabi = "1"'
+    contains "its interface has no bodies" "$(cat "$T/dist/kit/interface/kit.nvi")" $'pub fn ratio(n: int, d: int) → int\n    requires d != 0\n    ensures result * d <= n\n    todo()'
+    contains "a field that is not public has no name" "$(cat "$T/dist/kit/interface/kit.nvi")" $'    let _p2: int\n    pub var step: int'
+    cp "$T/dist/kit/code/any.ll" "$T/first.ll"
+    "$NV" pkg dist -o "$T/dist" >/dev/null 2>&1
+    passes "the same source gives the same code" cmp "$T/first.ll" "$T/dist/kit/code/any.ll"
+
+    cp -R "$DIR/kitapp" "$T/app" && rm -rf "$T/app/.nv-cache"
+    cd "$T/app"
+    sed -i.bak 's|path = "../kit"|path = "../dist/kit"|' nv.pkg && rm nv.pkg.bak
+    check "the program, against the compiled package" "$FROM_SOURCE" "$("$NV" run 2>&1)"
+    passes "nv check, against the compiled package" "$NV" check
+    check "nv pkg list, with compiled packages" $'kitapp 0.1.0  .  (program, entry main.nv)\n  kit 0.3.0  ../dist/kit\n  numbers 0.1.0  ../dist/numbers' "$("$NV" pkg list 2>&1)"
+    contains "nv pkg licenses, with a compiled package" "$("$NV" pkg licenses 2>&1)" "kit 0.3.0      MIT"
+    passes "nv build --release, against the compiled package" "$NV" build --release -o rel
+    check "the release build" "$(echo "$FROM_SOURCE" | head -12)" "$(./rel 2>&1 | head -12)"
+    check "under a collector that runs at every allocation" "$FROM_SOURCE" "$(NV_GC=stress ./rel 2>&1 | head -12; echo "$FROM_SOURCE" | tail -2)"
+
+    # A proof about the program reasons from the contract in the package's interface.
+    if command -v lake >/dev/null 2>&1; then
+        contains "nv prove, over a compiled package" "$("$NV" prove src/main.nv 2>&1)" "proved    quad      ensures result == x * 4"
+    else
+        echo "skip nv prove, over a compiled package: no Lean"
+    fi
+
+    # One package compiled and the one it depends on from source.
+    rm -rf "$T/dist/numbers" && cp -R "$DIR/numbers" "$T/dist/numbers" && rm -rf "$T/dist/numbers/.nv-cache"
+    check "a compiled package over a package from source" "$FROM_SOURCE" "$("$NV" run 2>&1)"
+
+    printf 'import kit\n\nclass Mine(name: str) : Counter\n' > src/mine.nv
+    contains "a class of a compiled package is not open to subclasses" "$("$NV" check src/mine.nv 2>&1)" "'Mine' cannot extend 'Counter': a class of a compiled package is not open to subclasses"
+    rm src/mine.nv
+    sed -i.bak 's/^abi = "1"/abi = "0"/' "$T/dist/kit/nv.pkg"
+    contains "a package built for another binary interface is refused" "$("$NV" check 2>&1)" "the compiled package 'kit' was built for the binary interface 0"
+
+    # Built without its checks: the package checks nothing, and the program checks what it asks of the package.
+    (cd "$DIR/kit" && "$NV" pkg dist -o "$T/dist" --contracts none >/dev/null 2>&1)
+    check "a package without checks: the program checks what it requires" $'ratio requires d ≠ 0 (line 44)\nCounter requires start ≥ 0 (line 88)' "$("$NV" run 2>&1 | tail -2)"
+    "$NV" build --release -o rel >/dev/null 2>&1
+    check "and a release build of the program checks nothing" $'integer division by zero\nno panic' "$(./rel 2>&1 | tail -2)"
+
+    cd "$DIR"
+    rm -rf "$T"
+fi
+
 "$NV" clean >/dev/null 2>&1
 rm -rf "$DIR"/*/.nv-cache
 exit $failed

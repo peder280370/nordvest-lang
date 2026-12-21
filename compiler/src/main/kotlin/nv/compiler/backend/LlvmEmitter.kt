@@ -35,15 +35,17 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     private val loops = ArrayDeque<Loop>()
     private val deferScopes = ArrayDeque<MutableList<List<S>>>()
 
+    private val defined = HashSet<String>()
+
     fun emit(): String {
-        program.fns.forEach { fnByInfo[it.info] = it }
+        program.fns.forEach { fnByInfo[it.info] = it; defined += it.info.llvmName }
         if (program.debugInfo) debugPrelude(
             program.fns.firstOrNull { it.info === program.main }?.file ?: program.fns.firstNotNullOfOrNull { it.file } ?: "program.nv")
         program.fns.forEach { emitFn(it) }
         emitGlobalInit()
-        emitMain()
-        program.enums.forEach { emitEnumDesc(it) }
-        program.classes.forEach { emitTypeInfo(it) }
+        if (program.packageInit == null) emitMain()
+        program.enums.forEach { if (it.external) globals.appendLine("@${q(it.llvmName)} = external constant { i64, ptr, i64 }") else emitEnumDesc(it) }
+        program.classes.forEach { if (it.external) globals.appendLine("@${q(it.llvmName)} = external constant { ptr, ptr, i64, i64, ptr, ptr, ptr, i64, ptr }") else emitTypeInfo(it) }
         // Method tables, closures and function references have asked for word-ABI entry points by now.
         while (true) {
             val next = thunksNeeded.firstOrNull { it !in thunksDone } ?: break
@@ -51,11 +53,15 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         }
         for (g in program.globals) {
             val r = g.ty.repr()
-            if (r != "void") globals.appendLine("@${q(g.llvmName)} = internal global $r ${zero(r)}${debugGlobal(g)}")
+            if (r == "void") continue
+            // In a build of several modules a global is one that the others may name.
+            if (g.external) globals.appendLine("@${q(g.llvmName)} = external global $r")
+            else globals.appendLine("@${q(g.llvmName)} = ${if (program.modules && !g.hidden) "" else "internal "}global $r ${zero(r)}${debugGlobal(g)}")
         }
         if (program.debugInfo) metadata[DI_UNIT] = compileUnit()
         val sb = StringBuilder()
         sb.appendLine("; Nordvest module")
+        for (m in program.linked) sb.appendLine("${Toolchain.LINKED}$m")
         sb.append(CCompanion.header(program))
         if (targetTriple != null) sb.appendLine("target triple = \"$targetTriple\"")
         sb.appendLine()
@@ -104,7 +110,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
 
     private fun declare(name: String, ret: String, args: List<String>, attrs: String = "") {
         if (name in declares) return
-        if (program.fns.any { it.info.llvmName == name }) return
+        if (name in defined) return
         declares[name] = "declare ${rz(ret)} @${q(name)}(${args.joinToString(", ") { pz(it) }})$attrs"
     }
 
@@ -556,7 +562,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             if (retRepr == "void") ins("ret void") else ins("ret $retRepr ${zero(retRepr)}")
         }
         traced = false
-        out.appendLine("define ${rz(retRepr)} @${q(fn.info.llvmName)}($header)$dbgDefine {")
+        out.appendLine("define ${if (fn.info.hidden) "internal " else ""}${rz(retRepr)} @${q(fn.info.llvmName)}($header)$dbgDefine {")
         out.appendLine("entry:").append(allocas).append(body).appendLine("}").appendLine()
         diScope = -1; dbg = ""
     }
@@ -584,6 +590,12 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         if (fn != null) {
             real = sig(fn).map { it.ty.repr() }
             firstIsCtx = fn.env != null || info.hasSelf
+        } else if (info.external) {
+            // In another module, with the arguments a function of the language takes: the object, a descriptor for each type parameter, the rest.
+            if (info.decl is nv.compiler.nir.Elaborator.ExtFn) error("a function that a compiled package adds to a type cannot be passed as a value yet: wrap it, `x → x.${info.name}()`")
+            real = listOfNotNull(if (info.hasSelf) "ptr" else null) + info.typeParams.map { TRaw.repr() } + info.params.map { it.ty.repr() }.filter { it != "void" }
+            firstIsCtx = info.hasSelf
+            declare(info.llvmName, info.ret.repr(), real)
         } else {
             real = info.params.map { it.ty.repr() }.filter { it != "void" }
             firstIsCtx = false
@@ -605,8 +617,24 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     private fun thunkOf(info: FnInfo): String { thunksNeeded += info; return "@${q(info.llvmName + "\$w")}" }
 
     private fun emitGlobalInit() {
-        val info = FnInfo("\$init", "nv.init", emptyList(), emptyList(), TUnit, null, null)
+        val pkg = program.packageInit
+        val info = FnInfo("\$init", if (pkg != null) "$pkg.globals" else "nv.init", emptyList(), emptyList(), TUnit, null, null)
+        info.hidden = pkg != null
         emitFn(Fn(info, emptyList(), program.globalInit))
+        if (pkg == null) return
+        // A package's module has no `main`: the program that links it calls this once, before its own globals are set.
+        val sb = StringBuilder()
+        sb.appendLine("define void @${q(pkg)}() {").appendLine("entry:")
+        roots(sb)
+        sb.appendLine("  call void @${q(info.llvmName)}()").appendLine("  ret void").appendLine("}").appendLine()
+        out.append(sb)
+    }
+
+    /** The collector cannot see the module's globals unless it is told where they are. */
+    private fun roots(sb: StringBuilder) {
+        val roots = program.globals.filter { g -> !g.external && (g.ty.repr() == "ptr" || g.ty.repr() == "i64" && g.ty.zonk().head().let { it != TInt && it != TChar && it !is TEnum }) }
+        if (roots.isNotEmpty()) declare("nv_gc_add_root", "void", listOf("ptr", "i64"))
+        for (g in roots) sb.appendLine("  call void @nv_gc_add_root(ptr @${q(g.llvmName)}, i64 8)")
     }
 
     private fun emitMain() {
@@ -614,10 +642,9 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         declare("nv_rt_init", "void", listOf("i32", "ptr"))
         sb.appendLine("define i32 @main(i32 %argc, ptr %argv) {").appendLine("entry:")
         sb.appendLine("  call void @nv_rt_init(i32 %argc, ptr %argv)")
-        // The collector cannot see the module's globals unless it is told where they are.
-        val roots = program.globals.filter { g -> g.ty.repr() == "ptr" || g.ty.repr() == "i64" && g.ty.zonk().head().let { it != TInt && it != TChar && it !is TEnum } }
-        if (roots.isNotEmpty()) declare("nv_gc_add_root", "void", listOf("ptr", "i64"))
-        for (g in roots) sb.appendLine("  call void @nv_gc_add_root(ptr @${q(g.llvmName)}, i64 8)")
+        roots(sb)
+        // The compiled packages first, each after those it depends on, as Go sets its packages up.
+        for (i in program.inits) { declare(i, "void", emptyList()); sb.appendLine("  call void @${q(i)}()") }
         sb.appendLine("  call void @nv.init()")
         if (program.testMode) {
             declare("nv_test_begin", "void", listOf("i64"))
@@ -647,11 +674,14 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
 
     // ── type information ──────────────────────────────────────────────────
 
+    /** A descriptor that several modules define is kept once by the linker; one a package does not export stays in its module. */
+    private fun linkage(shared: Boolean, hidden: Boolean) = if (shared) "linkonce_odr " else if (hidden) "internal " else ""
+
     private fun emitEnumDesc(e: EnumInfo) {
         val names = e.cases.map { cstr(it) }
         val arr = "@${q(e.llvmName + ".names")}"
         globals.appendLine("$arr = private constant [${names.size} x ptr] [${names.joinToString(", ") { "ptr $it" }}]")
-        globals.appendLine("@${q(e.llvmName)} = constant { i64, ptr, i64 } { i64 5, ptr $arr, i64 ${names.size} }")
+        globals.appendLine("@${q(e.llvmName)} = ${linkage(e.shared, e.hidden)}constant { i64, ptr, i64 } { i64 5, ptr $arr, i64 ${names.size} }")
     }
 
     private fun emitTypeInfo(c: ClassInfo) {
@@ -681,7 +711,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             i.properties.forEach { (name, f) -> if (!f.isAbstract && c.findProperty(name) === f && table.none { it.first == "get:$name" }) table += "get:$name" to f }
         }
         // A library class that the program never creates has methods without bodies; they stay out of the table.
-        table.removeAll { fnByInfo[it.second] == null && it.second.cSymbol == null }
+        table.removeAll { fnByInfo[it.second] == null && it.second.cSymbol == null && !it.second.external }
         var methods = "null"
         if (table.isNotEmpty()) {
             methods = "@${q(c.llvmName + ".m")}"
@@ -695,7 +725,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         }
         val kind = when (c.kind) { ClassKind.STRUCT -> 1; ClassKind.RECORD -> 2; ClassKind.VARIANT -> 3; else -> if ("Eq" in c.derives) 2 else 0 }
         val parent = c.parent?.let { "@${q(it.llvmName)}" } ?: "null"
-        globals.appendLine("$base = constant { ptr, ptr, i64, i64, ptr, ptr, ptr, i64, ptr } { ptr ${cstr(c.name)}, ptr $parent, i64 $kind, i64 $n, ptr $fnames, ptr $fdescs, ptr $methods, i64 ${table.size}, ptr $ifaces }")
+        globals.appendLine("$base = ${linkage(c.shared, c.hidden)}constant { ptr, ptr, i64, i64, ptr, ptr, ptr, i64, ptr } { ptr ${cstr(c.name)}, ptr $parent, i64 $kind, i64 $n, ptr $fnames, ptr $fdescs, ptr $methods, i64 ${table.size}, ptr $ifaces }")
     }
 
     // ── statements ────────────────────────────────────────────────────────

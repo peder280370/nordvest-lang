@@ -30,7 +30,8 @@
           "nv"
         ],
         "extensions": [
-          ".nv"
+          ".nv",
+          ".nvi"
         ],
         "configuration": "./language-configuration.json",
         "icon": {

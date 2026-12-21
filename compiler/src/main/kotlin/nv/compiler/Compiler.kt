@@ -146,11 +146,11 @@ object Compiler {
 
     /** The front half of the pipeline: parse, load what is imported, elaborate. */
     private class Front(val errors: MutableList<CompileError>, val dependencies: List<String>, val elab: Elaborator?, val program: nv.compiler.nir.Program?,
-        val main: SourceFile? = null)
+        val main: SourceFile? = null, val graph: Package.Graph? = null)
 
     private fun front(
         source: String, sourcePath: String, targetArch: String, testMode: Boolean, debugInfo: Boolean, analysis: nv.compiler.nir.Analysis?,
-        release: Boolean = false, contracts: String = "own", checked: Boolean = false,
+        release: Boolean = false, contracts: String = "own", checked: Boolean = false, alone: Boolean = false,
     ): Front {
         val errors = mutableListOf<CompileError>()
         val dependencies = mutableListOf<String>()
@@ -214,11 +214,19 @@ object Compiler {
             else "the package '${home.name}' does not list '$first' in its nv.pkg, so it cannot import '$name'; '$first' is in this build because another package depends on it. Add it to [dependencies] in ${home.file.path}"
         }
         elab.ownPackage = Packages.rootOf(sourcePath)
+        elab.unchecked = { file -> packageOf(file)?.built?.get("contracts") == "none" }
+        // A compiled package comes as a module of its own: the program links it and sets it up before its own globals.
+        val compiled = graph?.compiled.orEmpty().filter { !alone || it.root.path != elab.ownPackage }
+        elab.inits = compiled.map { Package.init(it.name) }
+        elab.program.linked = compiled.map { it.code.absolutePath }
+        elab.whole = compiled.flatMap { c -> c.dependencies.mapNotNull { d -> graph?.packages?.get(d.name) } }.filter { !it.compiled }.map { it.root.path }.toSet()
+        if (alone) { elab.alone = elab.ownPackage; elab.trace = false }
         elab.debugInfo = debugInfo
         elab.release = release
         elab.contracts = contracts
         elab.checked = checked
         elab.analysis = analysis
+        elab.clausesOfInterfaces = analysis?.everyFile == true
         elab.damaged = damaged
         elab.poisoned += undeclared
         val program = try { elab.run() } catch (e: nv.compiler.nir.ElabError) {
@@ -235,7 +243,42 @@ object Compiler {
             .filter { it.message != nv.compiler.nir.FOLLOWS_FROM_AN_ERROR }
             .filter { syntaxErrors == 0 || !damaged(it.file.ifEmpty { sourcePath }, it.span?.start?.line, damaged) }
             .map { located(it.message, it.file.ifEmpty { sourcePath }, it.span, it.cause) }
-        return Front(errors, dependencies, elab, program, main)
+        return Front(errors, dependencies, elab, program, main, graph)
+    }
+
+    /** A package compiled by itself: its code as one module, and its public declarations without bodies, a file for each module. */
+    sealed class PackageResult {
+        class Compiled(val llvmIr: String, val interfaces: Map<String, String>) : PackageResult()
+        class Failure(val errors: List<CompileError>) : PackageResult()
+    }
+
+    /**
+     * The package [pkg] as a compiled package (`nv pkg dist`, PLAN.txt M13). The module holds the
+     * package's own code: what it calls of the packages it depends on, it calls by symbol.
+     * With [contracts] `none` the clauses inside the package are not checked.
+     */
+    fun packageModule(pkg: Package, contracts: String = "own"): PackageResult {
+        val files = pkg.sources.walkTopDown().filter { it.isFile && it.name.endsWith(".nv") }.sortedBy { it.path }.toList()
+        // A file that imports every module of the package stands in for the program.
+        val entry = java.io.File(pkg.sources, ".dist.nv").path
+        val source = files.mapNotNull { pkg.moduleOf(it) }.joinToString("") { "import $it\n" }
+        val f = front(source, entry, detectHostArch(), testMode = false, debugInfo = false, analysis = null, contracts = contracts, alone = true)
+        val program = f.program; val elab = f.elab
+        if (f.errors.isNotEmpty() || program == null || elab == null) return PackageResult.Failure(inOrder(f.errors, entry))
+        return try {
+            val ir = LlvmEmitter(program).emit()
+            val interfaces = LinkedHashMap<String, String>()
+            for (file in files) {
+                val rel = file.relativeTo(pkg.sources).path.replace('\\', '/').removeSuffix(".nv") + nv.compiler.doc.Interface.EXT
+                interfaces[rel] = nv.compiler.doc.Interface.of(file.readText(), file.path, elab, "${pkg.moduleOf(file)}, of ${pkg.name} ${pkg.version}")
+                    ?: return PackageResult.Failure(listOf(CompileError("the file could not be read as a program", file.path, 0, 0, code = "internal")))
+            }
+            PackageResult.Compiled(ir, interfaces)
+        } catch (e: nv.compiler.nir.ElabError) {
+            PackageResult.Failure(inOrder(listOf(e.toCompileError(e.file?.ifEmpty { null } ?: entry)), entry))
+        } catch (e: IllegalStateException) {
+            PackageResult.Failure(listOf(CompileError(e.message ?: "internal compiler error", entry, 0, 0, code = "internal")))
+        }
     }
 
     private fun nv.compiler.nir.ElabError.toCompileError(path: String) = located(message ?: "error", path, span, this)

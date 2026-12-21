@@ -298,8 +298,8 @@ class LanguageService {
         val files = LinkedHashSet<String>()
         for (root in roots) java.io.File(root).walkTopDown()
             .onEnter { it.name !in SKIPPED && !(it.name.startsWith(".") && it.path != root) }
-            .filter { it.isFile && it.extension == "nv" }.forEach { files += it.path }
-        files += open.keys.filter { it.endsWith(".nv") }
+            .filter { it.isFile && (it.extension == "nv" || it.extension == "nvi") }.forEach { files += it.path }
+        files += open.keys.filter { it.endsWith(".nv") || it.endsWith(".nvi") }
         val wanted = query.lowercase()
         /** How far [name] is from [query]: 0 the same, 1 starts with it, 2 contains it, 3 has its letters in order; null not at all. */
         fun distance(name: String): Int? {

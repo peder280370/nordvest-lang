@@ -99,6 +99,12 @@ class ClassInfo(val name: String, val kind: ClassKind, val typeParams: List<Stri
     var isNewtype = false
     /** The package and module the type is declared in (`Elaborator.scopeOf`). */
     var home = ""
+    /** Its descriptor is in another module of the build. */
+    var external = false
+    /** A type of the library in a build of several modules: each defines the descriptor, whole, and the linker keeps one. */
+    var shared = false
+    /** Not to be seen outside the module: a type that a compiled package does not export. */
+    var hidden = false
     /** The type's name in symbols: with where it is declared, so two modules may each have a `Parser`. */
     val sym get() = if (home.isEmpty()) name else "$home.$name"
     val llvmName get() = "nv.T.$sym"
@@ -148,6 +154,9 @@ class ClassInfo(val name: String, val kind: ClassKind, val typeParams: List<Stri
 class EnumInfo(val name: String, val cases: List<String>, @Suppress("unused") val rawType: Ty?, val decl: Decl?) {
     val rawValues = mutableListOf<Expr?>()
     var home = ""
+    var external = false
+    var shared = false
+    var hidden = false
     val llvmName get() = "nv.E." + (if (home.isEmpty()) name else "$home.$name")
     override fun toString() = name
 }
@@ -156,7 +165,7 @@ class ParamInfo(val name: String, var ty: Ty, val default: Expr?, val variadic: 
 
 class FnInfo(
     val name: String,
-    val llvmName: String,
+    var llvmName: String,
     val typeParams: List<String>,
     val params: List<ParamInfo>,
     var ret: Ty,
@@ -180,6 +189,10 @@ class FnInfo(
     /** For a function without a body that states a contract: the C function itself, which this one checks and calls. */
     var unchecked: FnInfo? = null
     var testName: String? = null
+    /** Its body is in another module of the build: a compiled package's, or in a package's own module the program's. Called by its symbol. */
+    var external = false
+    /** Not to be seen outside the module it is emitted in: what a compiled package does not export, and its copies of the library's code. */
+    var hidden = false
     val hasSelf get() = owner != null && !isStatic
     /** Hidden descriptor parameters: one per type parameter of the function. */
     @Suppress("unused") val descParams get() = typeParams

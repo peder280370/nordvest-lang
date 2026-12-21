@@ -88,7 +88,7 @@ Each is designed afresh as classes in the style of the existing library, with do
 
 `nv` is the build tool and `nv.pkg` a declarative file; versions are stated there and never in an import. `PLAN.txt` decision D21 gives the reasons. A package from git is still its source.
 
-**M13 Compiled packages.** A library handed over without its source, for those whose source is what they sell. Not started; it follows dependencies from git, which give it naming, fetching and `nv.lock`. The code of such a package is the compiler's LLVM text, one file for every platform, beside an interface without bodies.
+**M13 Compiled packages.** A library handed over without its source, for those whose source is what they sell. The first three steps run on macOS: `nv pkg dist` writes the package, and a program builds, runs, is checked and is proved against it (`IMPL.txt`, TOOLS). Left: Linux and Windows, the zip and its signature, and keeping the compiled code between builds. It follows dependencies from git, which give it naming, fetching and `nv.lock`. The code of such a package is the compiler's LLVM text, one file for every platform, beside an interface without bodies.
 
 | Step | What it adds |
 |---|---|
@@ -97,7 +97,7 @@ Each is designed afresh as classes in the style of the existing library, with do
 | The compiled package | A directory of `nv.pkg`, the licence, the interface and the code, with a number for the layouts it assumes, so that `nv` refuses one it does not fit. |
 | `nv pkg dist` | Writes that directory and a zip of it, of one package or several; a signature. |
 
-`PLAN.txt` decisions D24 and D25 say what was decided and what was tried.
+`PLAN.txt` decisions D24, D25 and D27 say what was decided and what was tried.
 
 ## Where the implementation departs from the plan
 

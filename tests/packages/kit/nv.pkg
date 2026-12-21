@@ -1,0 +1,7 @@
+name = "kit"
+version = "0.3.0"
+description = "One of everything a compiled package can export"
+license = "MIT"
+
+[dependencies]
+numbers = { path = "../numbers" }

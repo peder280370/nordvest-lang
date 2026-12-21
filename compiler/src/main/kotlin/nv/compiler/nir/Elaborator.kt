@@ -61,6 +61,25 @@ class Elaborator(
     var refuseImport: (name: String, from: String) -> String? = { _, _ -> null }
     /** The root of the package the program belongs to; null for a file in no package. */
     var ownPackage: String? = null
+    /**
+     * Set to compile one package as a module of its own (`nv pkg dist`): its root. The module then
+     * holds the package's code and nothing of the packages it depends on, which it calls by symbol.
+     */
+    var alone: String? = null
+    /** Whether a panic says where it happened; as the build is (not in a release) unless set. A compiled package keeps no names. */
+    var trace: Boolean? = null
+    /** The set-up functions of the compiled packages this program links; with any, the build has several modules. */
+    var inits: List<String> = emptyList()
+    /**
+     * For `nv prove`, which builds nothing: the functions of an interface file are elaborated like any
+     * other, so that the types in their clauses are known. A proof about a caller reasons from them.
+     */
+    var clausesOfInterfaces = false
+    /** The roots of the packages from source that a compiled package of the build depends on. */
+    var whole: Set<String> = emptySet()
+
+    /** A file of declarations without bodies: the interface of a compiled package. What it declares is in the package's code. */
+    internal fun compiledFile(file: String?) = file != null && file.endsWith(".nvi")
     internal val dependencyFiles = HashMap<String, Boolean>()
     /** Set to collect types and name uses of the main file. */
     var analysis: Analysis? = null
@@ -184,7 +203,7 @@ class Elaborator(
     internal val enumCases = HashMap<String, MutableList<EnumInfo>>()
     internal val modules = HashMap<String, HashMap<String, Any>>()     // module alias → name → FnInfo | Global | ClassInfo
     internal val loadedModules = HashSet<String>()
-    internal val fileOf = HashMap<Any, String>()
+    internal val fileOf = LinkedHashMap<Any, String>()
     internal val pending = ArrayDeque<FnInfo>()
     internal val initBlocks = HashMap<ClassInfo, MutableList<InitBlock>>()
     internal val delegations = HashMap<ClassInfo, List<Pair<TypeNode, Expr>>>()
@@ -232,8 +251,9 @@ class Elaborator(
         program.testMode = testMode
         program.targetArch = targetArch
         program.debugInfo = debugInfo
-        program.trace = !release
+        program.trace = trace ?: !release
         program.checked = checked
+        alone?.let { root -> program.packageTag = (nv.compiler.Packages.of(java.io.File(root, nv.compiler.Package.FILE))?.name ?: "p").replace(Regex("[^A-Za-z0-9_]"), "_") }
         guard(null) { loadLibrary("core") }
         for (f in files) guard(f.span) { declareFile(f, library = false) }
         checkOverrides()
@@ -244,14 +264,111 @@ class Elaborator(
         fns.anywhere("main")?.let { m -> if (fileOf[m] != null && m in userFns) program.main = m }
         if (testMode) program.tests += userFns.filter { it.isTest }
         while (pending.isNotEmpty()) force(pending.removeFirst())
+        if (alone != null || inits.isNotEmpty()) severalModules()
         // A test binary runs the @test functions: main() is checked like any function but left out.
         if (testMode) program.main?.let { m -> program.fns.removeAll { it.info === m }; program.main = null }
         else program.fns.removeAll { it.info in checkedFns }
         program.classes += classes.values.distinct()
         program.enums += enums.values.distinct()
         program.globals += globals.values.distinct()
+        alone?.let { leaveOnly(it) }
         Purity(this).check()
         return program
+    }
+
+    private fun library(file: String?) = file == null || file.startsWith("<")
+
+    /** Whether the compiled package that [file] is the interface of was built without its checks. */
+    var unchecked: (file: String) -> Boolean = { false }
+
+    /**
+     * A function of a compiled package that states `requires`, where the package was built without
+     * checks: the program checks them itself, in a function of its own that then calls the
+     * package's. So the vendor's inner loops pay for no check, and a caller's mistake is still
+     * caught, unless the program is built for release. True when [f] has become that function.
+     */
+    private fun atBoundary(f: FnInfo): Boolean {
+        if (f.unchecked != null) return true
+        val d = f.decl
+        val file = fileOf[f] ?: return false
+        val stated = when (d) { is FunctionDecl -> d.requires.isNotEmpty(); is Ctor -> classRequires(d.cls).isNotEmpty(); else -> false }
+        if (!stated || release || contracts == "none" || !unchecked(file)) return false
+        val theirs = FnInfo(f.name, f.llvmName, f.typeParams, f.params, f.ret, f.owner, d)
+        theirs.isStatic = f.isStatic; theirs.throws = f.throws; theirs.isSequence = f.isSequence; theirs.isPure = f.isPure
+        theirs.external = true; theirs.elaborated = true
+        fileOf[theirs] = file
+        f.unchecked = theirs
+        f.llvmName = f.llvmName + ".checked"
+        return true
+    }
+
+    /**
+     * A build of several modules, each compiled by itself: a type of the library that two of them use
+     * has a descriptor in both, and the linker keeps one. So each is written whole, with every
+     * method, whatever this module happens to call (as C++ does with an inline function).
+     */
+    private fun severalModules() {
+        program.modules = true
+        program.inits = inits
+        for (c in classes.values.toList()) if (library(fileOf[c]) && !c.external) { c.shared = true; needClass(c) }
+        for (e in enums.values) if (library(fileOf[e])) e.shared = true
+        // A package by itself is all of its functions, called here or not: who will call them is not known.
+        // So is a package from source that a compiled package depends on, whose code calls into it.
+        val all = whole + setOfNotNull(alone)
+        if (all.isNotEmpty()) for (x in fileOf.keys.toList()) {
+            val file = fileOf[x] ?: continue
+            if (library(file) || compiledFile(file) || nv.compiler.Packages.rootOf(file) !in all) continue
+            when (x) { is FnInfo -> if (x !in checkedFns) need(x); is ClassInfo -> { needClass(x); ctors[x]?.let { need(it) } } }
+        }
+        while (pending.isNotEmpty()) force(pending.removeFirst())
+    }
+
+    /** Whether a program that uses the package may name the function: what its interface file lists and its module exports. */
+    internal fun exported(f: FnInfo): Boolean {
+        val owner = f.owner
+        if (owner != null && !exported(owner)) return false
+        val d = f.decl.let { if (it is ExtFn) it.decl else it }
+        return when (d) {
+            is FunctionDecl -> d.visibility == Visibility.PUBLIC || owner?.kind == ClassKind.INTERFACE
+            is FunctionSignatureDecl -> d.visibility == Visibility.PUBLIC || owner?.kind == ClassKind.INTERFACE
+            is ComputedPropertyDecl -> d.visibility == Visibility.PUBLIC || owner?.kind == ClassKind.INTERFACE || d.annotations.any { it.name == "model" }
+            is SubscriptDecl -> d.visibility == Visibility.PUBLIC
+            is Ctor -> true
+            is SetterBlock, is LazyGetter, is Forwarder, is ConfigLoader -> owner != null
+            else -> false
+        }
+    }
+    internal fun exported(c: ClassInfo) = visibilityOf(c) == Visibility.PUBLIC
+    internal fun exported(e: EnumInfo) = (e.decl as? EnumDecl)?.visibility == Visibility.PUBLIC
+
+    /**
+     * Makes the program the module of the package at [root] and nothing else. The functions of the
+     * packages it depends on are left out and called by their symbols: the program that links this
+     * module has them, from source or from a module of their own. What the package does not export,
+     * and its copies of the library's functions, are hidden from the linker.
+     */
+    private fun leaveOnly(root: String) {
+        fun own(file: String?) = file != null && !library(file) && nv.compiler.Packages.rootOf(file) == root
+        val name = nv.compiler.Packages.of(java.io.File(root, nv.compiler.Package.FILE))?.name ?: java.io.File(root).name
+        program.packageInit = nv.compiler.Package.init(name)
+        program.main = null
+        program.fns.removeAll { fn ->
+            val file = fileOf[fn.info] ?: fn.writtenIn ?: fn.file
+            when {
+                library(file) -> { fn.info.hidden = true; false }
+                own(file) -> { fn.info.hidden = !exported(fn.info); false }
+                else -> { fn.info.external = true; true }
+            }
+        }
+        for (c in program.classes) { val file = fileOf[c]; if (library(file)) continue; if (own(file)) c.hidden = !exported(c) else c.external = true }
+        for (e in program.enums) { val file = fileOf[e]; if (library(file)) continue; if (own(file)) e.hidden = !exported(e) else e.external = true }
+        val mine = HashSet<Global>()
+        for ((g, d, file) in globalDecls) {
+            if (!own(file)) { g.external = true; continue }
+            mine += g
+            g.hidden = when (d) { is LetDecl -> d.visibility; is VarDecl -> d.visibility; else -> Visibility.FILE_PRIVATE } != Visibility.PUBLIC
+        }
+        program.globalInit = program.globalInit.filter { it !is SAssignGlobal || it.g in mine }
     }
 
     /**
@@ -322,6 +439,7 @@ class Elaborator(
     /** Elaborate a function body if that has not happened yet. */
     internal fun force(f: FnInfo) {
         if (f.elaborated || f.inProgress || f.isAbstract || f.cSymbol != null) return
+        if (compiledFile(fileOf[f]) && !clausesOfInterfaces && !atBoundary(f)) { f.external = true; f.elaborated = true; return }
         f.inProgress = true
         val savedCtx = if (::cur.isInitialized) cur else null
         val savedFile = currentFile
@@ -428,7 +546,7 @@ class Elaborator(
         val newClasses = mutableListOf<ClassInfo>()
         fun cls(name: String, kind: ClassKind, tps: List<TypeParam>, d: Decl, anns: List<Annotation>): ClassInfo {
             if (!library && classes[name]?.let { fileOf[it] == currentFile } == true) err("type '$name' is declared twice", d.span)
-            val ci = ClassInfo(name, kind, tps.map { it.name }, d).also { it.home = scopeOf(currentFile) }
+            val ci = ClassInfo(name, kind, tps.map { it.name }, d).also { it.home = scopeOf(currentFile); it.external = compiledFile(currentFile) }
             ci.annotations = anns
             for (a in anns) if (a.name == "derive") for (arg in a.args) {
                 val n = (arg.value as? AnnotationIdentValue)?.name?.text ?: (arg.value as? AnnotationStrValue)?.value ?: continue
@@ -447,7 +565,7 @@ class Elaborator(
                 is SealedClassDecl -> {
                     val base = cls(d.name, ClassKind.SEALED, d.typeParams, d, d.annotations)
                     for (v in d.variants) {
-                        val vi = ClassInfo(v.name, ClassKind.VARIANT, base.typeParams, d).also { it.home = scopeOf(currentFile) }
+                        val vi = ClassInfo(v.name, ClassKind.VARIANT, base.typeParams, d).also { it.home = scopeOf(currentFile); it.external = compiledFile(currentFile) }
                         vi.parent = base; base.variants += vi; base.subclasses += vi
                         classes[v.name] = vi; table[v.name] = vi; fileOf[vi] = currentFile
                     }
@@ -456,12 +574,12 @@ class Elaborator(
                     if (d.cases.any { it.associatedParams.isNotEmpty() }) {
                         val base = cls(d.name, ClassKind.SEALED, emptyList(), d, d.annotations)
                         for (c in d.cases) {
-                            val vi = ClassInfo(c.name, ClassKind.VARIANT, emptyList(), d).also { it.home = scopeOf(currentFile) }
+                            val vi = ClassInfo(c.name, ClassKind.VARIANT, emptyList(), d).also { it.home = scopeOf(currentFile); it.external = compiledFile(currentFile) }
                             vi.parent = base; base.variants += vi; base.subclasses += vi
                             classes[c.name] = vi; table[c.name] = vi; fileOf[vi] = currentFile
                         }
                     } else {
-                        val ei = EnumInfo(d.name, d.cases.map { it.name }, null, d).also { it.home = scopeOf(currentFile) }
+                        val ei = EnumInfo(d.name, d.cases.map { it.name }, null, d).also { it.home = scopeOf(currentFile); it.external = compiledFile(currentFile) }
                         d.cases.forEach { ei.rawValues += it.rawValue }
                         enums[d.name] = ei; table[d.name] = ei
                         for (c in d.cases) enumCases.getOrPut(c.name) { mutableListOf() } += ei
@@ -507,11 +625,13 @@ class Elaborator(
 
     private fun declareGlobal(name: String, ann: TypeNode?, d: Decl, table: HashMap<String, Any>) {
         val g = Global(symbol("", name).removePrefix("."), if (ann != null) resolveType(ann, emptySet()) else meta(), name)
+        g.external = compiledFile(currentFile)
         globals[name] = g; table[name] = g
         globalDecls += Triple(g, d, currentFile)
     }
 
     private fun declareExamples(of: String, examples: List<Example>) {
+        if (compiledFile(currentFile)) return      // the package's own tests ran them
         for (x in examples) declareChecked("example of $of", "example of $of (line ${x.span.start.line})", Checked(x.span, of, x, null))
     }
 
@@ -529,7 +649,7 @@ class Elaborator(
 
     internal fun declareFn(
         name: String, anns: List<Annotation>, tps: List<TypeParam>, params: List<Param>, ret: TypeNode?, throws: TypeNode?,
-        decl: Any, owner: ClassInfo?, library: Boolean,
+        decl: Any, owner: ClassInfo?, library: Boolean, on: String? = null,
     ): FnInfo {
         val tpNames = tps.map { it.name }
         val scope = tpNames.toSet() + (owner?.typeParams ?: emptyList())
@@ -542,6 +662,8 @@ class Elaborator(
             owner != null && anns.any { it.name == "static" } -> "nv.s.${owner.sym}.$name"
             owner != null -> "nv.m.${owner.sym}.$name"
             name == "main" && !library -> "nv.user.main"
+            // What is added to a type carries the type, so `show` on two types in one file are two names whatever else the file has.
+            on != null -> symbol("nv.f", on.replace(Regex("[^A-Za-z0-9_]"), "_") + "." + name)
             else -> symbol("nv.f", name)
         }
         val f = FnInfo(name, llvm, tpNames, ps, rt, owner, decl)
@@ -586,7 +708,7 @@ class Elaborator(
                     ci.methods.getOrPut(m.name) { mutableListOf() }.add(0, f)
                     if (!library) userFns += f
                 } else {
-                    val f = declareFn(m.name, m.annotations, m.typeParams, m.params, m.returnType, m.throwsType, ExtFn(m, key), null, library)
+                    val f = declareFn(m.name, m.annotations, m.typeParams, m.params, m.returnType, m.throwsType, ExtFn(m, key), null, library, key)
                     extMethods.getOrPut(key) { HashMap() }[m.name] = f
                     if (!library) userFns += f
                 }
@@ -598,7 +720,7 @@ class Elaborator(
                     if (isModel(f)) f.isPure = true
                     if (!library) userFns += f
                 } else {
-                    val f = FnInfo(m.name, symbol("nv.f", m.name), emptyList(), emptyList(), resolveType(m.returnType, emptySet()), null, ExtFn(m, key))
+                    val f = FnInfo(m.name, symbol("nv.f", key.replace(Regex("[^A-Za-z0-9_]"), "_") + "." + m.name), emptyList(), emptyList(), resolveType(m.returnType, emptySet()), null, ExtFn(m, key))
                     fileOf[f] = currentFile
                     extProps.getOrPut(key) { HashMap() }[m.name] = f
                     if (!library) userFns += f
@@ -639,12 +761,16 @@ class Elaborator(
             val st = resolveType(s, scope).head() as? TClass ?: continue
             fillClass(st.info)
             if (st.info.kind == ClassKind.INTERFACE) ci.interfaces += st.info
-            else { if (ci.parent != null) err("'${ci.name}' has more than one superclass", s.span); ci.parent = st.info; st.info.subclasses += ci }
+            else {
+                if (ci.parent != null) err("'${ci.name}' has more than one superclass", s.span)
+                // The package's code calls the methods of its class directly, as it was compiled with no subclass in sight.
+                if (st.info.external && !ci.external) err("'${ci.name}' cannot extend '${st.info.name}': a class of a compiled package is not open to subclasses; implement an interface of the package, or hold a '${st.info.name}' in a field", s.span)
+                ci.parent = st.info; st.info.subclasses += ci
+            }
         }
         val parent = ci.parent
         if (parent != null) ci.fields += parent.fields
         else for (tp in ci.typeParams) ci.fields += FieldInfo("$$tp", TRaw, false, null, false).also { it.hidden = true }
-        delegations[ci]?.forEachIndexed { i, _ -> ci.fields += FieldInfo("\$by.$i", TAny, false, null, false).also { it.hidden = true } }
         val ctorPs = mutableListOf<ParamInfo>()
         fun addCtorParam(p: ConstructorParam, mutable: Boolean) {
             val ty = resolveType(p.type, scope)
@@ -664,6 +790,8 @@ class Elaborator(
         }
         if (d is SealedClassDecl || (d is EnumDecl && ci.kind == ClassKind.SEALED)) for (v in ci.variants) fillClass(v)
         ci.ctorParamCount = ctorPs.size
+        // After the constructor's parameters, so that an interface file can give the slot as a field of its body.
+        delegations[ci]?.forEachIndexed { i, _ -> ci.fields += FieldInfo("\$by.$i", TAny, false, null, false).also { it.hidden = true } }
         val inits = mutableListOf<InitBlock>()
         val bodyFields = HashSet<String>()
         for (m in members) when (m) {
