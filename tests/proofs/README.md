@@ -63,6 +63,7 @@ and `Set` to be proved from its body, and on `stdlib/std/bytes.nv` and
 | `data_record_methods` | a record with pure methods, an enum | automatic |
 | `arr_build_push` | an array built with `push`; a nullable result; a `bool` result against a `∀` | automatic |
 | `lib_model_client` | `Queue`, `Stack` and `Set` of the library through their `model` and contracts | automatic |
+| `extern_contract` | a function declared without a body, known by its `ensures result == …` | automatic |
 
 ## What the emitter must do, learned here
 
@@ -144,6 +145,10 @@ on in `lakefile.toml`. Emitted Lean can therefore stay close to the source.
 25. `requires p` in a class body is a hypothesis of `C.Impl.new.spec`: a new
     object meets the invariant given what the constructor requires. A
     constructor parameter left to its default is the default's value.
+26. A function declared without a body (`@extern`, and so the interface of a
+    compiled package) is the right-hand side of its `ensures result == …`,
+    as a library function is, and is listed as trusted. Without that clause
+    it has no model.
 
 ## Open questions
 

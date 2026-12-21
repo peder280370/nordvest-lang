@@ -378,7 +378,7 @@ class Elaborator(
                         // The declared function becomes the checks around a call of a twin that is the C function.
                         if (f.typeParams.isNotEmpty()) err("a generic @extern function cannot have requires or ensures clauses yet", d.span)
                         val twin = FnInfo(f.name, f.llvmName + ".unchecked", f.typeParams, f.params, f.ret, null, d)
-                        twin.cSymbol = f.cSymbol; twin.foreignAbi = f.foreignAbi; twin.throws = f.throws
+                        twin.cSymbol = f.cSymbol; twin.foreignAbi = f.foreignAbi; twin.throws = f.throws; twin.isPure = f.isPure
                         fileOf[twin] = currentFile
                         f.cSymbol = null; f.unchecked = twin
                     }

@@ -24,6 +24,19 @@ class PureFunctionTest : NvCompilerTestBase() {
         assertEquals("3", run("fn main()\n    let pure = 3\n    print(pure)\n"))
     }
 
+    @Test fun `a pure extern function keeps its purity when it has a contract`() {
+        assertEquals("1", run("""
+@extern(fn: "nv_arr_index_of_i64")
+pure fn position(list: [int], item: int) → int
+    requires list.length > 0
+pure fn second(list: [int]) → int
+    requires list.length > 1
+    → position(list, list[1])
+fn main()
+    print(second([7, 8, 9]))
+"""))
+    }
+
     @Test fun `printing is an effect`() = rejects("'f' is declared pure, but it prints", """
 pure fn f(x: int) → int
     print(x)

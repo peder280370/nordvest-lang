@@ -357,14 +357,20 @@ M12 Projects and packages
        nv.pkg, and `import geometry.shapes` finds it. No versions yet;
        this is enough to split a program into packages and to develop
        two side by side.
-    4. NEXT. Dependencies by version, from git: a URL and a minimum
-       version, fetched from the tag of that name into a per-user cache.
-       Resolution by minimal version selection, checksums in nv.sum, and
-       `nv pkg add`, `install` and `list` rewritten on top of it.
-       This is the first of two steps decided on 2026-12-20: packages as
-       source from git now, compiled packages afterwards (M13, D24). The
-       nv.pkg syntax, the cache and nv.sum of this step are to leave
-       room for a dependency that arrives compiled.
+    4. NEXT. Dependencies from git (D21 as amended 2026-12-21, D25):
+       `pdf = { git = "<url>", version = "0.1.0", dir = "pdf" }`,
+       fetched with the `git` command from the tag `v0.1.0` (or
+       `pdf/v0.1.0` with `dir`) into a per-user cache. A dependency by
+       path that stays inside the fetched repository is read at the
+       same commit; one that leaves it is an error. Resolution by
+       minimal version selection. `nv.lock`, written by `nv pkg
+       install`, has a row for every package of the graph (name,
+       version, source, commit, hash of the file tree, licence); a
+       build that does not agree with it fails. `license` in nv.pkg,
+       `nv pkg licenses`, and the rows of nv.lock carried in the built
+       program. A module of a package that nv.pkg does not list is
+       refused (F10). The line of nv.pkg, the cache and nv.lock are
+       the same for a package that arrives compiled (M13).
     5. The toolchain version: `nv = "0.3"` in nv.pkg is the oldest
        compiler the package builds with, and so the oldest library.
        `@since` and `@deprecated` on library declarations, so that the
@@ -387,33 +393,47 @@ M12 Projects and packages
        this evaluation and a decision on each item.
 
 M13 Compiled packages
-    A library handed over without its source (D24): the second of the
-    two steps decided on 2026-12-20, after M12 step 4. Not started. In
-    this order:
-    1. Separate compilation. A package is compiled by itself to an
-       object file and linked, where today the program and everything
-       it imports are one LLVM module (the gap left by M5). Source
-       packages gain a cache of compiled packages from it, which is
-       reason enough to do it first.
-    2. The interface file. The public declarations of a package with
-       their types, contracts, models and doc comments and no bodies,
-       written by the compiler (`nv outline --pub` prints nearly this).
-       A client is compiled, edited and proved against it alone.
-    3. The binary interface. Object headers, the layouts of arrays and
-       maps, type descriptors, method tables, how a `T?` is held and
-       the runtime's functions: fixed from one compiler to the next,
-       or given a version so that `nv` refuses a library built for a
-       compiler it does not fit. Decided before anyone ships against
-       it.
-    4. The package. An archive of nv.pkg, the interface and the
-       compiled code for each platform the vendor builds for; a
-       command that makes it; a line of nv.pkg that depends on it by
-       version, fetched and checked as a source package is.
+    A library handed over without its source (D24, D25), after M12
+    step 4. Not started; the experiments of 2026-12-21 (D24) showed
+    each step possible on flate, pdf and pdftext. In this order:
+    1. Separate compilation. A package is emitted as an LLVM module of
+       its own, where today the program and everything it imports are
+       one. It takes: symbol names made of package, module and name,
+       with no counter that other code moves; an init function for
+       each package, which registers its globals with the collector
+       and is called in the order of the dependencies; library
+       functions and type descriptors emitted `linkonce_odr`, so that
+       the copies of two modules become one at link; a build that is
+       optimised and keeps `requires`. An ordinary build links the
+       objects; `--release` adds `-flto` (or joins the modules itself
+       where the linker has none).
+    2. The interface. The public declarations of a package with their
+       types, contracts, models and doc comments and no bodies, as
+       Nordvest source that the compiler writes. It needs a method
+       without a body in a class, a type marked as defined in the
+       package's code, and the Nordvest calling convention for such a
+       symbol. Of a type it lists the public fields with the slot of
+       each and the number of slots, and nothing of the private ones.
+       A client is compiled, edited and proved against it alone; the
+       `requires` of what it exports are checked in the client's code.
+    3. The compiled package: a directory of nv.pkg (generated: the
+       exact version and interface hash of each dependency, the
+       compiler, an ABI number, how it was built), the licence,
+       `interface/` and `code/`. `code/any.ll` is the emitter's text,
+       not optimised; functions with `@asm` in a file for each
+       architecture, a package with `@if` a file for each target; C
+       from `@c` as objects for each target or as source, by the
+       vendor's choice. `nv` refuses an ABI number it does not fit.
+       Private names are taken out of the type descriptors.
+    4. `nv pkg dist` writes `dist/<name>-<version>/` and a zip of it
+       with the same bytes on every run; with several packages the zip
+       holds a directory for each and an index. A dependency by `url`,
+       and a signature (Ed25519) checked against the key on the
+       dependency's line.
     Finished when a package built on one machine, without its source,
     is depended on by version from another, and the program builds,
     runs, passes its tests and has its contracts with the library
     proved, on macOS and Linux.
-
 
 6. DESIGN DECISIONS
 --------------------------------------------------------------------------------
@@ -642,6 +662,34 @@ D21 Projects, packages and versions. PROPOSED 2026-12-19, not implemented
     Open: how a package states the C libraries it links; whether a single file
     without nv.pkg may name its dependencies in a comment at its top;
     private git hosts and credentials.
+    Amended 2026-12-21, before step 4 of M12 (with D25):
+      - A dependency is a directory, however it arrives, and its line
+        is the same for source and for a compiled package:
+        `name = { path = "…" }` or
+        `name = { git = "<url>", version = "1.2.0", dir = "<path>" }`.
+        `name = "1.2.0"` alone is gone: without a registry it names no
+        place. Fetching is the `git` command's, so any host works and
+        the credentials are the user's own; none is ever in nv.pkg.
+      - The tag of version 1.2.0 is `v1.2.0`, and `<dir>/v1.2.0` for a
+        package in a directory of a repository that holds several, as
+        nordvest-projects does. A dependency by path that stays inside
+        a fetched repository is read at the same commit; one that
+        leaves it is an error.
+      - One name is one package in a build: the same name from two
+        sources is an error that names both, unless the two trees
+        have the same hash.
+      - nv.lock replaces nv.sum. Minimal version selection still
+        chooses; the file records what was chosen and verifies it: a
+        row for each package of the graph with its version, source,
+        commit, the SHA-256 of its file tree (the sorted paths and
+        their bytes, so a checkout and an archive agree) and licence.
+        A tag can be moved and the whole list is nowhere else, which
+        is what the file is for. A build that does not agree with it
+        fails until `nv pkg install` has written it again.
+      - `license` in nv.pkg is an SPDX identifier, and `nv pkg
+        licenses` lists the graph's. The rows of nv.lock are carried
+        in the built program, and `nv pkg list --of <binary>` prints
+        them.
 
 D22 Where a contract can stand. DECIDED and implemented 2026-12-19,
     found while writing std.bytes. A clause opens a body, and every body
@@ -720,7 +768,8 @@ D23 Building and filling collections. PROPOSED 2026-12-20, nothing
 
 D24 Compiled packages. REQUIRED, stated 2026-12-20; the order of work
     decided the same day (versions from git first, M12 step 4; then
-    this, M13); no design decided, nothing implemented. A company that has written a library must be
+    this, M13); the design decided 2026-12-21, at the end of this
+    entry, where it replaces what stands before it; nothing implemented. A company that has written a library must be
     able to sell its use without handing over the source: distribution
     as source from git (D21) cannot be the only way. Wanted: a package
     in compiled form, with an interface that says what it exports.
@@ -753,6 +802,77 @@ D24 Compiled packages. REQUIRED, stated 2026-12-20; the order of work
     How such a package is named in nv.pkg, fetched and verified follows
     what M12 step 4 builds for source packages, which is why that step
     comes first.
+    Decided 2026-12-21:
+      - The code of a compiled package is the emitter's LLVM text, not
+        object code for each platform: one file that the client's
+        Clang compiles, as it compiles the program. The emitter's
+        text names no target, the client keeps its own optimisation
+        level and processor, and a vendor builds on one machine. The
+        risk is that LLVM text carries no promise between versions;
+        every build already rests on it, and a vendor can emit again.
+        It must not be run through LLVM's optimiser before it ships.
+        It is easier to read back than machine code: enough for "no
+        source handed over", not against reverse engineering.
+      - What is fixed in that text (object headers, arrays, `T?`, the
+        runtime's functions) has a number, the ABI, written into the
+        package; `nv` refuses one it does not fit. No promise that it
+        stays.
+      - Which checks run. The `requires` of an exported declaration
+        are in the interface and are compiled into the client, so the
+        client's flags decide them, as for source. The checks inside
+        the library are the vendor's: `nv pkg dist` keeps `requires`
+        (the default), leaves all out (`--contracts none`), or ships
+        both and the client's `--release` chooses. The interface says
+        which. `nv prove` reads contracts and never checks, so it is
+        untouched; a function whose contract has no
+        `ensures result == …` cannot be reasoned with, and `nv pkg
+        dist` lists those. The level a vendor claims (trusted, tested,
+        proved; ADR-005) is stated in the interface and rests on the
+        vendor's signature.
+      - Private fields. The interface lists the public fields of a
+        type with their slots, and its number of slots; private
+        fields have neither name nor type there (as in a .NET
+        reference assembly). Every field is one word and the
+        collector needs no map, so a client needs no more. To verify:
+        whether a client ever needs the size of a struct, and how a
+        client's class extends one of the library's.
+      - A compiled package records the exact version and interface
+        hash of each dependency it was built against; minimal version
+        selection is free only among source packages.
+      - Several packages in one zip: a directory for each, as a
+        repository holds several, and an index. The line of nv.pkg
+        names one with `dir`, and a path between two of them stays
+        inside the zip.
+    Tried 2026-12-21 on macOS arm64, by hand and by script, nothing of
+    it in the compiler: the module of pdftext split into four (std,
+    flate, pdf, pdftext), compiled apart and linked, prints what the
+    one module prints. Without inlining across packages a call for
+    each pixel was 10% slower and nothing else measurably so; `-flto`
+    took it back. The same text compiled for Linux and Windows on
+    x86_64 and arm64 (not linked there). A client was checked, built,
+    run and proved against hand-written interfaces of flate alone,
+    `@extern` declarations with their contracts. Clang needs 0.4 s
+    for all of pdftext, so build time is no reason for any of it.
+    What stood in the way is M13 step 1 and 2.
+
+D25 Linking, licences and selling. DECIDED 2026-12-21.
+    Nordvest packages are linked statically, always: one runtime and
+    one heap in a process, which two shared libraries with a runtime
+    each would break; no binary interface to keep for ever; one file
+    to ship. A shared library stays what it is, foreign C through
+    `@extern(lib:)`. The price is that the licence of every package
+    reaches the program, which is why nv.lock and `nv pkg licenses`
+    name them all.
+    Selling a library is outside the compiler and `nv pkg`. Who may
+    fetch a package is for the git host or the URL to say, by the
+    user's credentials; whether it is the vendor's is the hash and the
+    signature; a licence checked when the program runs is the
+    library's own code (a signed token, JWT with Ed25519, is the form
+    to recommend). Declined: a zip that a key decrypts (once open it
+    is open, and one leaked key opens it for all) and a licence server
+    asked during a build (the compiler is open and can be changed, and
+    the build would need the network). Proposed, not decided: Ed25519
+    in the library. Later: OCI registries as a source.
 
 
 7. OPEN FINDINGS
@@ -825,6 +945,24 @@ F14 The pdf package reads simple fonts as WinAnsiEncoding whatever
     without a ToUnicode map give nothing (Japanese, Korean). Listed in
     the package's README; here because the package is this plan's test
     of M12.
+
+Found 2026-12-21, writing the test programs of the experiments in D24:
+
+F15 A quantifier in an interpolation, `"{∑ x ∈ xs: x}"`, is the error
+    "unexpected text of a string; expected an expression": the `:` is
+    taken for something else. Make it work, or say to use a `let`.
+F16 An error in a file of another package is shown with a line of the
+    program's own file under it, and some errors print their line and
+    marks more than once (`not-nullable`).
+F17 A loop that calls a function, even a small pure one of the same
+    file, keeps its bounds checks (`hoistPlan` rules out a loop that
+    calls anything) and is not vectorised: 1.35 ns for a pixel where
+    the arithmetic is three multiplications. It matters more to fast
+    code than anything about packages.
+F18 `nv build --release --contracts own` has no checks: there is no
+    build that is optimised and keeps `requires`. Needed by M13.
+F19 CLAUDE.md shows `parseInt(s)?`, but `parseInt` gives an int (0
+    for what is no number) and `?` is refused there.
 
 Fixed on the day and listed in IMPL.txt, for the record of what the three
 packages turned up: a field named `e` lost to the constant with no error

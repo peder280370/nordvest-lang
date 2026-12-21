@@ -753,7 +753,13 @@ internal class LeanEmitter(
      */
     private fun library(info: FnInfo, span: SourceSpan): String {
         libraryDefs[info]?.let { return it }
-        val decl = info.decl as? FunctionDecl ?: no("'${info.name}' has no model in Lean yet", span)
+        // A declaration without a body (`@extern`, an interface) has its contract and nothing else.
+        val decl = when (val d = info.decl) {
+            is FunctionDecl -> d
+            is FunctionSignatureDecl -> FunctionDecl(d.span, null, d.annotations, d.visibility, d.name, d.typeParams, d.params,
+                d.returnType, d.throwsType, emptyList(), d.requires, d.ensures)
+            else -> no("'${info.name}' has no model in Lean yet", span)
+        }
         val path = elab.fileOf[info] ?: no("'${info.name}' has no model in Lean yet", span)
         val eq = decl.ensures.map { it.condition }.firstNotNullOfOrNull { c ->
             val b = (if (c is ParenExpr) c.inner else c) as? BinaryExpr
@@ -767,7 +773,7 @@ internal class LeanEmitter(
             val ret = decl.returnType?.let { leanType(it) } ?: "Unit"
             // Without an equation, a body that is one expression says the same thing.
             val body = if (eq != null) value(eq).text else {
-                if (anyStmt(decl.body) { it !is ReturnStmt && it !is IfStmt && it !is LetStmt }) no("it has no `ensures result == …` clause to reason with", span)
+                if (decl.body.isEmpty() || anyStmt(decl.body) { it !is ReturnStmt && it !is IfStmt && it !is LetStmt }) no("it has no `ensures result == …` clause to reason with", span)
                 term(decl.body, 1)
             }
             val name = id(info.name)
