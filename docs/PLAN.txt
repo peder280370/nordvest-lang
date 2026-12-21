@@ -357,8 +357,7 @@ M12 Projects and packages
        nv.pkg, and `import geometry.shapes` finds it. No versions yet;
        this is enough to split a program into packages and to develop
        two side by side.
-    4. DONE 2026-12-21 (IMPL.txt, TOOLS), on macOS; not yet run on
-       Linux or in CI.
+    4. DONE 2026-12-21 (IMPL.txt, TOOLS), on macOS and Linux, in CI.
        Dependencies from git (D21 as amended 2026-12-21, D25):
        `pdf = { git = "<url>", version = "0.1.0", dir = "pdf" }`,
        fetched with the `git` command from the tag `v0.1.0` (or
@@ -934,9 +933,9 @@ F9  The Visual Studio Code extension carries its own nv.jar, which goes
     to its own JAR, and say in its output which it runs.
 F11 nv.cmd has never been run: no part of M12 has been tried on
     Windows.
-F12 The release job in ci.yml (tags `v*`) and the install and packages
-    steps have not run in CI: nothing has been pushed since they were
-    written.
+F12 The release job in ci.yml (tags `v*`) has not run: no version has
+    been tagged. (The install and packages steps ran on macOS and
+    Ubuntu on 2026-12-21.)
 F13 `nv fmt` changes more of a hand-written file than it should. It
     removes the empty line between a class's first line and its first
     member and between members' groups; it puts a wrapped array literal

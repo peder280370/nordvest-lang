@@ -500,7 +500,7 @@ TOOLS
          or --git <url> [--version v] [--dir d] (the newest tag without
          a version), install, list [--of <program>], licenses.
          Not there: `nv debug` and `nv prove` without a file. Nothing
-         has been fetched on Linux or Windows yet.
+         has been fetched on Windows.
   ok     nv outline <path>… [--pub] [--json]          unit test only
          The declarations of a file or directory without their bodies:
          each as written on one line, with its line, its requires, ensures
