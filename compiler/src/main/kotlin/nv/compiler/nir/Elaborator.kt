@@ -98,11 +98,85 @@ class Elaborator(
     val errors = mutableListOf<Diagnostic>()
     val program = Program()
 
-    internal val classes = LinkedHashMap<String, ClassInfo>()
-    internal val enums = LinkedHashMap<String, EnumInfo>()
+    internal val classes = Names(ClassInfo::class.java)
+    internal val enums = Names(EnumInfo::class.java)
     internal val aliases = HashMap<String, TypeAliasDecl>()
-    internal val fns = LinkedHashMap<String, FnInfo>()
-    internal val globals = LinkedHashMap<String, Global>()
+    internal val fns = Names(FnInfo::class.java)
+    internal val globals = Names(Global::class.java)
+    /** What each file declares at its top level, by name. */
+    internal val fileTables = HashMap<String, HashMap<String, Any>>()
+    /** The files that each file imports, the library's left out: those are found by name wherever they are. */
+    internal val importsOf = HashMap<String, LinkedHashSet<String>>()
+
+    /**
+     * The declarations of one kind, by name, as the file being elaborated sees them (PLAN.txt F20):
+     * its own first, then those of the files it imports, then the library's. A name that two
+     * imported files both give is an error where it is used, as in Swift, Kotlin and Haskell.
+     * What a file neither declares nor imports it does not see, whatever else the program holds.
+     */
+    internal inner class Names<T : Any>(private val kind: Class<T>) {
+        private val last = LinkedHashMap<String, T>()         // the one declared last, whatever file it is in
+        private val library = HashMap<String, T>()
+        private val all = LinkedHashSet<T>()
+
+        operator fun get(name: String): T? {
+            scoped(name)?.let { if (kind.isInstance(it)) return kind.cast(it) }
+            // The library's own code means the library's declaration, whatever a program has named the same.
+            if (currentFile.startsWith("<std>")) library[name]?.let { return it }
+            last[name]?.let { if (reachable(it)) return it }
+            return library[name]
+        }
+        operator fun set(name: String, value: T) {
+            last[name] = value; all += value
+            if (currentFile.startsWith("<")) library[name] = value
+        }
+        /** For a declaration of the library that a program's own of the same name stands in front of. */
+        fun behind(name: String, value: T) { library[name] = value; all += value }
+        fun getValue(name: String): T = get(name) ?: throw NoSuchElementException(name)
+        fun putIfAbsent(name: String, value: T) { if (name !in last) set(name, value) }
+        operator fun contains(name: String) = get(name) != null
+        val keys: Set<String> get() = last.keys
+        val values: Collection<T> get() = all
+        /** Of the whole program, whoever sees it: `main`. */
+        fun anywhere(name: String): T? = last[name]
+
+        private fun reachable(x: Any): Boolean {
+            val home = fileOf[x] ?: return true
+            return home.startsWith("<") || home == currentFile || currentFile.isEmpty() || currentFile.startsWith("<") ||
+                importsOf[currentFile]?.contains(home) == true || fileTables[currentFile] == null
+        }
+    }
+
+    /** What [name] is in the file being elaborated: its own declaration, or the one that a file it imports gives. */
+    internal fun scoped(name: String): Any? {
+        fileTables[currentFile]?.get(name)?.let { return it }
+        val imported = importsOf[currentFile] ?: return null
+        val found = LinkedHashSet<Any>()
+        for (p in imported) fileTables[p]?.get(name)?.let { found += it }
+        if (found.size < 2) return found.firstOrNull()
+        val seen = found.filter { x -> visibleHere(x) }
+        if (seen.size > 1) {
+            val homes = seen.map { x -> fileOf[x]?.let { scopeOf(it) } ?: "?" }
+            err("'$name' is declared in ${homes.dropLast(1).joinToString(", ")} and ${homes.last()}, and this file imports them all; say which: `${homes[0].substringAfterLast('.')}.$name`", null)
+        }
+        return seen.firstOrNull() ?: found.first()
+    }
+
+    /** Whether the file being elaborated may use a top-level declaration of another file. */
+    private fun visibleHere(x: Any): Boolean {
+        val vis = when (x) {
+            is FnInfo -> (x.decl as? FunctionDecl)?.visibility ?: (x.decl as? FunctionSignatureDecl)?.visibility
+            is ClassInfo -> visibilityOf(x)
+            else -> null
+        } ?: return true
+        val home = fileOf[x] ?: return true
+        return when (vis) {
+            Visibility.PUBLIC -> true
+            Visibility.PACKAGE -> nv.compiler.Packages.rootOf(home).let { it != null && it == nv.compiler.Packages.rootOf(currentFile) } ||
+                java.io.File(home).absoluteFile.parent == java.io.File(currentFile).absoluteFile.parent
+            else -> false
+        }
+    }
     internal val globalDecls = mutableListOf<Triple<Global, Decl, String>>()
     internal val ctors = HashMap<ClassInfo, FnInfo>()
     internal val extMethods = HashMap<String, HashMap<String, FnInfo>>()
@@ -167,7 +241,7 @@ class Elaborator(
         if (errors.any { damaged[it.file]?.contains(it.span?.start?.line) != true }) return program
         elabGlobals()
         for (f in userFns.toList()) force(f)
-        fns["main"]?.let { m -> if (fileOf[m] != null && m in userFns) program.main = m }
+        fns.anywhere("main")?.let { m -> if (fileOf[m] != null && m in userFns) program.main = m }
         if (testMode) program.tests += userFns.filter { it.isTest }
         while (pending.isNotEmpty()) force(pending.removeFirst())
         // A test binary runs the @test functions: main() is checked like any function but left out.
@@ -317,6 +391,7 @@ class Elaborator(
         currentFile = file.sourcePath
         val decls = flatten(file.declarations)
         val table = HashMap<String, Any>()
+        fileTables[file.sourcePath] = table
         val modName = moduleName ?: file.module?.name?.text
         if (modName != null) {
             modules[modName] = table
@@ -332,6 +407,9 @@ class Elaborator(
             if (!n.startsWith("std.")) refuseImport(n, file.sourcePath)?.let { why ->
                 errors += Diagnostic(why, imp.span, file.sourcePath)
                 continue
+            }
+            if (!n.startsWith("std.")) (loadModule(short) ?: loadModule(n))?.sourcePath?.takeIf { !it.startsWith("<") }?.let {
+                importsOf.getOrPut(file.sourcePath) { LinkedHashSet() } += it
             }
             if (n.startsWith("std.") || loadModule(short) != null) {
                 if (!loadLibrary(short)) loadLibrary(n)
@@ -399,8 +477,8 @@ class Elaborator(
             when (d) {
                 is FunctionDecl -> {
                     val f = declareFn(d.name, d.annotations, d.typeParams, d.params, d.returnType, d.throwsType, d, null, library)
-                    if (!library && fns[d.name]?.let { it in userFns } == true) err("function '${d.name}' is declared twice", d.span)
-                    if (library && fns[d.name]?.let { it in userFns } == true) { table[d.name] = f } else { fns[d.name] = f; table[d.name] = f }
+                    if (!library && (fileTables[currentFile]?.get(d.name) as? FnInfo)?.let { it in userFns } == true) err("function '${d.name}' is declared twice", d.span)
+                    if (library && fns.anywhere(d.name)?.let { it in userFns } == true) { table[d.name] = f; fns.behind(d.name, f) } else { fns[d.name] = f; table[d.name] = f }
                     if (!library) { userFns += f; declareExamples(d.name, d.examples) }
                 }
                 is LawDecl -> if (!library) declareChecked("law", "law (line ${d.span.start.line})", Checked(d.span, "", null, d.claim))
@@ -416,7 +494,7 @@ class Elaborator(
                         f.cSymbol = null; f.unchecked = twin
                     }
                     if (!library) declareExamples(d.name, d.examples)
-                    if (!(library && fns[d.name]?.let { it in userFns } == true)) fns[d.name] = f
+                    if (!(library && fns.anywhere(d.name)?.let { it in userFns } == true)) fns[d.name] = f else fns.behind(d.name, f)
                     table[d.name] = f
                 }
                 is LetDecl -> declareGlobal(d.name, d.typeAnnotation, d, table)

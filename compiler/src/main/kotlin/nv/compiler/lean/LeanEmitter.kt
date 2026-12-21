@@ -169,7 +169,7 @@ internal class LeanEmitter(
                 "float" -> no("float has no model in Lean yet", t.span)
                 else -> {
                     typeArgs[n]?.let { return it }
-                    val info = elab.classes[n]
+                    elab.currentFile = file; val info = elab.classes[n]
                     val m = info?.let { modelled(TClass(it)) }
                     if (m != null) return modelType(m, t.typeArgs.map { leanType(it) }) ?: no("this type has no model in Lean", t.span)
                     if (info != null && info.kind == ClassKind.CLASS) no("the class '$n' states no `model`, so there is nothing to reason about it with", t.span)
@@ -722,7 +722,7 @@ internal class LeanEmitter(
                 return app("${id(nameOf(owner))}.${id(name)}", *(listOf(Out("self", ATOM)) + args.map { value(it) }).toTypedArray()) to form
             }
         }
-        elab.fns[name]?.let { info -> return app(library(info, e.span), *args.map { value(it) }.toTypedArray()) to Form.PLAIN }
+        elab.currentFile = file; elab.fns[name]?.let { info -> return app(library(info, e.span), *args.map { value(it) }.toTypedArray()) to Form.PLAIN }
         no("'$name' has no model in Lean yet", e.span)
     }
 
@@ -1117,7 +1117,7 @@ internal class LeanEmitter(
         val needs = d.members.filterIsInstance<RequiresDecl>()
         val invariants = d.members.filterIsInstance<InvariantDecl>()
         fun toProve(m: FunctionDecl) = m.ensures.isNotEmpty() || (invariants.isNotEmpty() && m.visibility == Visibility.PUBLIC)
-        val info = elab.classes[d.name]
+        elab.currentFile = file; val info = elab.classes[d.name]
         val m = info?.let { modelled(TClass(it)) }
         if (m == null) {
             // Said out loud, so that a contract on a class is not mistaken for a proved one.

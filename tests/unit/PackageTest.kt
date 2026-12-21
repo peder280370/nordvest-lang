@@ -131,6 +131,30 @@ class PackageTest : NvCompilerTestBase() {
         assertTrue(e.message.startsWith("the package 'app' does not list 'nums' in its nv.pkg, so it cannot import 'nums'"), e.message)
     }
 
+    private val twins = mapOf(
+        "t/nv.pkg" to pkg("t", "entry = \"main.nv\""),
+        "t/src/a.nv" to "pub class Item(pub label: str)\npub fn make() → Item\n    → Item(\"a\")\npub fn fromA() → str\n    → make().label\n",
+        "t/src/b.nv" to "pub class Item(pub label: str)\npub fn make() → Item\n    → Item(\"b\")\npub fn fromB() → str\n    → make().label\n",
+        "t/src/main.nv" to "import a\nimport b\nfn main()\n    println(fromA() + fromB() + a.make().label)\n")
+
+    @Test fun `a file means its own declaration, whatever another file calls the same`() = inDir(twins) { dir ->
+        assumeTrue(clangAvailable())
+        assertEquals("aba", output(dir, "t/src/main.nv").trim())
+    }
+
+    @Test fun `a name that two imports give must say which`() = inDir(twins + mapOf(
+        "t/src/both.nv" to "import a\nimport b\nfn main()\n    println(make().label)\n")) { dir ->
+        val e = errors(dir, "t/src/both.nv").single()
+        assertEquals("ambiguous-name" to "'make' is declared in t.a and t.b, and this file imports them all; say which: `a.make`", e.code to e.message)
+    }
+
+    @Test fun `a file sees what it imports and no more`() = inDir(twins + mapOf(
+        "t/src/c.nv" to "import a\npub fn viaC() → str\n    → fromB()\n",
+        "t/src/far.nv" to "import b\nimport c\nfn main()\n    println(viaC())\n")) { dir ->
+        // b is in the program, since far imports it; c does not import it and so does not see it.
+        assertEquals("undefined function 'fromB': it is declared in b.nv, which this file does not import; add `import b`", errors(dir, "t/src/far.nv").single().message)
+    }
+
     @Test fun `versions are compared as numbers and name their tag`() {
         assertTrue(nv.compiler.Versions.compare("0.10.0", "0.9.9") > 0)
         assertEquals(0, nv.compiler.Versions.compare("1.2.0", "1.2.0"))

@@ -6,7 +6,7 @@ What runs today, measured. The roadmap is in PLAN.txt.
 Last measured: 2026-12-20, macOS arm64, Apple Clang 21.
 
   Conformance programs    135 of 135 pass     tests/conformance/run.sh
-  Unit tests              1224 pass     ./gradlew build
+  Unit tests              1227 pass     ./gradlew build
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -337,6 +337,11 @@ Modules
   ok     import of a file next to the program         mod_import_file
   ok     pub, pub(pkg) and file-private, for          unit test only
          functions, types, fields and methods
+         A name is the file's own declaration, then one of a file it
+         imports, then the library's (D26): two files may each have a
+         helper of one name; a name that two imports give is the error
+         ambiguous-name, and `module.name` says which; a file does not
+         see what it does not import.
          A package is the files under one nv.pkg, and pub(pkg) reaches all
          of them; where there is no nv.pkg it is the files of one directory.
 

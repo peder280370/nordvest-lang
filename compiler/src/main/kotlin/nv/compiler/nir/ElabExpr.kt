@@ -173,6 +173,9 @@ internal fun Elaborator.undefined(what: String, name: String, span: SourceSpan?)
     val replacement = known ?: Regex("'(.+)'").find(near)?.groupValues?.get(1)
     val fix = if (replacement != null && span != null && span.start.line > 0 && span.end.offset - span.start.offset == name.length)
         nv.compiler.Suggestion("write `$replacement`", span, replacement) else null
+    // Declared in a file of the program that this one does not import: the name is right and the import is missing.
+    val home = (fns.anywhere(name) ?: classes.anywhere(name) ?: globals.anywhere(name) ?: enums.anywhere(name))?.let { fileOf[it] }?.takeIf { !it.startsWith("<") && it != currentFile }
+    if (home != null) throw ElabError("undefined $what '$name': it is declared in ${java.io.File(home).name}, which this file does not import; add `import ${scopeOf(home).let { m -> if (nv.compiler.Packages.rootOf(home) == nv.compiler.Packages.rootOf(currentFile)) m.substringAfter('.') else m }}`", span)
     throw ElabError("undefined $what '$name'" + (elsewhere(name) ?: near), span, fix = fix)
 }
 
