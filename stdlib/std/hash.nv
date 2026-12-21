@@ -3,7 +3,7 @@
  *
  *     a quick hash for tables   fnv1a(s), murmur3(s, seed)
  *     a checksum                crc32(s)
- *     a digest as hex           sha256(s), md5(s) (md5 is not for security)
+ *     a digest as hex           sha256(s), sha512(s), md5(s) (md5 is not for security)
  */
 module std.hash
 
@@ -23,6 +23,9 @@ module std.hash
 /** SHA-256 as 64 hex digits. */
 @extern(fn: "nv_hash_sha256")  pub fn sha256(s: str) → str
     example sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+/** SHA-512 as 128 hex digits. */
+@extern(fn: "nv_hash_sha512")  pub fn sha512(s: str) → str
+    example sha512("abc") == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
 /** MD5 as 32 hex digits. */
 @extern(fn: "nv_hash_md5")     pub fn md5(s: str) → str
     example md5("abc") == "900150983cd24fb0d6963f7d28e17f72"

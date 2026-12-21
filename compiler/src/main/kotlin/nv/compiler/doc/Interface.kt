@@ -44,7 +44,22 @@ object Interface {
 
     private class Writer(val lines: List<String>, outline: FileOutline, val elab: Elaborator, val table: Map<String, Any>) {
         val out = StringBuilder()
-        val entries = outline.entries.flatMap { it.flat() }.map { it.second }
+        /** The outline's entries, without the `@if(…)` or `@else` that a declaration stands under: the interface is of one machine. */
+        val entries = outline.entries.flatMap { it.flat() }.map { it.second }.map { e ->
+            val sig = e.signature.replace(Regex("""^((@if\([^)]*\)|@else)\s+)+"""), "")
+            if (sig == e.signature) e else OutlineEntry(e.kind, e.name, e.line, sig, e.pub, e.pure, e.doc, e.rawDoc, e.clauses, e.members, e.returns)
+        }
+
+        /** Whether [d], under an `@if`, is the declaration that this build took: the elaborator's has the same line. */
+        fun taken(d: Decl): Boolean {
+            val line = when (val x = table[nameOf(d) ?: return true]) {
+                is FnInfo -> ((x.decl as? Elaborator.ExtFn)?.decl ?: x.decl as? Decl)?.span?.start?.line
+                is ClassInfo -> x.decl?.span?.start?.line
+                is Global -> elab.globalDecls.firstOrNull { it.first === x }?.second?.span?.start?.line
+                else -> null
+            } ?: return true
+            return line == d.span.start.line
+        }
 
         /** The outline's entry for [d]: the text of the declaration as it was written. */
         fun entry(d: Decl, name: String): OutlineEntry? =
@@ -53,10 +68,18 @@ object Interface {
         fun file(f: SourceFile, title: String): String {
             out.appendLine("// The interface of $title: what a program may use, without the bodies.")
             out.appendLine("// Written by `nv pkg dist`. The code is in code/, and `todo()` stands where a body is.")
-            // What is above the first line of the program: the file's doc comment.
-            val first = listOfNotNull(f.module?.span?.start?.line, f.imports.firstOrNull()?.span?.start?.line).minOrNull()
-                ?: f.declarations.firstOrNull()?.let { d -> entry(d, nameOf(d) ?: "")?.line?.let { l -> docStart(l) } } ?: (lines.size + 1)
-            val head = lines.take(first - 1).dropWhile { it.isBlank() }
+            // What is above the first line of the program: the file's doc comment. Only comment lines are
+            // ever taken from there, whatever the count of lines says: nothing of a body may reach an interface.
+            val firstDecl = flat(f.declarations).firstOrNull()?.let { d -> entry(d, nameOf(d) ?: "")?.line?.let { l -> docStart(l) } }
+            val first = listOfNotNull(f.module?.span?.start?.line, f.imports.firstOrNull()?.span?.start?.line).minOrNull() ?: firstDecl ?: 1
+            var inComment = false
+            val head = lines.take(first - 1).filter { l ->
+                val t = l.trim()
+                val keep = t.isEmpty() || inComment || t.startsWith("//") || t.startsWith("/*")
+                if (t.startsWith("/*")) inComment = true
+                if ("*/" in t) inComment = false
+                keep
+            }.dropWhile { it.isBlank() }
             if (head.any { it.isNotBlank() }) { out.appendLine(); head.dropLastWhile { it.isBlank() }.forEach { out.appendLine(it) } }
             out.appendLine()
             f.module?.let { out.appendLine(lines[it.span.start.line - 1].trim()) }
@@ -65,7 +88,7 @@ object Interface {
             return out.toString().trimEnd() + "\n"
         }
 
-        fun flat(ds: List<Decl>): List<Decl> = ds.flatMap { if (it is ConditionalCompilationBlock) flat(it.thenDecls) + flat(it.elseDecls) else listOf(it) }
+        fun flat(ds: List<Decl>): List<Decl> = ds.flatMap { if (it is ConditionalCompilationBlock) (flat(it.thenDecls) + flat(it.elseDecls)).filter(::taken) else listOf(it) }
 
         /** The line a declaration's doc comment and annotations begin on, given the line of its head. */
         fun docStart(head: Int): Int {

@@ -690,7 +690,10 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         var fnames = "null"; var fdescs = "null"
         if (n > 0) {
             fnames = "@${q(c.llvmName + ".fn")}"; fdescs = "@${q(c.llvmName + ".fd")}"
-            globals.appendLine("$fnames = private constant [$n x ptr] [${c.fields.joinToString(", ") { "ptr ${cstr(it.name)}" }}]")
+            // A compiled package keeps the names of its private fields to itself: an object printed shows them as its interface does.
+            val closed = program.packageInit != null && !c.shared
+            val shown = c.fields.mapIndexed { i, f -> if (closed && f.visibility != nv.compiler.parser.Visibility.PUBLIC && !f.name.startsWith("$")) "_p$i" else f.name }
+            globals.appendLine("$fnames = private constant [$n x ptr] [${shown.joinToString(", ") { "ptr ${cstr(it)}" }}]")
             val descs = c.fields.map { f ->
                 val h = f.ty.zonk().head()
                 val hidden = if (h is TParam) c.fields.indexOfFirst { it.name == "$" + h.name } else -1

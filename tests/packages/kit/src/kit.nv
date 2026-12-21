@@ -12,6 +12,9 @@ pub var made: int = 0
 /** The most a counter may hold. */
 pub let limit = 3 * 4
 
+/** Set from a global of the package this one depends on, which must be set first. */
+pub let scaled = base * 4
+
 let secret = [1, 2, 3]
 
 pub enum Colour
@@ -55,6 +58,15 @@ pub fn ratio(n: int, d: int) → int
 pub pure fn double(x: int) → int
     ensures result == x * 2
     → x + x
+
+/** The sum of the squares, by C that travels with the package as source. */
+pub fn sumSquares(xs: [int]) → int
+    var total = 0
+    @c
+        for (int64_t i = 0; i < xs.length; i++) {
+            total += xs.ptr[i] * xs.ptr[i];
+        }
+    → total
 
 /** The result of the type the source leaves out. */
 pub fn twice(x: int)

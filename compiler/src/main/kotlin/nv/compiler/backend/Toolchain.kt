@@ -111,8 +111,7 @@ object Toolchain {
         // The C the program carries (@include, @c and @cpp blocks) is compiled next to the binary.
         val linked = irFile.useLines { ls -> ls.drop(1).takeWhile { it.startsWith(LINKED) }.map { File(it.removePrefix(LINKED)) }.toList() }
         linked.firstOrNull { !it.isFile }?.let { return LinkResult(false, "the code of a compiled package is missing: ${it.path}") }
-        val modules = listOf(irFile) + linked
-        val all = modules.map { CCompanion.read(it) }
+        val all = (listOf(irFile) + linked).map { CCompanion.read(it) }
         val companions = mutableListOf<File>()
         var parts = all[0]
         fun companion(source: String, suffix: String, flags: List<String>): LinkResult? {
@@ -135,8 +134,57 @@ object Toolchain {
             p.c?.let { src -> companion(src, ".nv$n.c", listOf("-std=c11"))?.let { return it } }
             p.cpp?.let { src -> companion(src, ".nv$n.cc", listOf("-x", "c++", "-std=c++17"))?.let { return it } }
         }
-        try { return run(linkCommand(cc, modules, binFile, optimize, extra, debug, objects, companions, all)) }
-        finally { companions.forEach { it.delete() } }
+        try {
+            // The code of a compiled package is compiled once and kept. An optimised build first asks for
+            // optimisation across the modules, which gives back the inlining that separate modules cost;
+            // where this Clang or its linker cannot, the build is made without, and that is remembered.
+            val noLto = File(cacheDir("obj"), "no-lto-$clangKey")
+            if (optimize && linked.isNotEmpty() && !noLto.exists()) {
+                val (objs, why) = packageObjects(cc, linked, optimize, debug, lto = true)
+                if (why == null) {
+                    val r = run(linkCommand(cc, listOf(irFile) + objs, binFile, optimize, extra + "-flto", debug, objects, companions, all))
+                    if (r.ok) return r
+                }
+                noLto.writeText("")
+            }
+            val (objs, why) = packageObjects(cc, linked, optimize, debug, lto = false)
+            if (why != null) return LinkResult(false, why)
+            return run(linkCommand(cc, listOf(irFile) + objs, binFile, optimize, extra, debug, objects, companions, all))
+        } finally { companions.forEach { it.delete() } }
+    }
+
+    /** Names this Clang: an object it made is not one another version made. */
+    private val clangKey: String by lazy {
+        val text = try { ProcessBuilder(clang ?: "clang", "--version").redirectErrorStream(true).start().inputStream.bufferedReader().readText() } catch (_: Exception) { "" }
+        sha(text.toByteArray()).take(12)
+    }
+
+    private fun sha(vararg parts: ByteArray): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        parts.forEach { md.update(it); md.update(0) }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * The code files of compiled packages as objects, from the per-user cache (`obj/`) where they are
+     * there: the key is the file's bytes, the flags and the Clang. So a package costs its compile time once.
+     */
+    @Synchronized
+    private fun packageObjects(cc: String, code: List<File>, optimize: Boolean, debug: Boolean, lto: Boolean): Pair<List<File>, String?> {
+        val dir = cacheDir("obj")
+        val out = ArrayList<File>()
+        for (ll in code) {
+            val flags = listOfNotNull(if (optimize) "-O2" else "-O0", if (debug) "-g" else null, if (lto) "-flto" else null)
+            val obj = File(dir, sha(ll.readBytes(), flags.joinToString(" ").toByteArray(), clangKey.toByteArray()).take(32) + ".o")
+            if (!obj.isFile) {
+                val tmp = File(dir, obj.name + ".tmp-${ProcessHandle.current().pid()}-${System.nanoTime()}")
+                val r = run(listOf(cc) + flags + listOf("-Wno-override-module", "-c", ll.absolutePath, "-o", tmp.absolutePath))
+                if (!r.ok) { tmp.delete(); return emptyList<File>() to "compiling the code of a compiled package failed (${ll.path}):\n${r.output}" }
+                if (!tmp.renameTo(obj)) { if (!obj.isFile) tmp.copyTo(obj, overwrite = true); tmp.delete() }
+            }
+            out += obj
+        }
+        return out to null
     }
 
     private fun linkCommand(

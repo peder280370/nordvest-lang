@@ -7,7 +7,11 @@ import java.io.File
  * repository it is fetched from ([git]), the least [version] that will do, and the directory
  * of the repository it is in ([dir], for a repository that holds several packages).
  */
-data class Dependency(val name: String, val path: String?, val git: String?, val version: String?, val dir: String?, val line: Int) {
+data class Dependency(val name: String, val path: String?, val git: String?, val version: String?, val dir: String?, val line: Int,
+                      /** [git] is not a repository but the address of a zip of packages, as `nv pkg dist` writes one. */
+                      val url: Boolean = false,
+                      /** For a zip: the public key (Ed25519, Base64) that must have signed it. */
+                      val key: String? = null) {
     /** The tag that holds [version]: `v1.2.0`, or `pdf/v1.2.0` for a package in the directory `pdf`. */
     val tag: String get() = Versions.tag(dir, version ?: "")
 }
@@ -40,6 +44,7 @@ data class PackageProblem(val file: String, val line: Int, val message: String)
  *     [dependencies]
  *     pdf = { path = "../pdf" }
  *     flate = { git = "https://example.com/flate", version = "1.2.0" }
+ *     img = { url = "https://example.com/img-2.0.0.zip", version = "2.0.0", key = "<public key>" }
  *
  * A dependency from git is fetched by `nv pkg install`, which writes what it chose into
  * `nv.lock` beside the file ([Lock]); reading a package never touches the network.
@@ -68,7 +73,18 @@ class Package(val root: File, val name: String, val version: String, val entry: 
     private val ext: String get() = if (compiled) ".nvi" else ".nv"
 
     /** The code of a compiled package: LLVM IR as the compiler wrote it, for the program's own Clang. */
-    val code: File get() = File(root, "$CODE/any.ll")
+    val code: File get() = code(false)
+
+    /**
+     * The code file for this machine: the one named after it where the package has one for each
+     * (`macos-arm64.ll`: it holds assembly, or code under `@if`), `any.ll` otherwise. A [release]
+     * build takes the file without the package's checks, `….unchecked.ll`, where the vendor gave both.
+     */
+    fun code(release: Boolean): File {
+        val dir = File(root, CODE)
+        val names = listOf(host(), "any").flatMap { t -> if (release) listOf("$t.unchecked.ll", "$t.ll") else listOf("$t.ll") }
+        return names.map { File(dir, it) }.firstOrNull { it.isFile } ?: File(dir, "any.ll")
+    }
 
     /** The file with `main`, for a program. */
     val entryFile: File? get() = entry?.let { File(sources, it) }
@@ -122,12 +138,13 @@ class Package(val root: File, val name: String, val version: String, val entry: 
                 val dir: File = when {
                     d.path != null -> (if (File(d.path).isAbsolute) File(d.path) else File(p.root, d.path)).let { runCatching { it.canonicalFile }.getOrDefault(it) }.also {
                         if (checkout != null && !it.path.startsWith(checkout.path + File.separator)) {
-                            problem("the dependency '${d.name}' of the fetched package '${p.name}' is at ${d.path}, outside its repository; a path in a package from git must stay inside the repository")
+                            problem("the dependency '${d.name}' of the fetched package '${p.name}' is at ${d.path}, outside its repository; a path in a fetched package must stay inside what was fetched")
                             continue
                         }
                     }
                     row == null || row.git == null -> { problem("the dependency '${d.name}' has not been fetched: nv.lock has no line for it; $install"); continue }
-                    row.git != d.git || (row.dir ?: "") != (d.dir ?: "") -> { problem("nv.lock has '${d.name}' from ${row.where}, and nv.pkg asks for it from ${Locked.where(d.git, d.dir)}; $install"); continue }
+                    // In a zip the package is found by its name, so its directory is the lock's to say.
+                    row.git != d.git || row.url != d.url || (!d.url || d.dir != null) && (row.dir ?: "") != (d.dir ?: "") -> { problem("nv.lock has '${d.name}' from ${row.where}, and nv.pkg asks for it from ${Locked.where(d.git, d.dir)}; $install"); continue }
                     Versions.compare(row.version, d.version ?: "") < 0 -> { problem("nv.lock has '${d.name}' ${row.version}, and nv.pkg asks for ${d.version} or later; $install"); continue }
                     else -> File(Packages.checkout(row.git, row.commit ?: ""), row.dir ?: "").also {
                         if (!File(it, FILE).isFile) { problem("the dependency '${d.name}' ${row.version} is not in the cache (${it.path}); $install"); continue }
@@ -140,9 +157,9 @@ class Package(val root: File, val name: String, val version: String, val entry: 
                     q.name != d.name -> problem("the package at ${d.path ?: Locked.where(d.git, d.dir)} is named '${q.name}', not '${d.name}'; a dependency goes by the name its own nv.pkg gives it")
                     q.compiled && q.built["abi"] != ABI.toString() ->
                         problem("the compiled package '${d.name}' was built for the binary interface ${q.built["abi"] ?: "?"} (nv ${q.built["nv"] ?: "?"}), and this nv has $ABI; it needs a build made with this compiler")
-                    q.compiled && (q.built["target"] ?: "any").let { it != "any" && it != host() } ->
-                        problem("the compiled package '${d.name}' is for ${q.built["target"]}, and this is ${host()}")
-                    q.compiled && !q.code.isFile -> problem("the compiled package '${d.name}' has no ${q.code.path}")
+                    q.compiled && !q.code.isFile -> problem(
+                        if ((q.built["target"] ?: "any") == "any") "the compiled package '${d.name}' has no ${q.code.path}"
+                        else "the compiled package '${d.name}' has code for ${q.built["target"]}, and this is ${host()}")
                     had == null -> {
                         byName[d.name] = q; problems += q.problems; queue += q
                         (if (d.path != null) checkout else Packages.checkout(row!!.git!!, row.commit ?: ""))?.let { fetched[q.root.path] = it }
@@ -158,6 +175,18 @@ class Package(val root: File, val name: String, val version: String, val entry: 
 
     /** The packages of a build by name, the checkout of each one that came from git, and what is wrong. */
     class Graph(val packages: Map<String, Package>, val fetched: Map<String, File>, val problems: List<PackageProblem>) {
+        /** Every package of the build, each after the ones it depends on: the order in which their globals are set. */
+        val order: List<Package> get() {
+            val out = LinkedHashSet<Package>()
+            fun visit(p: Package, path: Set<String>) {
+                if (p.name in path) return
+                for (d in p.dependencies) packages[d.name]?.let { visit(it, path + p.name) }
+                out += p
+            }
+            packages.values.firstOrNull()?.let { visit(it, emptySet()) }
+            return out.toList()
+        }
+
         /** The compiled packages of the build, each after the ones it depends on: the order in which they are set up. */
         val compiled: List<Package> get() {
             val out = LinkedHashSet<Package>()
@@ -183,6 +212,8 @@ class Package(val root: File, val name: String, val version: String, val entry: 
          */
         const val ABI = 1
         /** The machine this compiler runs on, as a compiled package names the one it is for: `macos-arm64`. */
+        /** The machines a package with code of its own for each is written for. */
+        val TARGETS = listOf("macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64", "windows-arm64", "windows-x86_64")
         fun host(): String {
             val os = System.getProperty("os.name").lowercase().let { if ("mac" in it) "macos" else if ("win" in it) "windows" else "linux" }
             return "$os-${nv.compiler.backend.detectHostArch()}"
@@ -293,13 +324,17 @@ object Packages {
             val string = STRING.find(value)?.groupValues?.get(1)
             if (section == "[dependencies]") {
                 val table = table(value)
-                val form = "a dependency is `$key = { path = \"../$key\" }`, or `$key = { git = \"<url>\", version = \"1.0.0\" }` (with `dir = \"…\"` for a package in a directory of the repository)"
+                val form = "a dependency is `$key = { path = \"../$key\" }`, or `$key = { git = \"<url>\", version = \"1.0.0\" }` (with `dir = \"…\"` for a package in a directory of the repository), or `$key = { url = \"<zip>\", version = \"1.0.0\" }` for a compiled one"
                 if (deps.any { it.name == key }) problem("the dependency '$key' is given twice")
                 else if (string != null) problem("`$key = \"$string\"` names no place to fetch '$key' from; write `$key = { git = \"<url>\", version = \"$string\" }`")
                 else if (table != null && table.keys == setOf("path")) deps += Dependency(key, table["path"], null, null, null, n)
                 else if (table != null && "git" in table && "version" in table && (table.keys - setOf("git", "version", "dir")).isEmpty()) {
                     if (!Versions.valid(table["version"]!!)) problem("the version of '$key' is three numbers, as in \"1.0.0\"; found \"${table["version"]}\"")
                     else deps += Dependency(key, null, table["git"], table["version"], table["dir"]?.trim('/')?.takeIf { it.isNotEmpty() }, n)
+                }
+                else if (table != null && "url" in table && (table.keys - setOf("url", "version", "dir", "key")).isEmpty()) {
+                    if (table["version"]?.let { Versions.valid(it) } != true) problem("the dependency '$key' needs its version, three numbers: `version = \"1.0.0\"`")
+                    else deps += Dependency(key, null, table["url"], table["version"], table["dir"]?.trim('/')?.takeIf { it.isNotEmpty() }, n, url = true, key = table["key"])
                 }
                 else if (table != null && "git" in table && "version" !in table && (table.keys - setOf("git", "dir")).isEmpty())
                     problem("the dependency '$key' needs the least version that will do: `version = \"1.0.0\"`, fetched from the tag `${Versions.tag(table["dir"], "1.0.0")}`")
@@ -340,11 +375,13 @@ object Packages {
 
 /** A line of nv.lock: one package of a build, as `nv pkg install` chose and found it. */
 data class Locked(val name: String, val version: String, val path: String? = null, val git: String? = null, val dir: String? = null,
-                  val commit: String? = null, val hash: String? = null, val license: String? = null) {
+                  val commit: String? = null, val hash: String? = null, val license: String? = null,
+                  /** [git] is the address of a zip, and [commit] the SHA-256 of its bytes. */
+                  val url: Boolean = false) {
     /** Where it is from, for a message. */
     val where: String get() = path ?: where(git, dir)
 
-    fun line(): String = listOfNotNull("version" to version, path?.let { "path" to it }, git?.let { "git" to it }, dir?.let { "dir" to it },
+    fun line(): String = listOfNotNull("version" to version, path?.let { "path" to it }, git?.let { (if (url) "url" else "git") to it }, dir?.let { "dir" to it },
         commit?.let { "commit" to it }, hash?.let { "hash" to it }, license?.let { "license" to it })
         .joinToString(", ", "$name = { ", " }") { (k, v) -> "$k = \"$v\"" }
 
@@ -370,7 +407,7 @@ object Lock {
         for (raw in text.lineSequence()) {
             val m = LINE.find(raw.trim()) ?: continue
             val t = Packages.table(m.groupValues[2]) ?: continue
-            out[m.groupValues[1]] = Locked(m.groupValues[1], t["version"] ?: "0.0.0", t["path"], t["git"], t["dir"], t["commit"], t["hash"], t["license"])
+            out[m.groupValues[1]] = Locked(m.groupValues[1], t["version"] ?: "0.0.0", t["path"], t["git"] ?: t["url"], t["dir"], t["commit"], t["hash"], t["license"], url = "url" in t)
         }
         return out
     }

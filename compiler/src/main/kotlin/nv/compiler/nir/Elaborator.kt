@@ -75,6 +75,13 @@ class Elaborator(
      * other, so that the types in their clauses are known. A proof about a caller reasons from them.
      */
     var clausesOfInterfaces = false
+    /**
+     * The packages of the build, each after those it depends on: the root of each, and for a compiled
+     * one the function that sets its globals. Globals are set in this order, as Go sets its packages up.
+     */
+    var order: List<Pair<String, String?>> = emptyList()
+    /** The operating system the code is for, where it is not this one: a compiled package is written for each. */
+    var platform: String? = null
     /** The roots of the packages from source that a compiled package of the build depends on. */
     var whole: Set<String> = emptySet()
 
@@ -309,7 +316,7 @@ class Elaborator(
      */
     private fun severalModules() {
         program.modules = true
-        program.inits = inits
+        if (alone == null) inPackageOrder()
         for (c in classes.values.toList()) if (library(fileOf[c]) && !c.external) { c.shared = true; needClass(c) }
         for (e in enums.values) if (library(fileOf[e])) e.shared = true
         // A package by itself is all of its functions, called here or not: who will call them is not known.
@@ -321,6 +328,33 @@ class Elaborator(
             when (x) { is FnInfo -> if (x !in checkedFns) need(x); is ClassInfo -> { needClass(x); ctors[x]?.let { need(it) } } }
         }
         while (pending.isNotEmpty()) force(pending.removeFirst())
+    }
+
+    /**
+     * The program sets every global of the build: its own and those of packages from source here,
+     * those of a compiled package by calling the package's function. A package comes after the ones
+     * it depends on, compiled or not, so an initialiser may use what a dependency has set.
+     */
+    private fun inPackageOrder() {
+        val home = globalDecls.associate { it.first to nv.compiler.Packages.rootOf(it.third) }
+        val byRoot = program.globalInit.groupBy { (it as? SAssignGlobal)?.g?.let { g -> home[g] } }
+        val out = mutableListOf<S>()
+        for ((root, init) in order) {
+            if (init == null) { out += byRoot[root].orEmpty(); continue }
+            val f = FnInfo("init", init, emptyList(), emptyList(), TUnit, null, null).also { it.external = true; it.elaborated = true }
+            out += SExpr(XCall(f, emptyList(), TUnit))
+        }
+        val placed = out.toHashSet()
+        program.globalInit = out + program.globalInit.filter { it !in placed }
+    }
+
+    /** The exported pure functions of the package at [root] whose contract does not say what they return. */
+    fun unspecified(root: String): List<String> = fileOf.entries.mapNotNull { (x, file) ->
+        val f = x as? FnInfo ?: return@mapNotNull null
+        val d = f.decl as? FunctionDecl ?: return@mapNotNull null
+        if (!f.isPure || !exported(f) || library(file) || nv.compiler.Packages.rootOf(file) != nv.compiler.Packages.rootOf(root + "/" + nv.compiler.Package.FILE)) return@mapNotNull null
+        val says = d.ensures.any { c -> ((if (c.condition is ParenExpr) (c.condition as ParenExpr).inner else c.condition) as? BinaryExpr)?.let { it.op == BinaryOp.EQ && (it.left as? IdentExpr)?.name == "result" } == true }
+        if (says) null else (f.owner?.let { it.name + "." } ?: "") + f.name
     }
 
     /** Whether a program that uses the package may name the function: what its interface file lists and its module exports. */
@@ -492,7 +526,7 @@ class Elaborator(
     }
 
     private fun ccHolds(p: CCPredicate): Boolean = when (p) {
-        is CCPlatform -> p.platform.lowercase() == hostPlatform()
+        is CCPlatform -> p.platform.lowercase() == (platform ?: hostPlatform())
         is CCArch -> normArch(p.arch) == normArch(targetArch)
         is CCDebug -> !release
         is CCRelease -> release
@@ -1263,7 +1297,7 @@ class Elaborator(
         val INTO = setOf("nv_map_lookup", "nv_chan_recv", "nv_chan_try_recv", "nv_gen_next")
         val STD_MODULES = listOf(
             "core", "string", "math", "collections", "iter", "fmt", "io", "fs", "process", "time", "rand", "hash",
-            "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv",
+            "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv", "crypto",
         )
     }
 }

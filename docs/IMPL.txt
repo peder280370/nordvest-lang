@@ -5,8 +5,8 @@ What runs today, measured. The roadmap is in PLAN.txt.
 
 Last measured: 2026-12-21, macOS arm64, Apple Clang 21.
 
-  Conformance programs    135 of 135 pass     tests/conformance/run.sh
-  Unit tests              1230 pass     ./gradlew build
+  Conformance programs    136 of 136 pass     tests/conformance/run.sh
+  Unit tests              1236 pass     ./gradlew build
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -122,7 +122,7 @@ Functions
          Type-checked in every build, run only by nv test, where a failed
          `==` reports what the left side was. A program does not run the
          examples of the library it uses; `nv test --std [module…]` runs
-         them (148 in 13 of the 21 modules), and a unit test keeps them
+         them (153 in 14 of the 22 modules), and a unit test keeps them
          passing.
   ok     assert p                                     contract_assert
          A statement when a condition follows the word; `assert(p)` and
@@ -399,6 +399,11 @@ compiler and loaded on `import std.x` or on first use of one of their names.
          mean, median, percentile, variance and stddev (sample and
          population), covariance, correlation, histogram, over [float].
          Too little data is a broken `requires`.
+  ok     std.crypto                                   lib_crypto
+         Ed25519.verify(key, message, signature) and verifyBytes: is
+         this what the holder of the key signed (RFC 8032; key and
+         signature in Base64). Verification only. sha512 in std.hash.
+         Held against the JDK's Ed25519 and SHA-512 by the unit tests.
   ok     std.csv                                      lib_csv
          RFC 4180: quoted fields with separators, quotes and line breaks;
          a separator of choice; a table with a header row; a reader and a
@@ -508,10 +513,12 @@ TOOLS
          Not there: `nv debug` and `nv prove` without a file. Nothing
          has been fetched on Windows.
   ok     Compiled packages (PLAN.txt M13, D27)        tests/packages/run.sh
-         `nv pkg dist [-o dir] [--contracts none]` writes a package
-         without its source, and beside it each package it depends on
-         by path: nv.pkg with a [compiled] section, the licence files,
-         interface/<module>.nvi and code/any.ll. An interface file is
+         `nv pkg dist [-o dir] [--contracts none|both] [--sign key]`
+         writes a package without its source as <name>-<version>/, and
+         beside it each package it depends on by path: nv.pkg with a
+         [compiled] section, the licence files, interface/<module>.nvi
+         and code/any.ll; and one zip of them with an index, the same
+         bytes from the same source. An interface file is
          Nordvest: the public declarations with their doc comments and
          contracts, `todo()` for each body, the inferred types written
          out, a field that is not public as `_p<slot>`, a type that is
@@ -534,12 +541,26 @@ TOOLS
          the `requires` of the functions and constructors it calls,
          unless built for release. `nv prove` on the program reasons
          from `ensures result == …` in the interface.
+         `--contracts both` writes the code with and without checks,
+         and the program's --release takes the one without. A package
+         with `@asm` or `@if` gets a code file for each of six targets;
+         C in a package travels as source and the program's Clang
+         compiles it. The object of a code file is kept in the per-user
+         cache, and an optimised build links with -flto.
+         From a zip: `name = { url = "…zip", version = "1.0.0", key =
+         "…" }` (nv pkg add --url). `nv pkg install` fetches it (https
+         or a file), checks the Ed25519 signature in `….zip.sig`
+         against the key where the line has one, unpacks it in the
+         cache and writes its SHA-256 into nv.lock; a zip that changed
+         afterwards, or is not signed by that key, is refused.
+         `nv pkg key <file>` makes the key pair, `--sign` signs.
          Refused: a package built for another binary interface
-         (Package.ABI) or another machine, and a class that extends a
-         class of a compiled package (closed-class).
+         (Package.ABI) or with no code for this machine, and a class
+         that extends a class of a compiled package (closed-class).
          Not there (PLAN.txt M13 has the list): run on Linux or
-         Windows; a zip, a version in the directory name, a signature;
-         the code compiled once and kept; inlining across the boundary.
+         Windows; the per-target files other than this machine's were
+         never compiled; nothing has been fetched over https by a
+         test (files only).
   ok     nv outline <path>… [--pub] [--json]          unit test only
          The declarations of a file or directory without their bodies:
          each as written on one line, with its line, its requires, ensures
@@ -564,7 +585,7 @@ TOOLS
          What the doc comments of public declarations lack: a summary;
          `nil:` on a function that returns T?, `Err:` on one that returns
          a Result or throws; a `see:` that names nothing; `@param` and
-         `@return`. Exit status 1 when there is any. The 21 library
+         `@return`. Exit status 1 when there is any. The 22 library
          modules pass, and a test keeps it so. The format: a summary, any
          paragraphs, then the fields nil, Err, panics, aka, see, each of
          which may run over lines (DocComment in doc/Outline.kt).

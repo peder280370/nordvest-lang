@@ -65,7 +65,12 @@ class PackageTest : NvCompilerTestBase() {
         assertEquals(listOf("2: nv.pkg: there is no section [build]; the only one is [dependencies]"), problems("name = \"thing\"\n[build]\n"))
         assertEquals(listOf("3: nv.pkg: the dependency 'a' needs the least version that will do: `version = \"1.0.0\"`, fetched from the tag `v1.0.0`"), problems("name = \"thing\"\n[dependencies]\na = { git = \"x\" }\n"))
         assertEquals(listOf("3: nv.pkg: `a = \"1.0.0\"` names no place to fetch 'a' from; write `a = { git = \"<url>\", version = \"1.0.0\" }`"), problems("name = \"thing\"\n[dependencies]\na = \"1.0.0\"\n"))
-        assertTrue(problems("name = \"thing\"\n[dependencies]\na = { url = \"x\" }\n").single().startsWith("3: nv.pkg: a dependency is `a = { path = \"../a\" }`, or `a = { git = \"<url>\", version = \"1.0.0\" }`"))
+        assertTrue(problems("name = \"thing\"\n[dependencies]\na = { svn = \"x\" }\n").single().startsWith("3: nv.pkg: a dependency is `a = { path = \"../a\" }`, or `a = { git = \"<url>\", version = \"1.0.0\" }`"))
+        assertEquals(listOf("3: nv.pkg: the dependency 'a' needs its version, three numbers: `version = \"1.0.0\"`"), problems("name = \"thing\"\n[dependencies]\na = { url = \"x.zip\" }\n"))
+        Packages.parse(File("/nowhere/thing"), "name = \"thing\"\n[dependencies]\na = { url = \"x.zip\", version = \"1.2.0\", key = \"k\" }\n").let {
+            assertEquals(emptyList<Any>(), it.problems)
+            assertEquals(listOf(true, "x.zip", "1.2.0", "k"), it.dependencies.single().let { d -> listOf(d.url, d.git, d.version, d.key) })
+        }
         assertTrue(problems("name = \"thing\"\n[dependencies]\na = { git = \"x\", version = \"1.0\" }\n").single().contains("three numbers"))
         assertEquals(listOf("1: nv.pkg: there is no `name = \"…\"`; a package needs a name, which is how other packages import it"), problems("version = \"1.0.0\"\n"))
         assertTrue(problems("name = \"My-Thing\"\n").single().contains("cannot be imported"))
@@ -162,28 +167,45 @@ class PackageTest : NvCompilerTestBase() {
         "lib/src/lib.nv" to "let table = [10, 20, 30]\n\nfn pick(i: int) → int\n    → table[i]\n\n" +
             "/** The entry at `i`, doubled. */\npub fn entry(i: int) → int\n    requires i >= 0\n    → pick(i) * 2\n\n" +
             "/** Keeps a total. */\npub class Tally(pub name: str)\n    var total: int = 0\n\n    pub fn add(n: int) → int\n        total = total + n\n        → total\n",
-        "app/nv.pkg" to pkg("app", "entry = \"main.nv\"", "", "[dependencies]", "lib = { path = \"../out/lib\" }"),
-        "app/src/main.nv" to "import lib\n\nfn main()\n    let t = Tally(\"t\")\n    t.add(entry(1))\n    println(\"{t.name} {t.add(2)}\")\n")
+        "app/nv.pkg" to pkg("app", "entry = \"main.nv\"", "", "[dependencies]", "lib = { path = \"../out/lib-0.1.0\" }"),
+        "app/src/main.nv" to "import lib\n\nfn main()\n    let t = Tally(\"t\")\n    t.add(entry(1))\n    println(\"{t.name} {t.add(2)}\")\n    println(t)\n")
 
     @Test fun `a program builds against a compiled package`() = inDir(vendor) { dir ->
         assumeTrue(clangAvailable())
         assertEquals(0, nv.tools.Dist.run(Packages.load(File(dir, "lib")), File(dir, "out"), "own"))
-        val made = File(dir, "out/lib")
+        val made = File(dir, "out/lib-0.1.0")
         assertEquals(listOf("code", "interface", "nv.pkg"), made.list()!!.sorted())
         val shown = File(made, "interface/lib.nvi").readText()
         // What the package keeps to itself is not in its interface: not the function, not the global, not the field's name.
         assertFalse("pick" in shown || "table" in shown || "var total" in shown) { shown }
         assertTrue("pub fn entry(i: int) → int\n    requires i >= 0\n    todo()" in shown) { shown }
-        assertEquals("t 42", output(dir, "app/src/main.nv").trim())
+        // An object printed names its public fields; the private ones go by their slot, in the code as in the interface.
+        assertEquals("t 42\nTally(name: \"t\", _p1: 42)", output(dir, "app/src/main.nv").trim())
+        assertFalse("total" in File(made, "code/any.ll").readText())
         // An editor shows the declaration as it shows one from source: the interface file has the doc comment.
         val main = File(dir, "app/src/main.nv")
         val hover = nv.compiler.editor.LanguageService().hover(main.readText(), main.path, 5, 11)!!
         assertEquals("pub fn entry(i: int) → int" to true, hover.signature to (hover.doc.any { "The entry at `i`, doubled." in it }))
     }
 
+    @Test fun `no body reaches an interface, whatever the file begins with`() = inDir(mapOf(
+        "lib/nv.pkg" to pkg("lib"),
+        // No import and no module line, and the first declaration under an @if: there is no line to say where the head of the file ends.
+        "lib/src/lib.nv" to "@if(platform == \"windows\")\n    pub fn home() → str\n        → \"the body for windows\"\n@else\n    pub fn home() → str\n        → \"the body elsewhere\"\n\n" +
+            "fn secret() → int\n    → 41 + 1\n",
+        "lib/src/doc.nv" to "/**\n * What the module is for.\n */\n\npub fn one() → int\n    → secret2()\n\nfn secret2() → int\n    → 1\n")) { dir ->
+        assertEquals(0, nv.tools.Dist.run(Packages.load(File(dir, "lib")), File(dir, "out"), "own"))
+        val lib = File(dir, "out/lib-0.1.0/interface/lib.nvi").readText()
+        assertFalse("the body" in lib || "secret" in lib || "@if" in lib) { lib }
+        assertEquals(1, Regex("pub fn home").findAll(lib).count()) { lib }
+        val doc = File(dir, "out/lib-0.1.0/interface/doc.nvi").readText()
+        assertTrue("What the module is for." in doc && "secret2" !in doc) { doc }
+        assertEquals(nv.compiler.Package.TARGETS.map { "$it.ll" }.sorted(), File(dir, "out/lib-0.1.0/code").list()!!.sorted())
+    }
+
     @Test fun `a compiled package for another binary interface is refused`() = inDir(vendor) { dir ->
         assertEquals(0, nv.tools.Dist.run(Packages.load(File(dir, "lib")), File(dir, "out"), "own"))
-        File(dir, "out/lib/nv.pkg").let { it.writeText(it.readText().replace("abi = \"${Package.ABI}\"", "abi = \"0\"")) }
+        File(dir, "out/lib-0.1.0/nv.pkg").let { it.writeText(it.readText().replace("abi = \"${Package.ABI}\"", "abi = \"0\"")) }
         val all = errors(dir, "app/src/main.nv")
         assertTrue(all.any { it.code == "package-file" && "was built for the binary interface 0" in it.message }) { all.joinToString("\n") { it.message } }
     }

@@ -18,7 +18,8 @@ Two more for compiled packages (PLAN.txt M13):
 The script runs `kitapp` from source, writes `kit` and `numbers` as compiled packages with
 `nv pkg dist` (interface files and LLVM IR, no source), builds `kitapp` against those, and
 expects the same output; then again with `numbers` from source, with `kit` built without its
-checks, and the cases that are refused. A construct that a package can export belongs in
+checks or with both kinds of code, a package with a code file for each machine, the zip
+(signed, depended on by its address, changed, unsigned), and the cases that are refused. A construct that a package can export belongs in
 `kit`, with a use of it in `kitapp`.
 
 `run.sh` uses the `nv` of this checkout, or the one named by `NV`: `tests/install/run.sh` runs it

@@ -1,0 +1,42 @@
+/**
+ * Signatures: is this text, or this file, what the holder of a key signed?
+ *
+ *     a licence, a message   Ed25519.verify(key, text, signature)
+ *     a file's bytes         Ed25519.verifyBytes(key, bytes, signature)
+ *
+ * The key is the signer's public key and the signature what they made with the private one, both
+ * in Base64. `nv pkg key` makes a pair and `nv pkg dist --sign` signs with it; any other Ed25519
+ * (RFC 8032) gives the same signatures. A program only checks: the private key stays with the signer,
+ * so nothing here makes a signature. For digests see `std.hash`.
+ */
+module std.crypto
+
+@extern(fn: "nv_ed25519_verify")       fn _verify(key: str, message: str, signature: str) → bool
+@extern(fn: "nv_ed25519_verify_bytes") fn _verifyBytes(key: str, bytes: [int], signature: str) → bool
+
+/** Ed25519 signatures (RFC 8032): a 32-byte public key and a 64-byte signature, each as Base64. */
+pub class Ed25519
+    /**
+     * True if `signature` is the signature of `message` by the private key that `key` is the public key of.
+     *
+     * False for anything else: another message, another key, or a key or signature that is not
+     * Base64 of the right length. The message is its UTF-8 bytes.
+     *
+     * aka: checkSignature, verifySignature, isSigned
+     * see: Ed25519.verifyBytes
+     */
+    pub static fn verify(key: str, message: str, signature: str) → bool
+        example Ed25519.verify("PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=", "r", "kqAJqfDUyrhyDoILX2QlQKKye1QWUD+Ps3YiI+vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA==")
+        example ¬Ed25519.verify("PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=", "s", "kqAJqfDUyrhyDoILX2QlQKKye1QWUD+Ps3YiI+vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA==")
+        example ¬Ed25519.verify("not a key", "r", "kqAJqfDUyrhyDoILX2QlQKKye1QWUD+Ps3YiI+vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA==")
+        → _verify(key, message, signature)
+
+    /**
+     * As `verify`, for a message that is bytes: each element of `bytes` is one, in [0, 255].
+     *
+     * see: Ed25519.verify
+     */
+    pub static fn verifyBytes(key: str, bytes: [int], signature: str) → bool
+        requires ∀ b ∈ bytes: 0 ≤ b ∧ b ≤ 255
+        example Ed25519.verifyBytes("PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=", [0x72], "kqAJqfDUyrhyDoILX2QlQKKye1QWUD+Ps3YiI+vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA==")
+        → _verifyBytes(key, bytes, signature)

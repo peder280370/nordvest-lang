@@ -3,3 +3,6 @@ import squares
 /** Half the square of `x`. */
 pub fn halfSquare(x: float) → float
     → half(square(x))
+
+/** What the numbers of this package are counted in. */
+pub let base: int = 5 + 5

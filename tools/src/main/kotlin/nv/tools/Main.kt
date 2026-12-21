@@ -67,7 +67,7 @@ private fun printUsage() {
           nv test  --std [module…]        run the example clauses of the library
           nv doc   [path] [--html]        generate documentation
           nv doc --check <path>… | --std [module…]  what the doc comments of public declarations lack
-          nv pkg   <cmd>                  packages: init, new, add <name> --path <dir> | --git <url>, install, dist, list, licenses
+          nv pkg   <cmd>                  packages: init, new, add <name> --path <dir> | --git <url>, install, dist, key, list, licenses
           nv lsp                          start Language Server Protocol server (stdio)
           nv clean                        remove the .nv-cache directory (of the package, or here)
           nv version                      print version information
@@ -641,9 +641,12 @@ private fun cmdPkg(args: List<String>) {
                                                     depend on a package from git: the tag v1.2.0, or <dir>/v1.2.0 for a
                                                     package in a directory of the repository; the newest tag if no version
                   nv pkg install                    fetch the dependencies from git and write nv.lock
-                  nv pkg dist [-o dir] [--contracts none]
+                  nv pkg dist [-o dir] [--contracts none|both] [--sign <key file>]
                                                     write the package without its source, and those it depends on by path:
-                                                    interface files and LLVM IR that a program can depend on
+                                                    interface files and LLVM IR in <name>-<version>/, and one zip of them
+                  nv pkg key <file>                 a new key pair to sign with: the private key into the file, the public one printed
+                  nv pkg add <name> --url <zip> --version 1.2.0 [--key <public key>]
+                                                    depend on a package in a zip that `nv pkg dist` wrote
                   nv pkg list [--of <program>]      the packages of this build and where they are; or those a built program holds
                   nv pkg licenses                   the licence each package of the build states
             """.trimIndent())
@@ -684,7 +687,13 @@ private fun cmdPkg(args: List<String>) {
             val git = option("--git")
             val dir = option("--path")
             val entry: String; val said: String
-            if (git != null) {
+            val zip = option("--url")
+            if (zip != null) {
+                val version = option("--version") ?: fail("nv pkg add: a package from a zip needs its version: --version 1.2.0")
+                if (!nv.compiler.Versions.valid(version)) fail("nv pkg add: a version is three numbers, as in 1.0.0; found $version")
+                entry = "$name = { url = \"$zip\", version = \"$version\"" + (option("--key")?.let { ", key = \"$it\"" } ?: "") + " }"
+                said = "$name $version from $zip"
+            } else if (git != null) {
                 val inside = option("--dir")?.trim('/')
                 val version = option("--version") ?: try { Install.latest(git, inside) } catch (e: Install.Failed) { fail(e.message!!) }
                     ?: fail("nv pkg add: $git has no tag `${nv.compiler.Versions.tag(inside, "<version>")}`; a version of a package is such a tag" +
@@ -715,7 +724,7 @@ private fun cmdPkg(args: List<String>) {
             }
             pkg.file.writeText(lines.joinToString("\n") + "\n")
             println("nv pkg add: ${pkg.name} now depends on $said")
-            if (git != null) install(nv.compiler.Packages.load(pkg.root))
+            if (git != null || zip != null) install(nv.compiler.Packages.load(pkg.root))
         }
         "list" -> {
             val of = args.indexOf("--of")
@@ -742,8 +751,20 @@ private fun cmdPkg(args: List<String>) {
             val o = args.indexOf("-o")
             val out = if (o >= 0) File(args.getOrNull(o + 1) ?: fail("nv pkg dist: -o needs a directory")) else File(pkg.root, "dist")
             val c = args.indexOf("--contracts")
-            val contracts = if (c >= 0) args.getOrNull(c + 1)?.takeIf { it == "own" || it == "none" } ?: fail("nv pkg dist: --contracts takes own or none") else contractLevel
-            if (Dist.run(pkg, out, contracts) != 0) exitProcess(1)
+            val contracts = if (c >= 0) args.getOrNull(c + 1)?.takeIf { it == "own" || it == "none" || it == "both" } ?: fail("nv pkg dist: --contracts takes own, none or both") else contractLevel
+            val k = args.indexOf("--sign")
+            val key = if (k >= 0) File(args.getOrNull(k + 1) ?: fail("nv pkg dist: --sign needs the file of a key, as `nv pkg key <file>` writes one")) else null
+            if (Dist.run(pkg, out, contracts, key) != 0) exitProcess(1)
+        }
+        "key" -> {
+            val file = File(args.drop(1).firstOrNull { !it.startsWith("--") } ?: fail("nv pkg key: expected the file to write the private key to"))
+            if (file.exists()) fail("nv pkg key: ${file.path} exists; a key is not written over")
+            val (private, public) = Signing.generate()
+            file.writeText(private + "\n")
+            runCatching { file.setReadable(false, false); file.setReadable(true, true); file.setWritable(false, false); file.setWritable(true, true) }
+            println("nv pkg key: the private key is in ${file.path}: keep it, and keep it out of the repository")
+            println("the public key, for the line of whoever depends on what you sign:")
+            println("  key = \"$public\"")
         }
         "licenses", "licences" -> {
             val pkg = here("licenses")

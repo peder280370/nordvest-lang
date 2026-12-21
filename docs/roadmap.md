@@ -65,7 +65,7 @@ Open:
 
 **M8 GPU.** Element-wise kernels over arrays, compiled to SPIR-V, with explicit buffer types for moving data between CPU and GPU. SPIR-V is chosen because it is portable and belongs to no single vendor.
 
-**M11 Library, second tier.** Sixteen more modules, grouped by what each needs. Four are written, in Nordvest alone: `encoding`, `bytes`, `stats` and `csv`. Importing one of the others is a compile error that says the module is planned.
+**M11 Library, second tier.** Sixteen more modules, grouped by what each needs. Four are written, in Nordvest alone: `encoding`, `bytes`, `stats` and `csv`; `crypto` (checking an Ed25519 signature) came with M13. Importing one of the others is a compile error that says the module is planned.
 
 | Needs | Modules |
 |---|---|
@@ -88,7 +88,7 @@ Each is designed afresh as classes in the style of the existing library, with do
 
 `nv` is the build tool and `nv.pkg` a declarative file; versions are stated there and never in an import. `PLAN.txt` decision D21 gives the reasons. A package from git is still its source.
 
-**M13 Compiled packages.** A library handed over without its source, for those whose source is what they sell. The first three steps run on macOS: `nv pkg dist` writes the package, and a program builds, runs, is checked and is proved against it (`IMPL.txt`, TOOLS). Left: Linux and Windows, the zip and its signature, and keeping the compiled code between builds. It follows dependencies from git, which give it naming, fetching and `nv.lock`. The code of such a package is the compiler's LLVM text, one file for every platform, beside an interface without bodies.
+**M13 Compiled packages.** A library handed over without its source, for those whose source is what they sell. It runs on macOS: `nv pkg dist` writes the package and a signed zip of it and of those it depends on, and a program that names the zip by its address builds, runs, is checked and is proved against it (`IMPL.txt`, TOOLS). Left: Linux and Windows. It follows dependencies from git, which give it naming, fetching and `nv.lock`. The code of such a package is the compiler's LLVM text, one file for every platform (one for each where the package holds assembly or `@if`), beside an interface without bodies.
 
 | Step | What it adds |
 |---|---|

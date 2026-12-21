@@ -33,7 +33,9 @@ object Install {
         val got = HashMap<String, Chosen>()                     // name@version -> what the tag holds
         val walked = HashSet<String>()
 
-        fun fetch(d: Dependency): Chosen {
+        fun fetch(d0: Dependency): Chosen {
+            if (d0.url) return unzipped(d0, old[d0.name])
+            val d = d0
             val row = old[d.name]?.takeIf { it.git == d.git && (it.dir ?: "") == (d.dir ?: "") && it.version == d.version && it.commit != null }
             val cached = row?.let { Packages.checkout(d.git!!, it.commit!!) }?.takeIf { File(File(it, d.dir ?: ""), Package.FILE).isFile }
             val (checkout, commit, fresh) = if (cached != null) Triple(cached, row.commit!!, false) else {
@@ -64,7 +66,7 @@ object Install {
                     continue
                 }
                 val had = best[d.name]
-                if (had != null && (had.git != d.git || (had.dir ?: "") != (d.dir ?: ""))) throw Failed(
+                if (had != null && (had.git != d.git || !d.url && (had.dir ?: "") != (d.dir ?: ""))) throw Failed(
                     "nv pkg install: two packages are named '${d.name}': ${Locked.where(had.git, had.dir)} (asked for by ${askedBy[d.name]?.name}) and " +
                         "${Locked.where(d.git, d.dir)} (asked for by ${p.name}). A name is one package in a build.")
                 if (had == null || Versions.compare(d.version!!, had.version!!) > 0) { best[d.name] = d; askedBy[d.name] = p }
@@ -78,7 +80,7 @@ object Install {
         // The lines of what was chosen, so that the graph can be read; then a line for every other package in it.
         val chosen = best.values.map { got["${it.name}@${it.version}"]!! }
         fun row(c: Chosen) = File(c.checkout, c.need.dir ?: "").let { dir ->
-            Locked(c.need.name, c.pkg.version, git = c.need.git, dir = c.need.dir, commit = c.commit, hash = Packages.treeHash(dir), license = c.pkg.license)
+            Locked(c.need.name, c.pkg.version, git = c.need.git, dir = c.need.dir, commit = c.commit, hash = Packages.treeHash(dir), license = c.pkg.license, url = c.need.url)
         }
         val rows = LinkedHashMap<String, Locked>()
         chosen.forEach { rows[it.need.name] = row(it) }
@@ -91,11 +93,44 @@ object Install {
             val checkout = graph.fetched[p.root.path]
             rows[p.name] = if (checkout == null) Locked(p.name, p.version, path = runCatching { p.root.relativeTo(root.root).path.replace('\\', '/') }.getOrDefault(p.root.path), license = p.license)
             else chosen.first { it.checkout == checkout }.let { c ->
-                Locked(p.name, p.version, git = c.need.git, dir = p.root.relativeTo(checkout).path.replace('\\', '/'), commit = c.commit, hash = Packages.treeHash(p.root), license = p.license)
+                Locked(p.name, p.version, git = c.need.git, dir = p.root.relativeTo(checkout).path.replace('\\', '/'), commit = c.commit, hash = Packages.treeHash(p.root), license = p.license, url = c.need.url)
             }
         }
         write()
         return Result(rows.values.sortedBy { it.name }, chosen.filter { it.fresh }.map { it.need.name }.toSet())
+    }
+
+    /**
+     * A dependency that is a zip of packages (`nv pkg dist`): fetched, checked against the key on
+     * its line where there is one, and unpacked into the cache under the SHA-256 of its bytes, which
+     * is what nv.lock records. The package is the one of that name in the zip's index.
+     */
+    private fun unzipped(d: Dependency, row: Locked?): Chosen {
+        val known = row?.takeIf { it.url && it.git == d.git && it.version == d.version && it.commit != null }
+        var dest = known?.let { Packages.checkout(d.git!!, it.commit!!) }?.takeIf { File(it, Zip.INDEX).isFile }
+        val fresh = dest == null
+        var sum = known?.commit
+        if (dest == null) {
+            val bytes = Zip.fetch(d.git!!) ?: throw Failed("nv pkg install: cannot fetch '${d.name}' ${d.version} from ${d.git}")
+            sum = Zip.sha256(bytes)
+            if (known != null && known.commit != sum) throw Failed(
+                "nv pkg install: ${d.git} is no longer the file nv.lock records for '${d.name}' (${known.commit}); it is now $sum.\n" +
+                    "  If that is intended, delete the line of '${d.name}' from nv.lock and install again.")
+            if (d.key != null) {
+                val sig = Zip.fetch(Zip.beside(d.git!!, ".sig")) ?: throw Failed("nv pkg install: '${d.name}' is to be signed (its line has a key), and there is no ${Zip.beside(d.git!!, ".sig")}")
+                if (!Signing.verify(d.key!!, bytes, String(sig).trim())) throw Failed("nv pkg install: the signature of ${d.git} is not by the key on the line of '${d.name}': the file was changed, or signed by someone else")
+            }
+            dest = Packages.checkout(d.git!!, sum)
+            if (!File(dest, Zip.INDEX).isFile) Zip.unpack(bytes, dest)
+        }
+        val index = Lock.parse(File(dest, Zip.INDEX).takeIf { it.isFile }?.readText() ?: throw Failed("nv pkg install: ${d.git} is not a zip of packages: it has no ${Zip.INDEX}"))
+        val entry = index[d.name] ?: throw Failed("nv pkg install: ${d.git} holds ${index.keys.joinToString(", ")}, and no package named '${d.name}'")
+        val dir = File(dest, entry.dir ?: "")
+        val pkg = Packages.load(dir)
+        if (pkg.name != d.name || pkg.version != d.version) throw Failed("nv pkg install: ${d.git} holds '${pkg.name}' ${pkg.version}, and nv.pkg asks for '${d.name}' ${d.version}")
+        if (known?.hash != null && Packages.treeHash(dir) != known.hash) throw Failed(
+            "nv pkg install: the files of '${d.name}' ${d.version} are not the ones nv.lock records (${dir.path}). Delete that directory to fetch them again.")
+        return Chosen(d.copy(dir = entry.dir), dest!!, sum!!, pkg, fresh)
     }
 
     /** The repository of [d] at its tag, put in the cache; and the commit the tag is. */

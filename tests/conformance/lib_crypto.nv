@@ -1,0 +1,15 @@
+// std.crypto: checking an Ed25519 signature, and SHA-512 of std.hash.
+import std.crypto
+import std.hash
+
+fn main()
+    // The second test of RFC 8032: the one byte 0x72.
+    let key = "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="
+    let signature = "kqAJqfDUyrhyDoILX2QlQKKye1QWUD+Ps3YiI+vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA=="
+    print(Ed25519.verify(key, "r", signature))
+    print(Ed25519.verify(key, "R", signature))
+    print(Ed25519.verifyBytes(key, [0x72], signature))
+    print(Ed25519.verify(signature, "r", key))
+    print(Ed25519.verify("", "r", ""))
+    print(sha512("").size())
+    print(sha512("abc")[0, 15])

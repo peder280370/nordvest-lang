@@ -150,7 +150,7 @@ object Compiler {
 
     private fun front(
         source: String, sourcePath: String, targetArch: String, testMode: Boolean, debugInfo: Boolean, analysis: nv.compiler.nir.Analysis?,
-        release: Boolean = false, contracts: String = "own", checked: Boolean = false, alone: Boolean = false,
+        release: Boolean = false, contracts: String = "own", checked: Boolean = false, alone: Boolean = false, platform: String? = null,
     ): Front {
         val errors = mutableListOf<CompileError>()
         val dependencies = mutableListOf<String>()
@@ -218,7 +218,9 @@ object Compiler {
         // A compiled package comes as a module of its own: the program links it and sets it up before its own globals.
         val compiled = graph?.compiled.orEmpty().filter { !alone || it.root.path != elab.ownPackage }
         elab.inits = compiled.map { Package.init(it.name) }
-        elab.program.linked = compiled.map { it.code.absolutePath }
+        elab.program.linked = compiled.map { it.code(release).absolutePath }
+        elab.platform = platform
+        elab.order = graph?.order.orEmpty().map { p -> p.root.path to (if (p in compiled) Package.init(p.name) else null) }
         elab.whole = compiled.flatMap { c -> c.dependencies.mapNotNull { d -> graph?.packages?.get(d.name) } }.filter { !it.compiled }.map { it.root.path }.toSet()
         if (alone) { elab.alone = elab.ownPackage; elab.trace = false }
         elab.debugInfo = debugInfo
@@ -248,21 +250,24 @@ object Compiler {
 
     /** A package compiled by itself: its code as one module, and its public declarations without bodies, a file for each module. */
     sealed class PackageResult {
-        class Compiled(val llvmIr: String, val interfaces: Map<String, String>) : PackageResult()
+        /** [unspecified]: the public pure functions that state no `ensures result == …`, which a proof about a caller cannot see into. */
+        class Compiled(val llvmIr: String, val interfaces: Map<String, String>, val unspecified: List<String> = emptyList()) : PackageResult()
         class Failure(val errors: List<CompileError>) : PackageResult()
     }
 
     /**
      * The package [pkg] as a compiled package (`nv pkg dist`, PLAN.txt M13). The module holds the
      * package's own code: what it calls of the packages it depends on, it calls by symbol.
-     * With [contracts] `none` the clauses inside the package are not checked.
+     * With [contracts] `none` the clauses inside the package are not checked. [target] is the
+     * machine the code is for, `linux-x86_64`, where that is not this one: it decides `@if` and `@asm`.
      */
-    fun packageModule(pkg: Package, contracts: String = "own"): PackageResult {
+    fun packageModule(pkg: Package, contracts: String = "own", target: String? = null): PackageResult {
         val files = pkg.sources.walkTopDown().filter { it.isFile && it.name.endsWith(".nv") }.sortedBy { it.path }.toList()
         // A file that imports every module of the package stands in for the program.
         val entry = java.io.File(pkg.sources, ".dist.nv").path
         val source = files.mapNotNull { pkg.moduleOf(it) }.joinToString("") { "import $it\n" }
-        val f = front(source, entry, detectHostArch(), testMode = false, debugInfo = false, analysis = null, contracts = contracts, alone = true)
+        val f = front(source, entry, target?.substringAfter('-') ?: detectHostArch(), testMode = false, debugInfo = false, analysis = null, contracts = contracts, alone = true,
+            platform = target?.substringBefore('-'))
         val program = f.program; val elab = f.elab
         if (f.errors.isNotEmpty() || program == null || elab == null) return PackageResult.Failure(inOrder(f.errors, entry))
         return try {
@@ -273,7 +278,7 @@ object Compiler {
                 interfaces[rel] = nv.compiler.doc.Interface.of(file.readText(), file.path, elab, "${pkg.moduleOf(file)}, of ${pkg.name} ${pkg.version}")
                     ?: return PackageResult.Failure(listOf(CompileError("the file could not be read as a program", file.path, 0, 0, code = "internal")))
             }
-            PackageResult.Compiled(ir, interfaces)
+            PackageResult.Compiled(ir, interfaces, elab.unspecified(pkg.root.path))
         } catch (e: nv.compiler.nir.ElabError) {
             PackageResult.Failure(inOrder(listOf(e.toCompileError(e.file?.ifEmpty { null } ?: entry)), entry))
         } catch (e: IllegalStateException) {

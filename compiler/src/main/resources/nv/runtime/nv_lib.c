@@ -604,3 +604,237 @@ void nv_wait_group_wait(int64_t h) {
     WaitGroup *w = (WaitGroup *)(intptr_t)h;
     nv_plat_mutex_lock(w->mu); while (w->count > 0) nv_plat_cond_wait(w->cv, w->mu); nv_plat_mutex_unlock(w->mu);
 }
+
+/* ── SHA-512 and Ed25519 (std.hash, std.crypto) ─────────────────────────────
+ * Verification only: a program checks a signature (of a licence, of a file it was sent); signing is
+ * done by whoever holds the private key, with `nv pkg dist --sign` or any other Ed25519. The curve
+ * arithmetic is TweetNaCl's (public domain: Bernstein, van Gastel, Janssen, Lange, Schwabe, Smetsers),
+ * which is small and has no table to get wrong. */
+
+static uint64_t ror64(uint64_t x, int n) { return x >> n | x << (64 - n); }
+
+static void sha512(const unsigned char *m, size_t n, unsigned char out[64]) {
+    static const uint64_t K[80] = {
+        0x428a2f98d728ae22ull,0x7137449123ef65cdull,0xb5c0fbcfec4d3b2full,0xe9b5dba58189dbbcull,0x3956c25bf348b538ull,0x59f111f1b605d019ull,0x923f82a4af194f9bull,0xab1c5ed5da6d8118ull,
+        0xd807aa98a3030242ull,0x12835b0145706fbeull,0x243185be4ee4b28cull,0x550c7dc3d5ffb4e2ull,0x72be5d74f27b896full,0x80deb1fe3b1696b1ull,0x9bdc06a725c71235ull,0xc19bf174cf692694ull,
+        0xe49b69c19ef14ad2ull,0xefbe4786384f25e3ull,0x0fc19dc68b8cd5b5ull,0x240ca1cc77ac9c65ull,0x2de92c6f592b0275ull,0x4a7484aa6ea6e483ull,0x5cb0a9dcbd41fbd4ull,0x76f988da831153b5ull,
+        0x983e5152ee66dfabull,0xa831c66d2db43210ull,0xb00327c898fb213full,0xbf597fc7beef0ee4ull,0xc6e00bf33da88fc2ull,0xd5a79147930aa725ull,0x06ca6351e003826full,0x142929670a0e6e70ull,
+        0x27b70a8546d22ffcull,0x2e1b21385c26c926ull,0x4d2c6dfc5ac42aedull,0x53380d139d95b3dfull,0x650a73548baf63deull,0x766a0abb3c77b2a8ull,0x81c2c92e47edaee6ull,0x92722c851482353bull,
+        0xa2bfe8a14cf10364ull,0xa81a664bbc423001ull,0xc24b8b70d0f89791ull,0xc76c51a30654be30ull,0xd192e819d6ef5218ull,0xd69906245565a910ull,0xf40e35855771202aull,0x106aa07032bbd1b8ull,
+        0x19a4c116b8d2d0c8ull,0x1e376c085141ab53ull,0x2748774cdf8eeb99ull,0x34b0bcb5e19b48a8ull,0x391c0cb3c5c95a63ull,0x4ed8aa4ae3418acbull,0x5b9cca4f7763e373ull,0x682e6ff3d6b2b8a3ull,
+        0x748f82ee5defb2fcull,0x78a5636f43172f60ull,0x84c87814a1f0ab72ull,0x8cc702081a6439ecull,0x90befffa23631e28ull,0xa4506cebde82bde9ull,0xbef9a3f7b2c67915ull,0xc67178f2e372532bull,
+        0xca273eceea26619cull,0xd186b8c721c0c207ull,0xeada7dd6cde0eb1eull,0xf57d4f7fee6ed178ull,0x06f067aa72176fbaull,0x0a637dc5a2c898a6ull,0x113f9804bef90daeull,0x1b710b35131c471bull,
+        0x28db77f523047d84ull,0x32caab7b40c72493ull,0x3c9ebe0a15c9bebcull,0x431d67c49c100d4cull,0x4cc5d4becb3e42b6ull,0x597f299cfc657e2aull,0x5fcb6fab3ad6faecull,0x6c44198c4a475817ull };
+    uint64_t h[8] = { 0x6a09e667f3bcc908ull,0xbb67ae8584caa73bull,0x3c6ef372fe94f82bull,0xa54ff53a5f1d36f1ull,0x510e527fade682d1ull,0x9b05688c2b3e6c1full,0x1f83d9abfb41bd6bull,0x5be0cd19137e2179ull };
+    size_t total = (n + 17 + 127) / 128 * 128;
+    unsigned char *p = calloc(total, 1);
+    memcpy(p, m, n); p[n] = 0x80;
+    uint64_t bits = (uint64_t)n * 8;
+    for (int i = 0; i < 8; i++) p[total - 1 - i] = (unsigned char)(bits >> (8 * i));
+    for (size_t off = 0; off < total; off += 128) {
+        uint64_t w[80];
+        for (int i = 0; i < 16; i++) { w[i] = 0; for (int j = 0; j < 8; j++) w[i] = w[i] << 8 | p[off + 8 * i + j]; }
+        for (int i = 16; i < 80; i++) {
+            uint64_t s0 = ror64(w[i - 15], 1) ^ ror64(w[i - 15], 8) ^ (w[i - 15] >> 7), s1 = ror64(w[i - 2], 19) ^ ror64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint64_t v[8]; memcpy(v, h, sizeof v);
+        for (int i = 0; i < 80; i++) {
+            uint64_t S1 = ror64(v[4], 14) ^ ror64(v[4], 18) ^ ror64(v[4], 41), ch = (v[4] & v[5]) ^ (~v[4] & v[6]);
+            uint64_t t1 = v[7] + S1 + ch + K[i] + w[i];
+            uint64_t S0 = ror64(v[0], 28) ^ ror64(v[0], 34) ^ ror64(v[0], 39), maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            v[7] = v[6]; v[6] = v[5]; v[5] = v[4]; v[4] = v[3] + t1; v[3] = v[2]; v[2] = v[1]; v[1] = v[0]; v[0] = t1 + S0 + maj;
+        }
+        for (int i = 0; i < 8; i++) h[i] += v[i];
+    }
+    free(p);
+    for (int i = 0; i < 8; i++) for (int j = 0; j < 8; j++) out[8 * i + j] = (unsigned char)(h[i] >> (56 - 8 * j));
+}
+
+NvStr *nv_hash_sha512(NvStr *s) {
+    unsigned char out[64];
+    sha512((const unsigned char *)s->data, (size_t)s->len, out);
+    return hex(out, 64);
+}
+
+typedef int64_t gf[16];
+static const gf gf0 = {0}, gf1 = {1},
+    ed_D  = {0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070, 0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203},
+    ed_D2 = {0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0, 0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406},
+    ed_X  = {0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c, 0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169},
+    ed_Y  = {0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666},
+    ed_I  = {0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43, 0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83};
+
+static void gf_set(gf r, const gf a) { for (int i = 0; i < 16; i++) r[i] = a[i]; }
+static void gf_car(gf o) {
+    for (int i = 0; i < 16; i++) {
+        o[i] += (1LL << 16);
+        int64_t c = o[i] >> 16;
+        o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);
+        o[i] -= c * 65536;
+    }
+}
+static void gf_sel(gf p, gf q, int b) {
+    int64_t c = ~(int64_t)(b - 1);
+    for (int i = 0; i < 16; i++) { int64_t t = c & (p[i] ^ q[i]); p[i] ^= t; q[i] ^= t; }
+}
+static void gf_pack(unsigned char *o, const gf n) {
+    gf m, t;
+    gf_set(t, n);
+    gf_car(t); gf_car(t); gf_car(t);
+    for (int j = 0; j < 2; j++) {
+        m[0] = t[0] - 0xffed;
+        for (int i = 1; i < 15; i++) { m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1); m[i - 1] &= 0xffff; }
+        m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
+        int b = (int)((m[15] >> 16) & 1);
+        m[14] &= 0xffff;
+        gf_sel(t, m, 1 - b);
+    }
+    for (int i = 0; i < 16; i++) { o[2 * i] = (unsigned char)(t[i] & 0xff); o[2 * i + 1] = (unsigned char)(t[i] >> 8); }
+}
+static bool gf_neq(const gf a, const gf b) { unsigned char c[32], d[32]; gf_pack(c, a); gf_pack(d, b); return memcmp(c, d, 32) != 0; }
+static unsigned char gf_par(const gf a) { unsigned char d[32]; gf_pack(d, a); return d[0] & 1; }
+static void gf_unpack(gf o, const unsigned char *n) { for (int i = 0; i < 16; i++) o[i] = n[2 * i] + ((int64_t)n[2 * i + 1] << 8); o[15] &= 0x7fff; }
+static void gf_add(gf o, const gf a, const gf b) { for (int i = 0; i < 16; i++) o[i] = a[i] + b[i]; }
+static void gf_sub(gf o, const gf a, const gf b) { for (int i = 0; i < 16; i++) o[i] = a[i] - b[i]; }
+static void gf_mul(gf o, const gf a, const gf b) {
+    int64_t t[31];
+    for (int i = 0; i < 31; i++) t[i] = 0;
+    for (int i = 0; i < 16; i++) for (int j = 0; j < 16; j++) t[i + j] += a[i] * b[j];
+    for (int i = 0; i < 15; i++) t[i] += 38 * t[i + 16];
+    for (int i = 0; i < 16; i++) o[i] = t[i];
+    gf_car(o); gf_car(o);
+}
+static void gf_inv(gf o, const gf in) {
+    gf c; gf_set(c, in);
+    for (int a = 253; a >= 0; a--) { gf_mul(c, c, c); if (a != 2 && a != 4) gf_mul(c, c, in); }
+    gf_set(o, c);
+}
+static void gf_pow2523(gf o, const gf in) {
+    gf c; gf_set(c, in);
+    for (int a = 250; a >= 0; a--) { gf_mul(c, c, c); if (a != 1) gf_mul(c, c, in); }
+    gf_set(o, c);
+}
+static void ed_add(gf p[4], gf q[4]) {
+    gf a, b, c, d, t, e, f, g, h;
+    gf_sub(a, p[1], p[0]); gf_sub(t, q[1], q[0]); gf_mul(a, a, t);
+    gf_add(b, p[0], p[1]); gf_add(t, q[0], q[1]); gf_mul(b, b, t);
+    gf_mul(c, p[3], q[3]); gf_mul(c, c, ed_D2);
+    gf_mul(d, p[2], q[2]); gf_add(d, d, d);
+    gf_sub(e, b, a); gf_sub(f, d, c); gf_add(g, d, c); gf_add(h, b, a);
+    gf_mul(p[0], e, f); gf_mul(p[1], h, g); gf_mul(p[2], g, f); gf_mul(p[3], e, h);
+}
+static void ed_cswap(gf p[4], gf q[4], unsigned char b) { for (int i = 0; i < 4; i++) gf_sel(p[i], q[i], b); }
+static void ed_pack(unsigned char *r, gf p[4]) {
+    gf tx, ty, zi;
+    gf_inv(zi, p[2]); gf_mul(tx, p[0], zi); gf_mul(ty, p[1], zi);
+    gf_pack(r, ty);
+    r[31] ^= (unsigned char)(gf_par(tx) << 7);
+}
+static void ed_scalarmult(gf p[4], gf q[4], const unsigned char *s) {
+    gf_set(p[0], gf0); gf_set(p[1], gf1); gf_set(p[2], gf1); gf_set(p[3], gf0);
+    for (int i = 255; i >= 0; --i) {
+        unsigned char b = (s[i / 8] >> (i & 7)) & 1;
+        ed_cswap(p, q, b); ed_add(q, p); ed_add(p, p); ed_cswap(p, q, b);
+    }
+}
+static void ed_scalarbase(gf p[4], const unsigned char *s) {
+    gf q[4];
+    gf_set(q[0], ed_X); gf_set(q[1], ed_Y); gf_set(q[2], gf1); gf_mul(q[3], ed_X, ed_Y);
+    ed_scalarmult(p, q, s);
+}
+static const int64_t ed_L[32] = { 0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10 };
+static void ed_modL(unsigned char *r, int64_t x[64]) {
+    int64_t carry;
+    for (int i = 63; i >= 32; --i) {
+        carry = 0;
+        int j;
+        for (j = i - 32; j < i - 12; ++j) {
+            x[j] += carry - 16 * x[i] * ed_L[j - (i - 32)];
+            carry = (x[j] + 128) >> 8;
+            x[j] -= carry * 256;
+        }
+        x[j] += carry;
+        x[i] = 0;
+    }
+    carry = 0;
+    for (int j = 0; j < 32; j++) { x[j] += carry - (x[31] >> 4) * ed_L[j]; carry = x[j] >> 8; x[j] &= 255; }
+    for (int j = 0; j < 32; j++) x[j] -= carry * ed_L[j];
+    for (int i = 0; i < 32; i++) { x[i + 1] += x[i] >> 8; r[i] = (unsigned char)(x[i] & 255); }
+}
+static void ed_reduce(unsigned char *r) {
+    int64_t x[64];
+    for (int i = 0; i < 64; i++) x[i] = (int64_t)r[i];
+    for (int i = 0; i < 64; i++) r[i] = 0;
+    ed_modL(r, x);
+}
+static bool ed_unpackneg(gf r[4], const unsigned char p[32]) {
+    gf t, chk, num, den, den2, den4, den6;
+    gf_set(r[2], gf1);
+    gf_unpack(r[1], p);
+    gf_mul(num, r[1], r[1]); gf_mul(den, num, ed_D); gf_sub(num, num, r[2]); gf_add(den, r[2], den);
+    gf_mul(den2, den, den); gf_mul(den4, den2, den2); gf_mul(den6, den4, den2);
+    gf_mul(t, den6, num); gf_mul(t, t, den);
+    gf_pow2523(t, t);
+    gf_mul(t, t, num); gf_mul(t, t, den); gf_mul(t, t, den); gf_mul(r[0], t, den);
+    gf_mul(chk, r[0], r[0]); gf_mul(chk, chk, den);
+    if (gf_neq(chk, num)) gf_mul(r[0], r[0], ed_I);
+    gf_mul(chk, r[0], r[0]); gf_mul(chk, chk, den);
+    if (gf_neq(chk, num)) return false;
+    if (gf_par(r[0]) == (p[31] >> 7)) gf_sub(r[0], gf0, r[0]);
+    gf_mul(r[3], r[0], r[1]);
+    return true;
+}
+
+/* True if sig (64 bytes) is the signature of m by the key pk (32 bytes), as RFC 8032 defines it. */
+static bool ed25519_verify(const unsigned char *sig, const unsigned char *m, size_t n, const unsigned char *pk) {
+    /* S must be below the order of the group: without this a signature has a second form that also passes. */
+    for (int i = 31; i >= 0; i--) {
+        if (sig[32 + i] < (unsigned char)ed_L[i]) break;
+        if (sig[32 + i] > (unsigned char)ed_L[i] || i == 0) return false;
+    }
+    gf p[4], q[4];
+    if (!ed_unpackneg(q, pk)) return false;
+    unsigned char *buf = malloc(64 + n), h[64], t[32];
+    memcpy(buf, sig, 32); memcpy(buf + 32, pk, 32); if (n) memcpy(buf + 64, m, n);
+    sha512(buf, 64 + n, h);
+    free(buf);
+    ed_reduce(h);
+    ed_scalarmult(p, q, h);
+    ed_scalarbase(q, sig + 32);
+    ed_add(p, q);
+    ed_pack(t, p);
+    return memcmp(sig, t, 32) == 0;
+}
+
+/* Base64 into out (at most cap bytes); the count, or -1 if s is not Base64 or is longer. */
+static int64_t b64_bytes(NvStr *s, unsigned char *out, int64_t cap) {
+    int64_t n = 0; uint32_t acc = 0; int bits = 0;
+    for (int64_t i = 0; i < s->len; i++) {
+        unsigned char c = (unsigned char)s->data[i];
+        int v;
+        if (c >= 'A' && c <= 'Z') v = c - 'A'; else if (c >= 'a' && c <= 'z') v = c - 'a' + 26; else if (c >= '0' && c <= '9') v = c - '0' + 52;
+        else if (c == '+' || c == '-') v = 62; else if (c == '/' || c == '_') v = 63;
+        else if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
+        else return -1;
+        acc = acc << 6 | (uint32_t)v; bits += 6;
+        if (bits >= 8) { bits -= 8; if (n >= cap) return -1; out[n++] = (unsigned char)(acc >> bits); }
+    }
+    return n;
+}
+
+bool nv_ed25519_verify(NvStr *key, NvStr *message, NvStr *signature) {
+    unsigned char pk[32], sig[64];
+    if (b64_bytes(key, pk, 32) != 32 || b64_bytes(signature, sig, 64) != 64) return false;
+    return ed25519_verify(sig, (const unsigned char *)message->data, (size_t)message->len, pk);
+}
+
+bool nv_ed25519_verify_bytes(NvStr *key, NvArray *bytes, NvStr *signature) {
+    unsigned char pk[32], sig[64];
+    if (b64_bytes(key, pk, 32) != 32 || b64_bytes(signature, sig, 64) != 64) return false;
+    unsigned char *m = malloc((size_t)bytes->len + 1);
+    for (int64_t i = 0; i < bytes->len; i++) m[i] = (unsigned char)bytes->data[i];
+    bool ok = ed25519_verify(sig, m, (size_t)bytes->len, pk);
+    free(m);
+    return ok;
+}

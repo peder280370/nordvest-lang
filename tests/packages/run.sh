@@ -128,21 +128,23 @@ else
     contains "the program, from source" "$FROM_SOURCE" "Counter requires start ≥ 0"
 
     cd "$DIR/kit"
-    check "nv pkg dist" $'nv pkg dist: kit 0.3.0 → '"$T"$'/dist/kit  (2 modules, contracts checked)\nnv pkg dist: numbers 0.1.0 → '"$T"$'/dist/numbers  (2 modules, contracts checked)' "$("$NV" pkg dist -o "$T/dist" 2>&1)"
-    check "a compiled package has no source" "LICENSE code interface nv.pkg" "$(ls "$T/dist/kit" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
-    contains "its nv.pkg says how it was built" "$(cat "$T/dist/kit/nv.pkg")" $'[compiled]\nabi = "1"'
-    contains "its interface has no bodies" "$(cat "$T/dist/kit/interface/kit.nvi")" $'pub fn ratio(n: int, d: int) → int\n    requires d != 0\n    ensures result * d <= n\n    todo()'
-    contains "a field that is not public has no name" "$(cat "$T/dist/kit/interface/kit.nvi")" $'    let _p2: int\n    pub var step: int'
-    cp "$T/dist/kit/code/any.ll" "$T/first.ll"
+    DIST="$("$NV" pkg dist -o "$T/dist" 2>&1)"
+    contains "nv pkg dist" "$DIST" $'nv pkg dist: kit 0.3.0 → '"$T"$'/dist/kit-0.3.0  (2 modules, contracts checked)\nnv pkg dist: numbers 0.1.0 → '"$T"$'/dist/numbers-0.1.0  (2 modules, contracts checked)\n  note: 1 public pure function without `ensures result == …`; `nv prove` on a program cannot reason about a call of square'
+    contains "nv pkg dist, the zip" "$DIST" "nv pkg dist: $T/dist/kit-0.3.0.zip  (2 packages, sha256 "
+    check "a compiled package has no source" "LICENSE code interface nv.pkg" "$(ls "$T/dist/kit-0.3.0" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    contains "its nv.pkg says how it was built" "$(cat "$T/dist/kit-0.3.0/nv.pkg")" $'[compiled]\nabi = "1"'
+    contains "its interface has no bodies" "$(cat "$T/dist/kit-0.3.0/interface/kit.nvi")" $'pub fn ratio(n: int, d: int) → int\n    requires d != 0\n    ensures result * d <= n\n    todo()'
+    contains "a field that is not public has no name" "$(cat "$T/dist/kit-0.3.0/interface/kit.nvi")" $'    let _p2: int\n    pub var step: int'
+    cp "$T/dist/kit-0.3.0/code/any.ll" "$T/first.ll"
     "$NV" pkg dist -o "$T/dist" >/dev/null 2>&1
-    passes "the same source gives the same code" cmp "$T/first.ll" "$T/dist/kit/code/any.ll"
+    passes "the same source gives the same code" cmp "$T/first.ll" "$T/dist/kit-0.3.0/code/any.ll"
 
     cp -R "$DIR/kitapp" "$T/app" && rm -rf "$T/app/.nv-cache"
     cd "$T/app"
-    sed -i.bak 's|path = "../kit"|path = "../dist/kit"|' nv.pkg && rm nv.pkg.bak
+    sed -i.bak 's|path = "../kit"|path = "../dist/kit-0.3.0"|' nv.pkg && rm nv.pkg.bak
     check "the program, against the compiled package" "$FROM_SOURCE" "$("$NV" run 2>&1)"
     passes "nv check, against the compiled package" "$NV" check
-    check "nv pkg list, with compiled packages" $'kitapp 0.1.0  .  (program, entry main.nv)\n  kit 0.3.0  ../dist/kit\n  numbers 0.1.0  ../dist/numbers' "$("$NV" pkg list 2>&1)"
+    check "nv pkg list, with compiled packages" $'kitapp 0.1.0  .  (program, entry main.nv)\n  kit 0.3.0  ../dist/kit-0.3.0\n  numbers 0.1.0  ../dist/numbers-0.1.0' "$("$NV" pkg list 2>&1)"
     contains "nv pkg licenses, with a compiled package" "$("$NV" pkg licenses 2>&1)" "kit 0.3.0      MIT"
     passes "nv build --release, against the compiled package" "$NV" build --release -o rel
     check "the release build" "$(echo "$FROM_SOURCE" | head -12)" "$(./rel 2>&1 | head -12)"
@@ -156,20 +158,65 @@ else
     fi
 
     # One package compiled and the one it depends on from source.
-    rm -rf "$T/dist/numbers" && cp -R "$DIR/numbers" "$T/dist/numbers" && rm -rf "$T/dist/numbers/.nv-cache"
+    rm -rf "$T/dist/numbers-0.1.0" && cp -R "$DIR/numbers" "$T/dist/numbers-0.1.0" && rm -rf "$T/dist/numbers-0.1.0/.nv-cache"
     check "a compiled package over a package from source" "$FROM_SOURCE" "$("$NV" run 2>&1)"
 
     printf 'import kit\n\nclass Mine(name: str) : Counter\n' > src/mine.nv
     contains "a class of a compiled package is not open to subclasses" "$("$NV" check src/mine.nv 2>&1)" "'Mine' cannot extend 'Counter': a class of a compiled package is not open to subclasses"
     rm src/mine.nv
-    sed -i.bak 's/^abi = "1"/abi = "0"/' "$T/dist/kit/nv.pkg"
+    sed -i.bak 's/^abi = "1"/abi = "0"/' "$T/dist/kit-0.3.0/nv.pkg"
     contains "a package built for another binary interface is refused" "$("$NV" check 2>&1)" "the compiled package 'kit' was built for the binary interface 0"
 
     # Built without its checks: the package checks nothing, and the program checks what it asks of the package.
     (cd "$DIR/kit" && "$NV" pkg dist -o "$T/dist" --contracts none >/dev/null 2>&1)
-    check "a package without checks: the program checks what it requires" $'ratio requires d ≠ 0 (line 44)\nCounter requires start ≥ 0 (line 88)' "$("$NV" run 2>&1 | tail -2)"
+    check "a package without checks: the program checks what it requires" $'ratio requires d ≠ 0 (line 47)\nCounter requires start ≥ 0 (line 95)' "$("$NV" run 2>&1 | tail -2)"
     "$NV" build --release -o rel >/dev/null 2>&1
     check "and a release build of the program checks nothing" $'integer division by zero\nno panic' "$(./rel 2>&1 | tail -2)"
+
+    # With and without its checks in one package: the program's --release takes the code without.
+    (cd "$DIR/kit" && "$NV" pkg dist -o "$T/dist" --contracts both >/dev/null 2>&1)
+    check "a package with both: two code files" "any.ll any.unchecked.ll" "$(ls "$T/dist/kit-0.3.0/code" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    check "a package with both: an ordinary build is checked by the package" "$FROM_SOURCE" "$("$NV" run 2>&1)"
+    "$NV" build --release -o rel >/dev/null 2>&1
+    check "a package with both: a release build checks nothing" $'integer division by zero\nno panic' "$(./rel 2>&1 | tail -2)"
+
+    # Code that differs from machine to machine: a file for each, and the program takes its own.
+    mkdir -p "$T/plat/src" "$T/user/src"
+    printf 'name = "plat"\nversion = "1.2.0"\n' > "$T/plat/nv.pkg"
+    printf '@if(platform == "windows")\n    pub fn home() → str\n        → "on windows"\n@else\n    pub fn home() → str\n        → "not on windows"\n' > "$T/plat/src/plat.nv"
+    printf 'name = "user"\nversion = "0.1.0"\nentry = "main.nv"\n\n[dependencies]\nplat = { path = "../out/plat-1.2.0" }\n' > "$T/user/nv.pkg"
+    printf 'import plat\n\nfn main()\n    println(home())\n' > "$T/user/src/main.nv"
+    contains "nv pkg dist, code for each machine" "$(cd "$T/plat" && "$NV" pkg dist -o "$T/out" 2>&1)" "code for 6 machines"
+    check "a file for each machine" "linux-arm64.ll linux-x86_64.ll macos-arm64.ll macos-x86_64.ll windows-arm64.ll windows-x86_64.ll" "$(ls "$T/out/plat-1.2.0/code" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    check "the code for another machine is another code" "1 0" "$(grep -c 'on windows' "$T/out/plat-1.2.0/code/windows-x86_64.ll" | tr '\n' ' ')$(grep -c 'not on windows' "$T/out/plat-1.2.0/code/windows-x86_64.ll")"
+    check "the program takes the code for its own machine" "not on windows" "$(cd "$T/user" && "$NV" run 2>&1)"
+    rm "$T/out/plat-1.2.0/code/"{macos,linux}-*.ll
+    contains "a package with no code for this machine is refused" "$(cd "$T/user" && "$NV" check 2>&1)" "the compiled package 'plat' has code for macos-arm64, macos-x86_64, linux-arm64, linux-x86_64, windows-arm64, windows-x86_64, and this is"
+
+    # The zip: one file with both packages, signed by the vendor and fetched by its address.
+    export NV_CACHE_DIR="$T/cache"
+    PUB="$("$NV" pkg key "$T/vendor.key" 2>&1 | sed -n 's/^  key = "\(.*\)"$/\1/p')"
+    check "nv pkg key" "44" "${#PUB}"
+    (cd "$DIR/kit" && "$NV" pkg dist -o "$T/signed" --sign "$T/vendor.key" >/dev/null 2>&1)
+    cp "$T/signed/kit-0.3.0.zip" "$T/first.zip"
+    (cd "$DIR/kit" && "$NV" pkg dist -o "$T/signed" --sign "$T/vendor.key" >/dev/null 2>&1)
+    passes "the same packages give the same zip" cmp "$T/first.zip" "$T/signed/kit-0.3.0.zip"
+    contains "the zip has an index" "$(unzip -p "$T/signed/kit-0.3.0.zip" nv.index 2>&1)" 'kit = { version = "0.3.0", dir = "kit-0.3.0", hash = "sha256:'
+    cp -R "$DIR/kitapp" "$T/zapp" && rm -rf "$T/zapp/.nv-cache"
+    cd "$T/zapp"
+    printf 'name = "kitapp"\nversion = "0.1.0"\nentry = "main.nv"\n\n[dependencies]\n' > nv.pkg
+    contains "nv pkg add --url" "$("$NV" pkg add kit --url "file://$T/signed/kit-0.3.0.zip" --version 0.3.0 --key "$PUB" 2>&1)" "nv pkg install: 2 packages in nv.lock"
+    contains "nv.lock has the zip by its hash" "$(cat nv.lock)" "kit = { version = \"0.3.0\", url = \"file://$T/signed/kit-0.3.0.zip\", dir = \"kit-0.3.0\", commit = \""
+    check "the program, against packages from a zip" "$FROM_SOURCE" "$("$NV" run 2>&1)"
+    rm -rf "$T/cache/packages"
+    contains "an empty cache says to install" "$("$NV" check 2>&1)" "is not in the cache"
+    printf 'x' >> "$T/signed/kit-0.3.0.zip"
+    contains "a zip that was changed is not the one in nv.lock" "$("$NV" pkg install 2>&1)" "is no longer the file nv.lock records for 'kit'"
+    rm nv.lock
+    contains "a zip that was changed is not signed by the key" "$("$NV" pkg install 2>&1)" "the signature of file://$T/signed/kit-0.3.0.zip is not by the key on the line of 'kit'"
+    cp "$T/first.zip" "$T/signed/kit-0.3.0.zip" && rm "$T/signed/kit-0.3.0.zip.sig"
+    contains "a key on the line and no signature" "$("$NV" pkg install 2>&1)" "'kit' is to be signed (its line has a key), and there is no"
+    unset NV_CACHE_DIR
 
     cd "$DIR"
     rm -rf "$T"
