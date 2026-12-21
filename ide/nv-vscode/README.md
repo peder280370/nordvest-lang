@@ -69,7 +69,7 @@ What it does not do: the program cannot read the keyboard (lldb-dap 21 does not 
 
 | Setting | Meaning |
 |---|---|
-| `nordvest.path` | The `nv` command to use. Empty by default, which means the first of these that exists: `tools/build/libs/nv.jar` in a workspace folder (the Nordvest repository itself, so that work on the compiler shows at once); the `nv.jar` inside the extension; `nv` on the `PATH`. |
+| `nordvest.path` | The `nv` command to use. Empty by default, which means the first of these that exists: `tools/build/libs/nv.jar` in a workspace folder (the Nordvest repository itself, so that work on the compiler shows at once); `nv` on the `PATH`, so that the editor and the terminal are one compiler; the `nv.jar` inside the extension. The Nordvest output channel names the one that runs. |
 | `nordvest.javaPath` | The `java` that runs `nv.jar`. Empty means `$JAVA_HOME/bin/java`, else `java` on the `PATH`. |
 | `nordvest.lldbDapPath` | The `lldb-dap` to debug with. Empty means the one `xcrun` finds, else Homebrew's LLVM, else `lldb-dap` on the `PATH`. |
 | `nordvest.hints.asciiSpellings` | Mark an ASCII spelling that has a symbol with a hint. On by default. |

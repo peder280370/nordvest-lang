@@ -118,7 +118,7 @@
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "markdownDescription": "The `nv` command to use. Empty means: the build of the workspace when it is the Nordvest repository, else the `nv.jar` that came with the extension, else `nv` on the `PATH`."
+          "markdownDescription": "The `nv` command to use. Empty means: the build of the workspace when it is the Nordvest repository, else `nv` on the `PATH`, else the `nv.jar` that came with the extension. The Nordvest output channel says which is running."
         },
         "nordvest.javaPath": {
           "type": "string",

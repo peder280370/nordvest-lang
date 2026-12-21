@@ -67,7 +67,7 @@ private fun printUsage() {
           nv test  --std [module…]        run the example clauses of the library
           nv doc   [path] [--html]        generate documentation
           nv doc --check <path>… | --std [module…]  what the doc comments of public declarations lack
-          nv pkg   <cmd>                  packages: init, new, add <name> --path <dir> | --git <url>, install, dist, key, list, licenses
+          nv pkg   <cmd>                  packages: init, new, add <name> --path <dir> | --git <url>, install, dist, key, sign, verify, list, licenses
           nv lsp                          start Language Server Protocol server (stdio)
           nv clean                        remove the .nv-cache directory (of the package, or here)
           nv version                      print version information
@@ -650,6 +650,10 @@ private fun cmdPkg(args: List<String>) {
                                                     write the package without its source, and those it depends on by path:
                                                     interface files and LLVM IR in <name>-<version>/, and one zip of them
                   nv pkg key <file>                 a new key pair to sign with: the private key into the file, the public one printed
+                  nv pkg sign <file>… --key <key file>
+                                                    write <file>.sig for any file
+                  nv pkg verify <file> --key <public key> [--sig <file>]
+                                                    is the file what the holder of the key signed
                   nv pkg add <name> --url <zip> --version 1.2.0 [--key <public key>] [--sig <url>]
                                                     depend on a package in a zip that `nv pkg dist` wrote
                   nv pkg list [--of <program>]      the packages of this build and where they are; or those a built program holds
@@ -760,6 +764,33 @@ private fun cmdPkg(args: List<String>) {
             val k = args.indexOf("--sign")
             val key = if (k >= 0) File(args.getOrNull(k + 1) ?: fail("nv pkg dist: --sign needs the file of a key, as `nv pkg key <file>` writes one")) else null
             if (Dist.run(pkg, out, contracts, key) != 0) exitProcess(1)
+        }
+        "sign" -> {
+            // Any file, signed as `nv pkg dist --sign` signs a zip: what a release of anything needs.
+            val rest = args.drop(1)
+            fun option(flag: String): String? = rest.indexOf(flag).let { if (it < 0) null else rest.getOrNull(it + 1) ?: fail("nv pkg sign: $flag needs a value") }
+            val key = File(option("--key") ?: fail("nv pkg sign: expected --key <key file>, as `nv pkg key <file>` writes one"))
+            val files = rest.filterIndexed { i, a -> !a.startsWith("--") && rest.getOrNull(i - 1) != "--key" }
+            if (files.isEmpty()) fail("nv pkg sign: expected the files to sign")
+            val private = try { key.readText() } catch (_: Exception) { fail("nv pkg sign: cannot read the key file ${key.path}") }
+            for (name in files) {
+                val f = File(name)
+                if (!f.isFile) fail("nv pkg sign: not found: $name")
+                val sig = try { Signing.sign(private, f.readBytes()) } catch (_: Exception) { fail("nv pkg sign: ${key.path} is not a key that `nv pkg key` wrote") }
+                File(f.path + ".sig").writeText(sig + "\n")
+                println("nv pkg sign: ${f.path}.sig")
+            }
+        }
+        "verify" -> {
+            val rest = args.drop(1)
+            fun option(flag: String): String? = rest.indexOf(flag).let { if (it < 0) null else rest.getOrNull(it + 1) ?: fail("nv pkg verify: $flag needs a value") }
+            val key = option("--key") ?: fail("nv pkg verify: expected --key <public key>, the one its signer gives out")
+            val f = File(rest.filterIndexed { i, a -> !a.startsWith("--") && rest.getOrNull(i - 1) !in setOf("--key", "--sig") }.firstOrNull() ?: fail("nv pkg verify: expected the file to check"))
+            val sig = File(option("--sig") ?: (f.path + ".sig"))
+            if (!f.isFile) fail("nv pkg verify: not found: ${f.path}")
+            if (!sig.isFile) fail("nv pkg verify: there is no signature ${sig.path}")
+            if (!Signing.verify(key, f.readBytes(), sig.readText())) fail("nv pkg verify: ${f.path} is NOT signed by that key: the file was changed, or signed by someone else")
+            println("nv pkg verify: ${f.path} is signed by that key")
         }
         "key" -> {
             val file = File(args.drop(1).firstOrNull { !it.startsWith("--") } ?: fail("nv pkg key: expected the file to write the private key to"))

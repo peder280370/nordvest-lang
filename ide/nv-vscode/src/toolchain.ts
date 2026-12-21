@@ -19,18 +19,34 @@ function java(): string {
     return 'java';
 }
 
+/** The `nv` on the PATH, if there is one: an installed toolchain. */
+function installed(): string | undefined {
+    const names = process.platform === 'win32' ? ['nv.cmd', 'nv.exe'] : ['nv'];
+    for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+        if (!dir) continue;
+        for (const name of names) {
+            const found = path.join(dir, name);
+            try { if (fs.statSync(found).isFile()) return found; } catch { /* not there */ }
+        }
+    }
+    return undefined;
+}
+
 /**
  * The `nv` to use: the one in the settings; else the build of a workspace folder that is the
- * Nordvest repository, so that work on the compiler is seen at once; else the JAR that came
- * with the extension; else whatever `nv` is on the PATH.
+ * Nordvest repository, so that work on the compiler is seen at once; else the `nv` on the PATH,
+ * so that the editor and the terminal are one compiler and say the same of a program; else the
+ * JAR that came with the extension.
  */
 export function toolchain(context: vscode.ExtensionContext): Toolchain {
     const set = vscode.workspace.getConfiguration('nordvest').get<string>('path', '').trim();
     if (set) return { command: set, args: [] };
-    const jars = (vscode.workspace.workspaceFolders ?? []).map(f => path.join(f.uri.fsPath, 'tools', 'build', 'libs', 'nv.jar'));
-    jars.push(context.asAbsolutePath(path.join('server', 'nv.jar')));
-    const jar = jars.find(j => fs.existsSync(j));
-    if (jar) return { command: java(), args: ['-jar', jar] };
+    const built = (vscode.workspace.workspaceFolders ?? []).map(f => path.join(f.uri.fsPath, 'tools', 'build', 'libs', 'nv.jar')).find(j => fs.existsSync(j));
+    if (built) return { command: java(), args: ['-jar', built] };
+    const onPath = installed();
+    if (onPath) return { command: onPath, args: [] };
+    const own = context.asAbsolutePath(path.join('server', 'nv.jar'));
+    if (fs.existsSync(own)) return { command: java(), args: ['-jar', own] };
     return { command: 'nv', args: [] };
 }
 

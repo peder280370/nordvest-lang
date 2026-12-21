@@ -190,6 +190,10 @@ else
     check "a file for each machine" "linux-arm64.ll linux-x86_64.ll macos-arm64.ll macos-x86_64.ll windows-arm64.ll windows-x86_64.ll" "$(ls "$T/out/plat-1.2.0/code" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
     check "the code for another machine is another code" "1 0" "$(grep -c 'on windows' "$T/out/plat-1.2.0/code/windows-x86_64.ll" | tr '\n' ' ')$(grep -c 'not on windows' "$T/out/plat-1.2.0/code/windows-x86_64.ll")"
     check "the program takes the code for its own machine" "not on windows" "$(cd "$T/user" && "$NV" run 2>&1)"
+    # Each file is code that a Clang of its machine takes: compiled here for that machine, not linked.
+    for pair in macos-arm64:arm64-apple-macosx macos-x86_64:x86_64-apple-macosx linux-arm64:aarch64-unknown-linux-gnu linux-x86_64:x86_64-unknown-linux-gnu windows-arm64:aarch64-pc-windows-msvc windows-x86_64:x86_64-pc-windows-msvc; do
+        check "the code for ${pair%%:*} compiles for it" "" "$(clang --target="${pair##*:}" -Wno-override-module -c "$T/out/plat-1.2.0/code/${pair%%:*}.ll" -o "$T/plat.o" 2>&1)"
+    done
     rm "$T/out/plat-1.2.0/code/"{macos,linux}-*.ll
     contains "a package with no code for this machine is refused" "$(cd "$T/user" && "$NV" check 2>&1)" "the compiled package 'plat' has code for macos-arm64, macos-x86_64, linux-arm64, linux-x86_64, windows-arm64, windows-x86_64, and this is"
 
@@ -205,6 +209,12 @@ else
     (cd "$DIR/kit" && "$NV" pkg dist -o "$T/signed" --sign "$T/vendor.key" >/dev/null 2>&1)
     passes "the same packages give the same zip" cmp "$T/first.zip" "$T/signed/kit-0.3.0.zip"
     contains "the zip has an index" "$(unzip -p "$T/signed/kit-0.3.0.zip" nv.index 2>&1)" 'kit = { version = "0.3.0", dir = "kit-0.3.0", hash = "sha256:'
+    # Any file is signed and checked the same way: a release of nv itself.
+    printf 'a file' > "$T/any.txt"
+    "$NV" pkg sign "$T/any.txt" --key "$T/vendor.key" >/dev/null 2>&1
+    check "nv pkg sign, nv pkg verify" "nv pkg verify: $T/any.txt is signed by that key" "$("$NV" pkg verify "$T/any.txt" --key "$PUB" 2>&1)"
+    printf 'x' >> "$T/any.txt"
+    contains "nv pkg verify, a changed file" "$("$NV" pkg verify "$T/any.txt" --key "$PUB" 2>&1)" "is NOT signed by that key"
     cp -R "$DIR/kitapp" "$T/zapp" && rm -rf "$T/zapp/.nv-cache"
     cd "$T/zapp"
     printf 'name = "kitapp"\nversion = "0.1.0"\nentry = "main.nv"\n\n[dependencies]\n' > nv.pkg

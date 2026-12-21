@@ -79,6 +79,17 @@ The conformance and example runners need the JAR. Tests that link and run binari
 
 CI builds on Ubuntu (x86_64) and macOS (arm64): `./gradlew build`, the fat JAR, a smoke test of the CLI, the conformance programs, the examples, and the Visual Studio Code extension's grammar test.
 
+## Releasing
+
+The version is the one line of `compiler/src/main/resources/nv/version.txt`; `nv version`, the archives' names, `nv = "…"` in a new `nv.pkg` and `@since` all read it. Between releases it is the version of the *next* release, so that what is added to the library is marked with the release it will be in.
+
+1. `version.txt` (and `version` in `ide/nv-vscode/package.json`) say the version to release, and CI is green on `main`.
+2. `git tag v<version> && git push origin v<version>`. The release job of CI checks that the tag is the version, builds `nv-<version>.tar.gz` and `.zip`, runs `tests/install/run.sh` on the archive, packages the Visual Studio Code extension with that `nv` inside it, writes `SHA256SUMS` and publishes all of it as a GitHub release.
+3. `tools/sign-release.sh v<version>` on the machine that holds the key (`~/.config/nordvest/release.key`, or the file named as its second argument): it downloads what CI published, checks it against `SHA256SUMS`, signs each file and adds the `.sig` files to the release. The key is never in CI. The public key is in `README.md`; a new key means a new line there.
+4. Raise `version.txt` and the extension's `version` to the next version, in the next commit.
+
+The IntelliJ plugin is not part of a release: building it downloads the IDE, and it is installed from `./gradlew buildPlugin` in `ide/nv-intellij`.
+
 ## The IntelliJ plugin
 
 The plugin is a Gradle build of its own. It includes the root build and links the `compiler` project, so the plugin contains the compiler it was built beside:

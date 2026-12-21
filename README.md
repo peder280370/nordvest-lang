@@ -214,7 +214,15 @@ More: [`examples/`](examples/) holds 26 programs, from `hello.nv` to small appli
 
 ## Getting started
 
-You need JDK 25, Clang (LLVM 15 or newer) and Git.
+**Installed.** A [release](https://github.com/peder280370/nordvest-lang/releases) has `nv-<version>.tar.gz` (macOS, Linux) and `.zip`: unpack it anywhere and add its folder to the `PATH`. It needs Java 25 or later and Clang (LLVM 15 or newer). `SHA256SUMS` in the release is what a download is checked against, and each file has a signature beside it, which an `nv` you already trust checks:
+
+```bash
+nv pkg verify nv-0.1.0.tar.gz --key "/GCdvjAcIFRKYBruABTIg6iSmXksDchvcy8Mzl3pAi4="
+```
+
+The release also has the Visual Studio Code extension as a `.vsix` (`code --install-extension nordvest-<version>.vsix`); it runs the `nv` on the `PATH`, or the one inside it when there is none.
+
+**From source.** You need JDK 25, Clang (LLVM 15 or newer) and Git.
 
 ```bash
 git clone https://github.com/peder280370/nordvest-lang.git
@@ -223,7 +231,7 @@ cd nordvest-lang
 ./nv run examples/hello.nv
 ```
 
-To use `nv` outside the checkout, `./gradlew :tools:release` writes `tools/build/distributions/nv-<version>.tar.gz` (and a `.zip`): unpack it anywhere and add its folder to the `PATH` (`export PATH="$PATH:/path/to/nv-<version>"`). It needs Java 25 or later and Clang.
+`./gradlew :tools:release` writes the archives of a release into `tools/build/distributions/`.
 
 [Building and testing](docs/building.md) has the details.
 
