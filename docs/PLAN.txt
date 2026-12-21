@@ -372,11 +372,19 @@ M12 Projects and packages
        program. A module of a package that nv.pkg does not list is
        refused. The line of nv.pkg, the cache and nv.lock are
        the same for a package that arrives compiled (M13).
-    5. The toolchain version: `nv = "0.3"` in nv.pkg is the oldest
-       compiler the package builds with, and so the oldest library.
-       `@since` and `@deprecated` on library declarations, so that the
-       compiler can say that a name needs a newer nv than nv.pkg states,
-       and `nv api` can show when a name arrived.
+    5. DONE 2026-12-21, except `@deprecated`.
+       The toolchain version: `nv = "0.3"` in nv.pkg is the oldest
+       compiler the package builds with, and so the oldest library
+       (`nv pkg init` writes the one it is run with). An older nv
+       refuses the package. `@since("0.3.0")` on a declaration of the
+       library says when it arrived: a file of a package that states an
+       older nv and calls it is the error `needs-newer-nv` (`Since` in
+       Purity.kt, over the elaborated program), and `nv api` shows the
+       line. Marked so far: what came after the first packages were
+       written (std.crypto, sha512). Left: `@deprecated`, which is
+       only useful as a warning, and the compiler has errors and
+       nothing else; whether it gets warnings is a decision of its own
+       (ADR-006 has one error model).
     Finished when a package in a directory of its own, depending on a
     second by path and a third by version, builds and passes its tests
     with an installed `nv`, on macOS and Linux, in CI.
@@ -460,15 +468,21 @@ M13 Compiled packages
        the signature is not at the zip's address with `.sig`),
        refuses it unless the key signed it, unpacks it in the
        cache under the SHA-256 of its bytes and writes that into
-       nv.lock (as `commit`), with a line for every package of the
+       nv.lock (as `sha256`), with a line for every package of the
        zip the build uses. A zip that changed is refused as a moved
        tag is. `Ed25519.verify` in `std.crypto` checks the same
        signatures in a program (a licence, D25).
+       A compiled package names what it was compiled against:
+       `[built-against]` has, for each package it depends on, the
+       version and the hash of that one's interface, and a build with
+       another version or another interface is refused, since the
+       layouts of the other package are in its code. One built by a
+       later nv than the one at hand is refused too.
     Not done, and why:
-    - Not linked or run on Linux or Windows. The code files for all
-      six targets are written; the three Windows and Linux ones were
-      never compiled by a Clang of that target. Linux is CI's to say
-      (tests/packages/run.sh runs there); Windows is M12.
+    - Not linked or run on Windows (M12 has the same gap, F11). On
+      Linux tests/packages/run.sh passes in CI (2026-12-21). The code
+      files for all six targets are written; those of the targets
+      that no machine here is were never compiled.
     - C in a package as objects for each target: a stated non-goal.
       It would need a C toolchain for every target on the vendor's
       machine. The C travels as source, so a vendor who must hide it
@@ -1052,9 +1066,6 @@ F6  `then` is reserved, so a method cannot be called `then`
 F7  `xs.pop()` on an empty array panics and there is no form that
     gives `T?`; `xs.pop() ?? d` is refused, rightly. Proposed: say so
     in the doc comment's `panics:` and add a form that gives nil.
-F8  `nv debug` and `nv prove` need a file argument inside a package;
-    `run`, `build`, `test` and `check` do not. `nv prove` with none
-    should take every file of the package.
 F9  The Visual Studio Code extension carries its own nv.jar, which goes
     stale when the compiler is rebuilt: an import of a package was
     reported missing by the editor and not by `nv check`. The extension
@@ -1087,9 +1098,6 @@ Found 2026-12-21, writing the test programs of the experiments in D24:
 F15 A quantifier in an interpolation, `"{∑ x ∈ xs: x}"`, is the error
     "unexpected text of a string; expected an expression": the `:` is
     taken for something else. Make it work, or say to use a `let`.
-F16 An error in a file of another package is shown with a line of the
-    program's own file under it, and some errors print their line and
-    marks more than once (`not-nullable`).
 F17 A loop that calls a function, even a small pure one of the same
     file, keeps its bounds checks (`hoistPlan` rules out a loop that
     calls anything) and is not vectorised: 1.35 ns for a pixel where

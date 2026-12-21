@@ -170,26 +170,43 @@ object Prover {
 internal fun cmdProve(args: List<String>) {
     val emit = "--emit" in args; val json = "--json" in args; val assumptions = "--assumptions" in args
     val paths = args.filter { !it.startsWith("--") }
-    if (paths.size != 1) { System.err.println("nv prove: expected one file"); exitProcess(2) }
-    val file = File(paths[0])
-    if (!file.isFile) { System.err.println("nv prove: not found: ${file.path}"); exitProcess(2) }
+    if (paths.size > 1) { System.err.println("nv prove: expected one file, or none in a package"); exitProcess(2) }
+    // With no file, every file of the package of the working directory.
+    val files = if (paths.size == 1) listOf(File(paths[0])) else {
+        val p = nv.compiler.Packages.of(File(".").absoluteFile)
+            ?: run { System.err.println("nv prove: expected a file, or a package to work in: there is no nv.pkg here or in a directory above"); exitProcess(2) }
+        val here = File(".").canonicalFile
+        p.sources.walkTopDown().filter { it.isFile && it.extension == "nv" }.sortedBy { it.path }
+            .map { f -> runCatching { f.canonicalFile.relativeTo(here) }.getOrDefault(f) }.toList()
+            .ifEmpty { System.err.println("nv prove: the package '${p.name}' has no source files in ${p.sources.path}"); exitProcess(2) }
+    }
+    val status = files.maxOf { file ->
+        if (files.size > 1 && !json && !emit) println("── ${file.path}")
+        proveFile(file, emit, json, assumptions)
+    }
+    if (status != 0) exitProcess(status)
+}
+
+/** Proves one file and prints what came of it: 0, 1 where something is unproved or does not compile, 2 where nothing could be checked. */
+private fun proveFile(file: File, emit: Boolean, json: Boolean, assumptions: Boolean): Int {
+    if (!file.isFile) { System.err.println("nv prove: not found: ${file.path}"); return 2 }
     val module = when (val r = Prover.translate(file)) {
         is LeanResult.Failure -> {
-            val lines = file.readLines()
-            r.errors.forEach { System.err.print(CheckReport.describe(it, lines)) }
-            exitProcess(1)
+            val sources = HashMap<String, List<String>>()
+            r.errors.distinct().forEach { e -> System.err.print(CheckReport.describe(e, sources.getOrPut(e.sourcePath) { try { File(e.sourcePath).readLines() } catch (_: Exception) { emptyList() } })) }
+            return 1
         }
         is LeanResult.Module -> r.module
     }
-    if (emit) { print(module.text); module.skipped.forEach { System.err.println("skipped   ${it.name}: line ${it.line}: ${it.reason}") }; return }
+    if (emit) { print(module.text); module.skipped.forEach { System.err.println("skipped   ${it.name}: line ${it.line}: ${it.reason}") }; return 0 }
     val lake = Prover.lake()
     if (lake == null) {
         val report = ProveReport(file.path, module, emptyMap(), emptyList(), emptyMap(), checked = false)
         if (json) println(report.toJson()) else print(report.toText(assumptions))
         System.err.println("nv prove: Lean is not installed, so nothing was checked. Install elan (https://lean-lang.org/install), or see the Lean text with --emit.")
-        exitProcess(2)
+        return 2
     }
-    val report = Prover.check(file, module, lake, assumptions) ?: run { exitProcess(2) }
+    val report = Prover.check(file, module, lake, assumptions) ?: return 2
     if (json) println(report.toJson()) else print(report.toText(assumptions))
-    if (!report.ok) exitProcess(1)
+    return if (report.ok) 0 else 1
 }

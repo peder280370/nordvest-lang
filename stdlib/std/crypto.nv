@@ -15,6 +15,7 @@ module std.crypto
 @extern(fn: "nv_ed25519_verify_bytes") fn _verifyBytes(key: str, bytes: [int], signature: str) → bool
 
 /** Ed25519 signatures (RFC 8032): a 32-byte public key and a 64-byte signature, each as Base64. */
+@since("0.1.0")
 pub class Ed25519
     /**
      * True if `signature` is the signature of `message` by the private key that `key` is the public key of.

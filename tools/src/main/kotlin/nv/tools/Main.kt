@@ -101,6 +101,14 @@ private fun entryFile(command: String): File {
     return fromHere(p.entryFile!!)
 }
 
+/** The errors of a file that did not compile, as the comment lines of its test: each with its file and line, which may be another package's. */
+private fun inTap(errors: List<nv.compiler.CompileError>): String {
+    val sources = HashMap<String, List<String>>()
+    return errors.distinct().flatMap { e ->
+        CheckReport.describe(e, sources.getOrPut(e.sourcePath) { try { File(e.sourcePath).readLines() } catch (_: Exception) { emptyList() } }).trimEnd().lines()
+    }.ifEmpty { listOf("unknown error") }.joinToString("\n") { "  # $it" }
+}
+
 private fun cmdRun(allArgs: List<String>) {
     // With no file, the package's entry file runs, and everything given goes to the program (`--` may separate).
     val named = allArgs.firstOrNull()?.endsWith(".nv") == true
@@ -188,10 +196,9 @@ private fun cmdBuild(allArgs: List<String>) {
 private fun cmdDebug(args: List<String>) {
     val script = nv.compiler.backend.Toolchain.debuggerScript()
     if (args.firstOrNull() == "--script") { println(script.absolutePath); return }
-    if (args.isEmpty()) {
-        System.err.println("nv debug: expected <file.nv>")
-        exitProcess(1)
-    }
+    // With no file, the package's entry file, and everything given goes to the program, as with `nv run`.
+    val args = if (args.firstOrNull()?.endsWith(".nv") == true) args
+        else listOf(entryFile("debug").path) + (if (args.firstOrNull() == "--") args.drop(1) else args)
     val sourceFile = File(args[0])
     if (!sourceFile.exists()) {
         System.err.println("nv debug: file not found: ${args[0]}")
@@ -383,9 +390,8 @@ private fun cmdTest(allArgs: List<String>) {
                         }
                     }
                     is CompileResult.Failure -> {
-                        val firstErr = result.errors.firstOrNull()?.message ?: "unknown error"
                         println("not ok $testNum - ${shown(file)}")
-                        println("  # $firstErr")
+                        println(inTap(result.errors))
                         failed++
                     }
                     else -> { println("ok $testNum - ${shown(file)}"); passed++ }
@@ -395,9 +401,8 @@ private fun cmdTest(allArgs: List<String>) {
                 when (val result = Compiler.compile(source, file.path)) {
                     is CompileResult.IrSuccess -> { println("ok $testNum - ${shown(file)}"); passed++ }
                     is CompileResult.Failure -> {
-                        val firstErr = result.errors.firstOrNull()?.message ?: "unknown error"
                         println("not ok $testNum - ${shown(file)}")
-                        println("  # $firstErr")
+                        println(inTap(result.errors))
                         failed++
                     }
                     else -> { println("ok $testNum - ${shown(file)}"); passed++ }
@@ -619,7 +624,7 @@ private fun install(pkg: nv.compiler.Package) {
 
 private fun cmdPkg(args: List<String>) {
     fun fail(message: String): Nothing { System.err.println(message); exitProcess(1) }
-    fun manifest(name: String, entry: String?) = "name = \"$name\"\nversion = \"0.1.0\"\ndescription = \"\"\n" +
+    fun manifest(name: String, entry: String?) = "name = \"$name\"\nversion = \"0.1.0\"\ndescription = \"\"\nnv = \"${Compiler.VERSION.substringBefore('-')}\"\n" +
         (entry?.let { "entry = \"$it\"\n" } ?: "") + "\n[dependencies]\n"
     fun checked(name: String, command: String) {
         val problems = nv.compiler.Packages.parse(File(name), manifest(name, null)).problems
@@ -866,7 +871,7 @@ private fun compileToIr(sourceFile: File, debugInfo: Boolean = false, release: B
         is CompileResult.Failure -> {
             val sources = HashMap<String, List<String>>()
             sources[sourceFile.path] = source.lines()
-            for (err in result.errors)
+            for (err in result.errors.distinct())
                 System.err.print(CheckReport.describe(err, sources.getOrPut(err.sourcePath) { try { File(err.sourcePath).readLines() } catch (_: Exception) { emptyList() } }))
             null
         }

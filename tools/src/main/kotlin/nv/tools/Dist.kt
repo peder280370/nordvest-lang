@@ -90,6 +90,15 @@ object Dist {
                 return 1
             }
         }
+        // What each was compiled against, once the interface of every one is written: the version and that interface's hash.
+        for (p in wanted.values) {
+            val lines = p.dependencies.mapNotNull { d ->
+                val q = graph.packages[d.name] ?: return@mapNotNull null
+                val hash = if (q.name in wanted) Packages.treeHash(File(File(out, dirOf(q)), Package.INTERFACE)) else q.built["interface"]
+                "${d.name} = \"${q.version}${hash?.let { " $it" } ?: ""}\""
+            }
+            if (lines.isNotEmpty()) File(File(out, dirOf(p)), Package.FILE).appendText("\n[built-against]\n" + lines.joinToString("\n") + "\n")
+        }
         // One file to hand over: a directory for each package and the index that says which is which.
         val index = nv.compiler.Lock.text(wanted.values.map { p ->
             nv.compiler.Locked(p.name, p.version, dir = dirOf(p), hash = Packages.treeHash(File(out, dirOf(p))), license = p.license)

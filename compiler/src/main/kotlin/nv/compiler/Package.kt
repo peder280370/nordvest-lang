@@ -60,7 +60,11 @@ data class PackageProblem(val file: String, val line: Int, val message: String)
 class Package(val root: File, val name: String, val version: String, val entry: String?,
               val dependencies: List<Dependency>, val problems: List<PackageProblem>, val license: String? = null,
               /** The keys of `[compiled]`, which `nv pkg dist` writes into the nv.pkg of a package without its source. */
-              val built: Map<String, String> = emptyMap()) {
+              val built: Map<String, String> = emptyMap(),
+              /** `nv = "0.3.0"`: the oldest compiler, and so the oldest library, that the package builds with. */
+              val nv: String? = null,
+              /** `[built-against]` of a compiled package: for each package it depends on, the version it was compiled against and the hash of that one's interface. */
+              val against: Map<String, String> = emptyMap()) {
     val file: File get() = File(root, FILE)
 
     /**
@@ -117,12 +121,12 @@ class Package(val root: File, val name: String, val version: String, val entry: 
      * does not agree with the lock is a problem that says to run it.
      */
     val graph: Graph get() {
-        val lock = File(root, Lock.FILE)
-        val stamp = lock.lastModified() to lock.length()
-        graphs?.let { if (it.first == stamp) return it.second }
-        return resolve().also { graphs = stamp to it }
+        // Good for as long as the lock and the nv.pkg of every package in it are what they were when it was resolved.
+        fun stamp(files: List<File>) = files.map { Triple(it.path, it.lastModified(), it.length()) }
+        graphs?.let { (seen, g) -> if (seen == stamp(seen.map { File(it.first) })) return g }
+        return resolve().also { g -> graphs = stamp(listOf(File(root, Lock.FILE)) + g.packages.values.map { it.file }) to g }
     }
-    @Volatile private var graphs: Pair<Pair<Long, Long>, Graph>? = null
+    @Volatile private var graphs: Pair<List<Triple<String, Long, Long>>, Graph>? = null
 
     private fun resolve(): Graph {
         val byName = LinkedHashMap<String, Package>(); val problems = ArrayList<PackageProblem>(this.problems)
@@ -170,6 +174,23 @@ class Package(val root: File, val name: String, val version: String, val entry: 
                     had.root != q.root && Packages.treeHash(had.root) != Packages.treeHash(q.root) ->
                         problem("two packages are named '${d.name}': ${had.root.path} and ${q.root.path}")
                 }
+            }
+        }
+        // A compiled package fits the packages it was compiled against and no others: their layouts are in its code.
+        for (p in byName.values) if (p.compiled) {
+            val line = { dep: String -> (if (p === this) dependencies else emptyList()).firstOrNull { it.name == dep }?.line ?: 1 }
+            p.built["nv"]?.let { by ->
+                if (Versions.compare(by.substringBefore('-'), Compiler.VERSION.substringBefore('-')) > 0)
+                    problems += PackageProblem(p.file.path, 1, "nv.pkg: the compiled package '${p.name}' was built by nv $by, and this is nv ${Compiler.VERSION}: its interface may use what this compiler does not know; it needs that nv or a later one")
+            }
+            for ((dep, was) in p.against) {
+                val q = byName[dep] ?: continue
+                val version = was.substringBefore(' '); val hash = was.substringAfter(' ', "")
+                val rebuilt = "it needs a build of '${p.name}' made against this '$dep', or the '$dep' it was built against"
+                if (q.version != version)
+                    problems += PackageProblem(p.file.path, line(dep), "nv.pkg: the compiled package '${p.name}' was built against '$dep' $version, and this build has '$dep' ${q.version}; $rebuilt")
+                else if (hash.isNotEmpty() && q.compiled && q.built["interface"] != hash)
+                    problems += PackageProblem(p.file.path, line(dep), "nv.pkg: the compiled package '${p.name}' was built against another '$dep' $version than the one here: the interface of '$dep' is not the one it saw; $rebuilt")
             }
         }
         return Graph(byName, fetched, problems)
@@ -286,7 +307,7 @@ object Packages {
 
     private val KEY = Regex("""^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.*)$""")
     private val STRING = Regex("""^"((?:[^"\\]|\\.)*)"$""")
-    private val PAIR = Regex("""\s*([A-Za-z_]+)\s*=\s*"((?:[^"\\]|\\.)*)"\s*""")
+    private val PAIR = Regex("""\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*""")
 
     /** The keys and values of `{ a = "x", b = "y" }`; null if the text is not that. */
     internal fun table(value: String): Map<String, String>? {
@@ -310,6 +331,7 @@ object Packages {
         val keys = LinkedHashMap<String, Pair<String, Int>>()
         val deps = ArrayList<Dependency>()
         val built = LinkedHashMap<String, String>()
+        val against = LinkedHashMap<String, String>()
         var section = ""
         text.lineSequence().forEachIndexed { i, raw ->
             val n = i + 1
@@ -318,7 +340,7 @@ object Packages {
             if (line.isEmpty()) return@forEachIndexed
             if (line.startsWith("[")) {
                 section = line
-                if (line != "[dependencies]" && line != "[compiled]") problem("there is no section $line; the only one is [dependencies]")
+                if (line != "[dependencies]" && line != "[compiled]" && line != "[built-against]") problem("there is no section $line; the only one is [dependencies]")
                 return@forEachIndexed
             }
             val m = KEY.find(line) ?: return@forEachIndexed problem("expected `key = \"value\"`, found `$line`")
@@ -343,8 +365,10 @@ object Packages {
                 else problem("$form; found `$value`")
             } else if (section == "[compiled]") {
                 if (string != null) built[key] = string
+            } else if (section == "[built-against]") {
+                if (string != null) against[key] = string
             } else if (section.isEmpty()) {
-                if (key !in setOf("name", "version", "description", "license", "entry")) problem("there is no key '$key'; the keys are name, version, description, license and entry")
+                if (key !in setOf("name", "version", "description", "license", "entry", "nv")) problem("there is no key '$key'; the keys are name, version, description, license, entry and nv")
                 else if (string == null) problem("the value of '$key' is a string in double quotes; found `$value`")
                 else if (key in keys) problem("'$key' is given twice")
                 else keys[key] = string to n
@@ -356,12 +380,18 @@ object Packages {
             "nv.pkg: the name '$name' cannot be imported; a package name is lower-case letters, digits and `_`, starting with a letter")
         else if (name == "std" || name in nv.compiler.nir.Elaborator.STD_MODULES) problems += PackageProblem(path, keys["name"]!!.second,
             "nv.pkg: the name '$name' is taken by the library, so `import $name` would never reach this package; choose another")
+        keys["nv"]?.let { (wanted, n) ->
+            if (!Regex("""\d+\.\d+(\.\d+)?""").matches(wanted)) problems += PackageProblem(path, n, "nv.pkg: `nv` is the oldest nv that the package builds with, two or three numbers as in \"0.3\"; found \"$wanted\"")
+            else if (Versions.compare(wanted, Compiler.VERSION.substringBefore('-')) > 0) problems += PackageProblem(path, n,
+                "nv.pkg: the package '$name' needs nv $wanted or later, and this is nv ${Compiler.VERSION}")
+        }
         val entry = keys["entry"]?.first
         val sources = File(root, Package.SOURCES)
         if (entry != null && !File(sources, entry).isFile) problems += PackageProblem(path, keys["entry"]!!.second,
             "nv.pkg: the entry file '$entry' does not exist in ${sources.path}" +
                 (if (File(root, entry).isFile) "; the sources of a package are in `src/`, so move ${File(root, entry).path} there" else ""))
-        return Package(root, name, keys["version"]?.first ?: "0.0.0", entry, deps, problems, keys["license"]?.first?.takeIf { it.isNotBlank() }, built)
+        return Package(root, name, keys["version"]?.first ?: "0.0.0", entry, deps, problems, keys["license"]?.first?.takeIf { it.isNotBlank() }, built,
+            keys["nv"]?.first, against)
     }
 
     /** A line without its `#` comment; a `#` inside a string stays. */
@@ -384,7 +414,7 @@ data class Locked(val name: String, val version: String, val path: String? = nul
     val where: String get() = path ?: where(git, dir)
 
     fun line(): String = listOfNotNull("version" to version, path?.let { "path" to it }, git?.let { (if (url) "url" else "git") to it }, dir?.let { "dir" to it },
-        commit?.let { "commit" to it }, hash?.let { "hash" to it }, license?.let { "license" to it })
+        commit?.let { (if (url) "sha256" else "commit") to it }, hash?.let { "hash" to it }, license?.let { "license" to it })
         .joinToString(", ", "$name = { ", " }") { (k, v) -> "$k = \"$v\"" }
 
     companion object {
@@ -409,7 +439,7 @@ object Lock {
         for (raw in text.lineSequence()) {
             val m = LINE.find(raw.trim()) ?: continue
             val t = Packages.table(m.groupValues[2]) ?: continue
-            out[m.groupValues[1]] = Locked(m.groupValues[1], t["version"] ?: "0.0.0", t["path"], t["git"] ?: t["url"], t["dir"], t["commit"], t["hash"], t["license"], url = "url" in t)
+            out[m.groupValues[1]] = Locked(m.groupValues[1], t["version"] ?: "0.0.0", t["path"], t["git"] ?: t["url"], t["dir"], t["commit"] ?: t["sha256"], t["hash"], t["license"], url = "url" in t)
         }
         return out
     }

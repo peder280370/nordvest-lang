@@ -61,6 +61,8 @@ class Elaborator(
     var refuseImport: (name: String, from: String) -> String? = { _, _ -> null }
     /** The root of the package the program belongs to; null for a file in no package. */
     var ownPackage: String? = null
+    /** The `nv` that the nv.pkg of the package of [file] states, if it states one ([Since]). */
+    var statedNv: (file: String) -> String? = { null }
     /**
      * Set to compile one package as a module of its own (`nv pkg dist`): its root. The module then
      * holds the package's code and nothing of the packages it depends on, which it calls by symbol.
@@ -280,6 +282,7 @@ class Elaborator(
         program.globals += globals.values.distinct()
         alone?.let { leaveOnly(it) }
         Purity(this).check()
+        Since(this).check()
         return program
     }
 

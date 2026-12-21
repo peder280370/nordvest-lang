@@ -214,6 +214,7 @@ object Compiler {
             else "the package '${home.name}' does not list '$first' in its nv.pkg, so it cannot import '$name'; '$first' is in this build because another package depends on it. Add it to [dependencies] in ${home.file.path}"
         }
         elab.ownPackage = Packages.rootOf(sourcePath)
+        elab.statedNv = { file -> packageOf(file)?.nv }
         elab.unchecked = { file -> packageOf(file)?.built?.get("contracts") == "none" }
         // A compiled package comes as a module of its own: the program links it and sets it up before its own globals.
         val compiled = graph?.compiled.orEmpty().filter { !alone || it.root.path != elab.ownPackage }

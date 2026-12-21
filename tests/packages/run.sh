@@ -193,6 +193,9 @@ else
     rm "$T/out/plat-1.2.0/code/"{macos,linux}-*.ll
     contains "a package with no code for this machine is refused" "$(cd "$T/user" && "$NV" check 2>&1)" "the compiled package 'plat' has code for macos-arm64, macos-x86_64, linux-arm64, linux-x86_64, windows-arm64, windows-x86_64, and this is"
 
+    # With no file, nv prove takes every file of the package.
+    check "nv prove, in a package, with no file: each of its two files" "2" "$(cd "$DIR/numbers" && "$NV" prove --emit 2>/dev/null | grep -c '^import Nordvest')"
+
     # The zip: one file with both packages, signed by the vendor and fetched by its address.
     export NV_CACHE_DIR="$T/cache"
     PUB="$("$NV" pkg key "$T/vendor.key" 2>&1 | sed -n 's/^  key = "\(.*\)"$/\1/p')"
@@ -206,7 +209,7 @@ else
     cd "$T/zapp"
     printf 'name = "kitapp"\nversion = "0.1.0"\nentry = "main.nv"\n\n[dependencies]\n' > nv.pkg
     contains "nv pkg add --url" "$("$NV" pkg add kit --url "file://$T/signed/kit-0.3.0.zip" --version 0.3.0 --key "$PUB" 2>&1)" "nv pkg install: 2 packages in nv.lock"
-    contains "nv.lock has the zip by its hash" "$(cat nv.lock)" "kit = { version = \"0.3.0\", url = \"file://$T/signed/kit-0.3.0.zip\", dir = \"kit-0.3.0\", commit = \""
+    contains "nv.lock has the zip by its hash" "$(cat nv.lock)" "kit = { version = \"0.3.0\", url = \"file://$T/signed/kit-0.3.0.zip\", dir = \"kit-0.3.0\", sha256 = \""
     check "the program, against packages from a zip" "$FROM_SOURCE" "$("$NV" run 2>&1)"
     rm -rf "$T/cache/packages"
     contains "an empty cache says to install" "$("$NV" check 2>&1)" "is not in the cache"

@@ -6,7 +6,7 @@ What runs today, measured. The roadmap is in PLAN.txt.
 Last measured: 2026-12-21, macOS arm64, Apple Clang 21.
 
   Conformance programs    136 of 136 pass     tests/conformance/run.sh
-  Unit tests              1238 pass     ./gradlew build
+  Unit tests              1242 pass     ./gradlew build
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -510,8 +510,13 @@ TOOLS
          nv pkg init [--lib], new <name> [--lib], add <name> --path <dir>
          or --git <url> [--version v] [--dir d] (the newest tag without
          a version), install, list [--of <program>], licenses.
-         Not there: `nv debug` and `nv prove` without a file. Nothing
-         has been fetched on Windows.
+         `nv debug` with no file is the entry file, `nv prove` with none
+         every file of the package. A file that does not compile under
+         `nv test` shows each error with its file and line. `nv = "…"`
+         in nv.pkg is the oldest nv the package builds with: an older
+         nv refuses it, and a call of a library declaration marked
+         `@since` a later version is the error needs-newer-nv.
+         Nothing has been fetched on Windows.
   ok     Compiled packages (PLAN.txt M13, D27)        tests/packages/run.sh
          `nv pkg dist [-o dir] [--contracts none|both] [--sign key]`
          writes a package without its source as <name>-<version>/, and
@@ -552,15 +557,19 @@ TOOLS
          or a file; the login of a host from ~/.netrc, which a redirect
          to another host does not get), checks the Ed25519 signature in `….zip.sig`
          against the key where the line has one, unpacks it in the
-         cache and writes its SHA-256 into nv.lock; a zip that changed
+         cache and writes its SHA-256 into nv.lock (`sha256`); a zip that changed
          afterwards, or is not signed by that key, is refused.
          `nv pkg key <file>` makes the key pair, `--sign` signs.
          Refused: a package built for another binary interface
          (Package.ABI) or with no code for this machine, and a class
          that extends a class of a compiled package (closed-class).
-         Not there (PLAN.txt M13 has the list): run on Linux or
-         Windows; the per-target files other than this machine's were
-         never compiled; fetching is tested against local servers, and
+         nv.pkg of a compiled package has `[built-against]`: the
+         version and interface hash of each package it depends on; a
+         build with another is refused, as is a package built by a
+         later nv.
+         Not there (PLAN.txt M13 has the list): run on Windows (Linux
+         passes in CI); the per-target files other than this machine's
+         were never compiled; fetching is tested against local servers, and
          against GitHub (a public release) only by hand.
   ok     nv outline <path>… [--pub] [--json]          unit test only
          The declarations of a file or directory without their bodies:

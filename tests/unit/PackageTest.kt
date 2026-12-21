@@ -60,7 +60,7 @@ class PackageTest : NvCompilerTestBase() {
     @Test fun `what is wrong in nv_pkg is said with its line`() {
         fun problems(text: String) = Packages.parse(File("/nowhere/thing"), text).problems.map { "${it.line}: ${it.message}" }
         assertEquals(emptyList<String>(), problems("# a comment\nname = \"thing\"  # the name\nversion = \"1.0.0\"\ndescription = \"a # b\"\nlicense = \"MIT\"\n\n[dependencies]\nother = { git = \"https://example.com/other\", version = \"1.2.0\", dir = \"other\" }\n"))
-        assertEquals(listOf("2: nv.pkg: there is no key 'main'; the keys are name, version, description, license and entry"), problems("name = \"thing\"\nmain = \"x.nv\"\n"))
+        assertEquals(listOf("2: nv.pkg: there is no key 'main'; the keys are name, version, description, license, entry and nv"), problems("name = \"thing\"\nmain = \"x.nv\"\n"))
         assertEquals(listOf("2: nv.pkg: the value of 'version' is a string in double quotes; found `1`"), problems("name = \"thing\"\nversion = 1\n"))
         assertEquals(listOf("2: nv.pkg: there is no section [build]; the only one is [dependencies]"), problems("name = \"thing\"\n[build]\n"))
         assertEquals(listOf("3: nv.pkg: the dependency 'a' needs the least version that will do: `version = \"1.0.0\"`, fetched from the tag `v1.0.0`"), problems("name = \"thing\"\n[dependencies]\na = { git = \"x\" }\n"))
@@ -354,5 +354,70 @@ class PackageTest : NvCompilerTestBase() {
         assertTrue("ensures result > 100" in fails("lib/tests/own.nv"), fails("lib/tests/own.nv"))
         assertTrue("requires n > 0" in fails("app/src/misuse.nv"), fails("app/src/misuse.nv"))
         assertTrue("ensures result > 100" in fails("app/src/main.nv", "all"), fails("app/src/main.nv", "all"))
+    }
+
+    // ── the nv a package builds with, and what a compiled one was built against ──
+
+    @Test fun `nv in nv_pkg is the oldest compiler the package builds with`() {
+        fun problems(text: String) = Packages.parse(File("/nowhere/thing"), text).problems.map { "${it.line}: ${it.message}" }
+        assertEquals(emptyList<String>(), problems("name = \"thing\"\nnv = \"0.1\"\n"))
+        assertEquals("0.1.0", Packages.parse(File("/nowhere/thing"), "name = \"thing\"\nnv = \"0.1.0\"\n").nv)
+        assertEquals(listOf("2: nv.pkg: the package 'thing' needs nv 99.0 or later, and this is nv ${Compiler.VERSION}"), problems("name = \"thing\"\nnv = \"99.0\"\n"))
+        assertTrue(problems("name = \"thing\"\nnv = \"latest\"\n").single().contains("two or three numbers"))
+    }
+
+    @Test fun `a package cannot use what the library got after the nv it states`() {
+        val main = "import std.hash\n\nfn main()\n    println(sha256(\"a\").size())\n    println(sha512(\"a\").size())\n"
+        inDir(mapOf("app/nv.pkg" to pkg("app", "nv = \"0.0.9\"", "entry = \"main.nv\""), "app/src/main.nv" to main)) { dir ->
+            val e = errors(dir, "app/src/main.nv").single()
+            assertEquals("needs-newer-nv", e.code)
+            assertEquals(5, e.line)
+            assertEquals("'sha512' is in the library since nv 0.1.0, and the nv.pkg of this package says it builds with nv 0.0.9; write `nv = \"0.1.0\"` there, or do without it", e.message)
+        }
+        inDir(mapOf("app/nv.pkg" to pkg("app", "nv = \"0.0.9\"", "entry = \"main.nv\""),
+            "app/src/main.nv" to "import std.crypto\n\nfn main()\n    println(Ed25519.verify(\"\", \"\", \"\"))\n")) { dir ->
+            assertEquals(listOf("needs-newer-nv"), errors(dir, "app/src/main.nv").map { it.code })
+        }
+        inDir(mapOf("app/nv.pkg" to pkg("app", "nv = \"0.1.0\"", "entry = \"main.nv\""), "app/src/main.nv" to main)) { dir -> assertEquals(emptyList<CompileError>(), errors(dir, "app/src/main.nv")) }
+        inDir(mapOf("app/nv.pkg" to pkg("app", "entry = \"main.nv\""), "app/src/main.nv" to main)) { dir -> assertEquals(emptyList<CompileError>(), errors(dir, "app/src/main.nv")) }
+    }
+
+    @Test fun `a compiled package fits only the packages it was built against`() = inDir(mapOf(
+        "top/nv.pkg" to pkg("top", "nv = \"0.1\"", "[dependencies]", "base = { path = \"../base\" }"),
+        "top/src/top.nv" to "import base\n\npub fn twice(x: int) → int\n    → 2 * one(x)\n",
+        "base/nv.pkg" to pkg("base"),
+        "base/src/base.nv" to "pub fn one(x: int) → int\n    → x\n",
+        "app/nv.pkg" to pkg("app", "entry = \"main.nv\"", "", "[dependencies]", "top = { path = \"../out/top-0.1.0\" }"),
+        "app/src/main.nv" to "import top\n\nfn main()\n    println(twice(4))\n",
+    )) { dir ->
+        assertEquals(0, nv.tools.Dist.run(Packages.load(File(dir, "top")), File(dir, "out"), "own"))
+        val manifest = File(dir, "out/top-0.1.0/nv.pkg")
+        val hash = Packages.treeHash(File(dir, "out/base-0.1.0/interface"))
+        assertTrue(manifest.readText().endsWith("\n[built-against]\nbase = \"0.1.0 $hash\"\n"), manifest.readText())
+        assertTrue("nv = \"0.1\"" in manifest.readText())
+        assertEquals(emptyList<String>(), errors(dir, "app/src/main.nv").map { it.message })
+        // Another base of the same version: its interface is not the one top saw.
+        val base = File(dir, "out/base-0.1.0/nv.pkg"); val was = base.readText()
+        base.writeText(was.replace(hash, "sha256:other"))
+        assertEquals(listOf("nv.pkg: the compiled package 'top' was built against another 'base' 0.1.0 than the one here: the interface of 'base' is not the one it saw; " +
+            "it needs a build of 'top' made against this 'base', or the 'base' it was built against"), errors(dir, "app/src/main.nv").map { it.message })
+        // Another version of it.
+        base.writeText(was.replace("version = \"0.1.0\"", "version = \"0.2.0\""))
+        val e = errors(dir, "app/src/main.nv").single()
+        assertEquals("package-file", e.code)
+        assertTrue(e.message.startsWith("nv.pkg: the compiled package 'top' was built against 'base' 0.1.0, and this build has 'base' 0.2.0;"), e.message)
+        // Built by a compiler that came after this one.
+        base.writeText(was)
+        manifest.writeText(manifest.readText().replace(Regex("(?m)^nv = \"${Regex.escape(Compiler.VERSION)}\"$"), "nv = \"99.0.0\""))
+        assertTrue(errors(dir, "app/src/main.nv").single().message.startsWith("nv.pkg: the compiled package 'top' was built by nv 99.0.0, and this is nv"))
+    }
+
+    @Test fun `nv_lock keeps a zip by the hash of its bytes`() {
+        val row = nv.compiler.Locked("kit", "0.3.0", git = "https://example.com/kit-0.3.0.zip", dir = "kit-0.3.0", commit = "ab12", hash = "sha256:cd", url = true)
+        assertEquals("kit = { version = \"0.3.0\", url = \"https://example.com/kit-0.3.0.zip\", dir = \"kit-0.3.0\", sha256 = \"ab12\", hash = \"sha256:cd\" }", row.line())
+        assertEquals(row, nv.compiler.Lock.parse(nv.compiler.Lock.text(listOf(row)))["kit"])
+        val git = nv.compiler.Locked("geo", "1.0.0", git = "https://example.com/geo", commit = "ab12")
+        assertEquals(git, nv.compiler.Lock.parse(nv.compiler.Lock.text(listOf(git)))["geo"])
+        assertTrue("commit = \"ab12\"" in git.line())
     }
 }

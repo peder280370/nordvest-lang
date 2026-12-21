@@ -110,7 +110,7 @@ internal class Purity(private val elab: Elaborator) {
     }
 
     /** Calls [visit] on every statement and expression in [stmts]. A lambda's body belongs to its own function. */
-    private fun scan(stmts: List<S>, visit: (Any) -> Unit) {
+    internal fun scan(stmts: List<S>, visit: (Any) -> Unit) {
         fun x(e: X?) {
             if (e == null) return
             visit(e)
@@ -150,6 +150,46 @@ internal class Purity(private val elab: Elaborator) {
                 is SDefer -> scan(s.body, visit)
                 is SBlock -> scan(s.body, visit)
                 else -> {}
+            }
+        }
+    }
+}
+
+/**
+ * `@since("0.3.0")` on a declaration of the library says which nv it arrived with. A package whose
+ * nv.pkg states `nv = "0.2.0"` promises to build with that compiler, so its files may not call what
+ * came later: the error is here, on the newer compiler, and not on the machine of whoever has the old one.
+ */
+internal class Since(private val elab: Elaborator) {
+    private fun since(f: FnInfo): String? {
+        fun of(anns: List<nv.compiler.parser.Annotation>?) = anns?.firstOrNull { it.name == "since" }?.args?.firstOrNull()?.value
+            ?.let { (it as? nv.compiler.parser.AnnotationStrValue)?.value }
+        val own = when (val d = f.decl) {
+            is FunctionDecl -> of(d.annotations)
+            is FunctionSignatureDecl -> of(d.annotations)
+            is nv.compiler.parser.ComputedPropertyDecl -> of(d.annotations)
+            else -> null
+        }
+        return own ?: of(f.owner?.annotations)
+    }
+
+    fun check() {
+        val walker = Purity(elab)
+        val said = HashSet<String>()
+        for (fn in elab.program.fns) {
+            val file = elab.fileOf[fn.info] ?: continue
+            if (file.startsWith("<")) continue
+            val stated = elab.statedNv(file) ?: continue
+            var line = (fn.info.decl as? Node)?.span?.start?.line ?: 0
+            walker.scan(fn.body + (fn.exit?.checks ?: emptyList())) { n ->
+                if (n is SLine) line = n.line
+                val target = when (n) { is XCall -> n.fn; is XClosure -> n.fn; is XFnRef -> n.fn; else -> null } ?: return@scan
+                if (elab.fileOf[target]?.startsWith("<") != true) return@scan
+                val arrived = since(target) ?: return@scan
+                if (nv.compiler.Versions.compare(arrived, stated) <= 0 || !said.add("$file:$line:$target")) return@scan
+                val at = nv.compiler.lexer.SourceLocation(0, line, 1)
+                elab.errors += Diagnostic("'$target' is in the library since nv $arrived, and the nv.pkg of this package says it builds with nv $stated; write `nv = \"$arrived\"` there, or do without it",
+                    nv.compiler.lexer.SourceSpan(at, at), file)
             }
         }
     }
