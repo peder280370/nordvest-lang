@@ -2,7 +2,7 @@
   "name": "nordvest",
   "displayName": "Nordvest",
   "description": "The Nordvest language: colours, errors, hover, navigation, completion and formatting from the compiler's own language server.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "nordvest",
   "private": true,
   "repository": {

@@ -455,7 +455,11 @@ TOOLS
          through symbolic links, and uses JAVA_HOME or the `java` on the
          PATH. The script unpacks the archive elsewhere and compiles and
          runs a program outside the checkout; CI runs it on macOS and
-         Linux, and a tag v<version> publishes the archives. The version
+         Linux, and a tag v<version> publishes the archives, the VS Code
+         extension and SHA256SUMS as a release; tools/sign-release.sh
+         then signs each file from the maintainer's machine (0.1.0 was
+         released so on 2026-12-22, and its files checked against the
+         key in README.md after a download). The version
          is written once, in compiler/src/main/resources/nv/version.txt.
          nv.cmd has not been run: nothing has been run on Windows.
   ok     Packages (PLAN.txt M12, steps 2 to 4)         tests/packages/run.sh
@@ -569,7 +573,7 @@ TOOLS
          later nv.
          Not there (PLAN.txt M13 has the list): run on Windows (Linux
          passes in CI); the per-target files other than this machine's
-         were never compiled; fetching is tested against local servers, and
+         are compiled for their machines and not linked; fetching is tested against local servers, and
          against GitHub (a public release) only by hand.
   ok     nv outline <path>… [--pub] [--json]          unit test only
          The declarations of a file or directory without their bodies:
