@@ -10,11 +10,11 @@ Last measured: 2026-12-26, macOS arm64, Apple Clang 21.
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
-and compared with its expected output. The 136 programs of 2026-12-21 pass
-on Linux arm64 and x86_64 (see PLATFORMS); the five added on 2026-12-26
-(seq_combinators, coll_building, opt_flow, str_interp_quantifier,
-lib_file_stream) and the new form of `yield` have run on macOS only
-(PLAN.txt, F22).
+and compared with its expected output. All 141 pass on Linux x86_64 (CI, Ubuntu,
+2026-12-26). On Linux arm64 the 136 programs of 2026-12-21 pass (see
+PLATFORMS); the five added on 2026-12-26 (seq_combinators, coll_building,
+opt_flow, str_interp_quantifier, lib_file_stream) and the new form of
+`yield` have not been run there (PLAN.txt, F22).
 
 
 WHERE THE ROADMAP STANDS

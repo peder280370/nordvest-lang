@@ -1154,9 +1154,11 @@ them:
 
 F22 A function that yields is an LLVM coroutine, and the IR ends it with
     the two-argument `llvm.coro.end` of LLVM 15 to 17, which a newer
-    LLVM upgrades as it reads. Run with Apple Clang 21 only: the
-    conformance programs have not been run on Linux since, and no Clang
-    between 15 and 20 has compiled it.
+    LLVM upgrades as it reads. Run with Apple Clang 21 and, in CI on
+    2026-12-26, with the Clang of ubuntu-latest (x86_64; 141 of 141,
+    its version not recorded). Not run on Linux arm64, and no Clang
+    known to be between 15 and 17 has compiled it. CI should print
+    `clang --version`.
 F23 A function that yields cannot have `requires` or `ensures` ("a
     generator cannot have requires or ensures clauses"). `File.chunks`
     in std.io is therefore a checked function that returns the

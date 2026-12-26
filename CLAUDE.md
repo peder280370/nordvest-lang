@@ -6,7 +6,7 @@ Guidance for Claude Code (claude.ai/code) when working in this repository.
 
 Nordvest is a statically typed, compiled, indentation-sensitive language with mathematical notation in the grammar. This repository holds the compiler (Kotlin, emits textual LLVM IR, links with Clang), its C runtime, the standard library (Nordvest source), the `nv` CLI, an IntelliJ plugin, and the design documents.
 
-**Status:** `docs/PLAN.txt` milestones M1 to M7 are implemented: 141 of 141 programs in `tests/conformance/` and 27 of 27 examples pass on macOS arm64, and the conformance programs on Linux arm64 and x86_64, except that the five added on 2026-12-26 and `yield` as a coroutine have not been run on Linux yet (`docs/PLAN.txt` F22). Memory is reclaimed by a collector in the runtime. The gaps are listed at the top of `docs/IMPL.txt`; the large one is that nothing has been linked or run on Windows. The Kotlin compiler is the permanent implementation; self-hosting is not a goal. Portability to macOS, Linux and Windows is a goal (`docs/PLAN.txt` section 4).
+**Status:** `docs/PLAN.txt` milestones M1 to M7 are implemented: 141 of 141 programs in `tests/conformance/` and 27 of 27 examples pass on macOS arm64, and the conformance programs on Linux arm64 and x86_64, except that the five added on 2026-12-26 and `yield` as a coroutine have run on Linux x86_64 (CI) and not on Linux arm64 (`docs/PLAN.txt` F22). Memory is reclaimed by a collector in the runtime. The gaps are listed at the top of `docs/IMPL.txt`; the large one is that nothing has been linked or run on Windows. The Kotlin compiler is the permanent implementation; self-hosting is not a goal. Portability to macOS, Linux and Windows is a goal (`docs/PLAN.txt` section 4).
 
 | Document | Use it for |
 |---|---|
