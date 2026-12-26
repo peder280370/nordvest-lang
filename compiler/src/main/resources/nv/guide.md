@@ -761,8 +761,9 @@ true
 - In a `gpu` expression a `float` has 32 bits, and the collection is an interval.
 - The result is a `Buffer<f32>`, `Buffer<i32>` or `Buffer<f32x4>` (from `float`, `int`, `f64x4`
   elements). A kernel reads Buffers, not arrays: `Buffer.from(xs)`.
-- A kernel holds numbers, bools, vectors, `if`, loops and calls of your own functions that hold
-  the same. No strings, arrays, objects, recursion or printing: the error `gpu` says what it met.
+- A kernel holds numbers, bools, vectors, structs of numbers, `if`, loops and calls of your own
+  functions that hold the same. No strings, arrays, objects of classes, recursion or printing:
+  the error `gpu` says what it met.
 - An index out of range or a division by zero in a kernel is a panic when the kernel has finished.
 - There is no `@gpu`, `.toGPU()` or `.toCPU()`. `NV_GPU=off` runs the kernels on the cores.
 

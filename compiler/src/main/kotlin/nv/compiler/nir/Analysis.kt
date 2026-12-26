@@ -78,6 +78,10 @@ internal fun memberNames(ci: ClassInfo): Set<String> {
 internal fun memberHint(name: String, ci: ClassInfo): String =
     nearest(name, memberNames(ci)).ifEmpty { nv.compiler.doc.Aka.member(ci.name, name)?.let { "; did you mean '$it'?" } ?: "" }
 
+/** As [memberHint] for what is called on the type itself: `Bytes.from` is `Bytes.of`. */
+internal fun staticHint(name: String, ci: ClassInfo): String =
+    nearest(name, ci.statics.keys).ifEmpty { nv.compiler.doc.Aka.member(ci.name, name)?.let { "; did you mean '${ci.name}.$it'?" } ?: "" }
+
 /** "; did you mean 'x'?" for the candidate within two edits of [name], or nothing. */
 internal fun nearest(name: String, candidates: Collection<String>): String {
     fun distance(a: String, b: String): Int {

@@ -140,6 +140,10 @@ class DiagnosticsTest : NvCompilerTestBase() {
 
     @Test fun `misspelt member of an array`() = one("did you mean 'length'?", body("let xs = [1]", "print(xs.lenght)"))
 
+    @Test fun `a static member under another name`() = one("did you mean 'Bytes.of'?", body("let b = Bytes.from([1, 2])", "print(b.length)"))
+
+    @Test fun `misspelt static member`() = one("did you mean 'zeros'?", body("let b = Bytes.zeroes(3)", "print(b.length)"))
+
     @Test fun `misspelt method of an int`() = one("did you mean 'toFloat'?", body("let n = 3", "print(n.toFlot())"))
 
     @Test fun `misspelt method of a float`() = one("did you mean 'floor'?", body("let x = 3.5", "print(x.flor())"))

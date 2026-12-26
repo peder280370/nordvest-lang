@@ -5,13 +5,14 @@ What runs today, measured. The roadmap is in PLAN.txt.
 
 Last measured: 2026-12-26, macOS arm64, Apple Clang 21.
 
-  Conformance programs    147 of 147 pass     tests/conformance/run.sh
-  Unit tests              1286 pass     ./gradlew build
+  Conformance programs    148 of 148 pass     tests/conformance/run.sh
+  Unit tests              1290 pass     ./gradlew build
   Examples                29 of 29 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
-and compared with its expected output. All 147 pass on Linux x86_64 (CI, Ubuntu,
-2026-12-26), the six gpu_ programs with their kernels on the CPU. On Linux arm64 the 136 programs of 2026-12-21 pass (see
+and compared with its expected output. The 147 of the morning of 2026-12-26
+pass on Linux x86_64 (CI, Ubuntu), the six gpu_ programs with their kernels on
+the CPU; gpu_structs, added later that day, has run on macOS only. On Linux arm64 the 136 programs of 2026-12-21 pass (see
 PLATFORMS); the five added on 2026-12-26 (seq_combinators, coll_building,
 opt_flow, str_interp_quantifier, lib_file_stream) and the new form of
 `yield` have not been run there (PLAN.txt, F22).
@@ -384,12 +385,13 @@ On a graphics processor (ADR-007)
   ok     A kernel reading Buffers at any index          gpu_stencil
   ok     Buffer<f32x4>, vectors and ∑ inside a kernel   gpu_vectors
   ok     Index, division, i32 and assert as panics      gpu_checks
+  ok     Structs of numbers made, passed, returned, changed  gpu_structs
   ok     & | ⊕ << >> in a kernel                        unit test only
          Each program prints the same on the device and with NV_GPU=off,
          which runs the kernels on all cores, as they run where there is
          no Metal. A `float` in a kernel has 32 bits. A kernel may call
          functions of the program that hold to its rules (numbers, bools,
-         vectors, if, loops, Buffers); it may not be recursive or
+         vectors, structs of numbers, if, loops, Buffers); it may not be recursive or
          generic, and reads no array, string or object: the error `gpu`
          names what it met. --checked does not reach into a kernel.
          Measured on an M2 Pro against C on ten cores: 22 times faster

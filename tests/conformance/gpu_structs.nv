@@ -1,0 +1,29 @@
+// A struct of numbers in a kernel: made, passed, returned and changed as a value.
+struct Hit(index: int, distance: float)
+
+struct Weighed(hit: Hit, weight: float)
+
+    fn total → float
+        → hit.distance * weight
+
+// Two answers from one function: which element is nearest, and how near.
+fn nearest(xs: Buffer<f32>, to: float) → Hit
+    var best = Hit(-1, 1.0e30)
+    for i in [0, xs.length[
+        let d = if xs[i] > to then xs[i] - to else to - xs[i]
+        if d < best.distance
+            best = Hit(i, d)
+    → best
+
+fn farther(h: Hit) → Hit
+    var copy = h
+    copy.distance += 1.0
+    → copy
+
+fn main()
+    let xs = Buffer.from([1.0, 5.0, 9.0, 4.5])
+    println([nearest(xs, i * 2.0).index for i ∈ [0, 5[ gpu])
+    println([nearest(xs, i * 2.0).distance for i ∈ [0, 5[ gpu])
+    println([farther(nearest(xs, i * 2.0)).distance for i ∈ [0, 5[ gpu])
+    println([Weighed(nearest(xs, 4.0), i * 1.0).total for i ∈ [0, 3[ gpu])
+    println(∑ i ∈ [0, 5[ gpu: nearest(xs, i * 2.0).index)

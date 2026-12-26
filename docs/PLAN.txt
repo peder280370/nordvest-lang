@@ -1215,9 +1215,13 @@ kernel is a `gpu` expression):
 
 F33 `if let (w, h) = pair()` is a syntax error ("expected a name"): a
     nullable tuple cannot be taken apart where it is tested.
-F34 A function gives one value, and a kernel has no tuples or structs, so
-    "which shape, and how far" is two functions and the nearer one is
-    worked out twice. Small structs of numbers in a kernel would mend it.
+F34 MENDED 2026-12-26. A function gives one value, and a kernel had no
+    tuples or structs, so "which shape, and how far" was two functions
+    and the nearer one was worked out twice. A struct of numbers, bools
+    and such structs is now a value in a kernel (gpu_structs). Still
+    not: a vector as a field (no struct has one anywhere), a struct
+    taken from outside the kernel, a struct as the element of a Buffer,
+    and a tuple.
 F35 A SIMD vector cannot be an element of an array, so a function cannot
     give `[f64x4]`: what fills a Buffer<f32x4> writes into it instead.
 F36 `int` in a kernel has 64 bits, which a graphics processor computes
@@ -1235,6 +1239,19 @@ F40 A `match` whose arms are on lines of their own cannot be an
     could say to give the match a name or a function.
 F39 A kernel cannot capture a vector (`f64x4`) of the enclosing function;
     tracer passes its camera as a Buffer of eight rows.
+F41 `if let x = e then a else b` is not an expression: the error is
+    "unexpected `let`; expected an expression". It could say to write
+    the `if let` as a statement, or `e ?|> f(_) ?? b`.
+F42 A struct whose body has an error is afterwards reported, where it is
+    constructed, as "cannot be constructed: it is a sealed class", which
+    it is not. The first error is right; the ones that follow mislead.
+F43 A kernel pays for `÷` and `%` on `int` (64 bits, F36): taking a
+    leaf's "first and count" apart with them made tracer's walk of its
+    tree a third slower on the device than doing it in floats. Nothing
+    warns of it.
+F44 Structs in kernels (F34) have no vector fields, because no struct
+    has: "the point, and which shape" is still two values. A struct may
+    not come into a kernel from outside, nor be a Buffer's element.
 
 Fixed on 2026-12-26 and listed in IMPL.txt: F2 (`pushAll`), F3 (a value and
 `nil` as arms join to `T?`), F15 (a quantifier in an interpolation), F19

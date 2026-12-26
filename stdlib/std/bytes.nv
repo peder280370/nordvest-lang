@@ -36,6 +36,7 @@ pub class Bytes
      * A buffer holding the given bytes.
      *
      * panics: an element is outside [0, 255].
+     * aka: from, fromArray
      */
     pub static fn of(values: [int]) → Bytes
         requires isBytes(values)

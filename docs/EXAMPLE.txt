@@ -1167,7 +1167,7 @@ fn step(pos: Buffer<f32x4>, vel: Buffer<f32x4>, dt: float) → Buffer<f32x4>
     let acc = [∑ j ∈ [0, n[: pull(pos[i], pos[j]) for i ∈ [0, n[ gpu]
     → [vel[i] + acc[i] * dt for i ∈ [0, n[ gpu]
 
-// A kernel holds numbers, bools, vectors, if, loops and calls of functions
+// A kernel holds numbers, bools, vectors, structs of numbers, if, loops and calls of functions
 // that hold the same. It reads Buffers, and the variables and numeric
 // globals around it. Strings, arrays, objects, recursion and I/O are the
 // error `gpu`. What would panic (an index out of range, an integer divided

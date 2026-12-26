@@ -262,6 +262,52 @@ class GpuTest : NvCompilerTestBase() {
         one("let b = Buffer<str>(3)", "f32, i32 or f32x4")
     }
 
+    @Test fun `a struct of numbers is a value in a kernel`() {
+        val out = both("""
+            struct Hit(index: int, distance: float)
+
+            struct Weighed(hit: Hit, weight: float, on: bool)
+
+                fn total → float
+                    → if on then hit.distance * weight else 0.0
+
+            fn nearest(xs: Buffer<f32>, to: float) → Hit
+                var best = Hit(-1, 1.0e30)
+                for i in [0, xs.length[
+                    let d = if xs[i] > to then xs[i] - to else to - xs[i]
+                    if d < best.distance
+                        best = Hit(i, d)
+                → best
+
+            fn farther(h: Hit) → Hit
+                var copy = h
+                copy.distance += 1.0
+                copy.index = copy.index * 10
+                → copy
+
+            fn main()
+                let xs = Buffer.from([1.0, 5.0, 9.0, 4.5])
+                println([nearest(xs, i * 2.0).index for i ∈ [0, 5[ gpu])
+                println([farther(nearest(xs, i * 2.0)).distance for i ∈ [0, 5[ gpu])
+                println([farther(nearest(xs, i * 2.0)).index for i ∈ [0, 5[ gpu])
+                println([Weighed(nearest(xs, 4.0), i * 1.0, i ≠ 1).total for i ∈ [0, 3[ gpu])
+                println(∑ i ∈ [0, 5[ gpu: nearest(xs, i * 2.0).index)
+        """.trimIndent())
+        assertEquals("[0, 0, 3, 1, 2]\n[2.0, 2.0, 1.5, 2.0, 2.0]\n[0, 0, 30, 10, 20]\n[0.0, 0.0, 1.0]\n6", out.trim())
+    }
+
+    @Test fun `a kernel has structs of numbers and no other objects`() {
+        fun one(body: String, want: String) {
+            val found = codes("struct Hit(index: int, distance: float)\n\nstruct Named(name: str, n: int)\n\nclass Box(n: int)\n\n" +
+                "fn pushed(h: Hit) → Hit\n    h.distance = 0.0\n    → h\n\nfn main()\n" + body.trimIndent().lines().joinToString("\n") { "    $it" } + "\n")
+            assertTrue(found.any { it.startsWith("gpu: ") && want in it }, "wanted '$want' in $found")
+        }
+        one("let a = [Box(i).n for i in [0, 3[ gpu]", "structs of numbers")
+        one("let a = [Named(\"x\", i).n for i in [0, 3[ gpu]", "uses the struct Named, whose field")
+        one("let a = [pushed(Hit(i, 1.0)).index for i in [0, 3[ gpu]", "copy it first")
+        one("let h = Hit(1, 2.0)\nlet a = [h.index + i for i in [0, 3[ gpu]", "takes int, float, bool and Buffer values from outside")
+    }
+
     @Test fun `there is no @gpu`() {
         val found = codes("@gpu\nfn kernel(x: float) → float\n    → x\n\nfn main()\n    println(kernel(1.0))\n")
         assertTrue(found.any { it.startsWith("gpu: there is no @gpu") }, found.toString())

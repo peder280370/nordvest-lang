@@ -58,10 +58,12 @@ hundred times faster. A program that uses it must still run everywhere.
 
 ## What a kernel may contain
 
-Numbers, bools and vectors of four floats; `if`, `while`, `for` over an interval, `∑ ∏ ∀ ∃` over
+Numbers, bools and vectors of four floats, and structs whose fields are numbers, bools or such
+structs (made, passed, returned and changed as values, which is how a function gives two answers);
+`if`, `while`, `for` over an interval, `∑ ∏ ∀ ∃` over
 an interval; calls of functions of the program that keep to the same rules; reads of `Buffer`s,
 of `let` and `var` of the enclosing function and of globals that are numbers. Not: strings,
-arrays, objects, closures, recursion, generic functions, I/O, assignment to anything outside.
+arrays, objects of classes, a struct from outside the kernel, closures, recursion, generic functions, I/O, assignment to anything outside.
 Each refusal is the error `gpu`, which names the construct and the line.
 
 ## Measured

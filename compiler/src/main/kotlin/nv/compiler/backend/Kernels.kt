@@ -37,6 +37,17 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
         val caps = k.captures
         val capName = HashMap<Any, String>().also { m -> caps.forEachIndexed { i, c -> m[c] = "c$i" } }
         val fns = StringBuilder()
+        /** The structs of the program that the kernel computes with, as it declares them. */
+        val types = StringBuilder()
+        val structNames = HashMap<ClassInfo, String>()
+        /**
+         * A second name for a struct: where the program binds one without copying it (the temporary of
+         * `s.field = v`), the two are one object, and here, where a struct is a value, one variable.
+         */
+        val same = HashMap<Var, String>()
+        /** The variable that such a second name stands for, and the parameters of the function being written. */
+        val root = HashMap<Var, Var>()
+        val given = HashSet<Var>()
         val fnNames = HashMap<FnInfo, String>()
         val writing = HashSet<FnInfo>()
         var fnCount = 0
@@ -59,9 +70,37 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
         fun tyOf(t: Ty): String = when (val h = t.zonk().head()) {
             TInt -> "nv_int"; TFloat -> "float"; TBool -> "bool"
             is TVec -> if (h.float && (h.lanes == 2 || h.lanes == 4)) "float${h.lanes}" else no("uses ${h.name}; a kernel has f64x2 and f64x4, which are 32 bits a lane there")
-            else -> no("uses a value of type ${t.zonk().show()}; a kernel computes with int, float, bool, f64x2 and f64x4")
+            is TClass -> struct(h)
+            else -> no("uses a value of type ${t.zonk().show()}; a kernel computes with int, float, bool, f64x2, f64x4 and structs of those")
         }
-        fun zero(t: Ty): String = when (tyOf(t)) { "nv_int" -> "0"; "float" -> "0.0f"; "bool" -> "false"; "float2" -> "nv_f2s(0.0f)"; else -> "nv_f4s(0.0f)" }
+        fun zero(t: Ty): String = when (val c = tyOf(t)) { "nv_int" -> "0"; "float" -> "0.0f"; "bool" -> "false"; "float2" -> "nv_f2s(0.0f)"; "float4" -> "nv_f4s(0.0f)"; else -> "${c}_zero()" }
+
+        /**
+         * A struct of the program as a struct of the kernel, passed and returned by value as the language has it:
+         * its fields are f0, f1, … in the order of the declaration, each a number, a bool or another such struct.
+         */
+        fun struct(t: TClass): String {
+            val ci = t.info
+            structNames[ci]?.let { return it }
+            if (!ci.isValueType) no("uses an object of type ${t.zonk().show()}; a kernel computes with numbers, and with structs of numbers")
+            if (ci.typeParams.isNotEmpty()) no("uses the generic struct ${ci.name}")
+            if (ci.fields.isEmpty()) no("uses the struct ${ci.name}, which has no fields")
+            val name = "${id}_s${structNames.size}"
+            structNames[ci] = name
+            val fields = try { ci.fields.map { f -> tyOf(f.ty) } } catch (e: No) { throw No("uses the struct ${ci.name}, whose field ${e.why.removePrefix("uses ")}", whole = e.whole) }
+            types.append("typedef struct $name {").append(fields.withIndex().joinToString("") { (i, f) -> " $f f$i;" }).append(" } $name;\n")
+            types.append("static inline $name ${name}_zero(void) { $name r;")
+                .append(ci.fields.withIndex().joinToString("") { (i, f) -> " r.f$i = ${zero(f.ty)};" }).append(" return r; }\n")
+            return name
+        }
+
+        /** `obj.field`, for a struct: [e] is the load of one of its words. */
+        fun field(e: XLoad): String {
+            val t = e.obj.ty.zonk().head() as? TClass
+            if (t == null || !t.info.isValueType) no("reads a field of an object or a part of a tuple; a kernel computes with numbers, and with structs of numbers")
+            struct(t)
+            return "${x(e.obj)}.f${e.index - 2}"
+        }
         fun isVoid(t: Ty) = t.zonk().head().let { it == TUnit || it == TNever }
         fun elemOf(b: TBuffer) = when (b.kind) { "f32" -> "float"; "i32" -> "int"; else -> "float4" }
 
@@ -106,7 +145,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             is XLocal -> {
                 if (e.v.ty.zonk().head() is TBuffer) no("uses the Buffer '${e.v.name}' as a value; a kernel reads its elements and its length")
                 if (e.v.boxed && e.v !in capName) no("uses '${e.v.name}', a variable that a lambda shares")
-                capName[e.v] ?: "v${e.v.id}"
+                capName[e.v] ?: same[e.v] ?: "v${e.v.id}"
             }
             is XGlobal -> capName[e.g] ?: no("reads the global '${e.g.shown}'")
             is XLazy -> x(e.force())
@@ -116,6 +155,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                 Conv.RETYPE -> if (tyOf(e.ty) == tyOf(e.x.ty)) x(e.x) else no("turns ${e.x.ty.zonk().show()} into ${e.ty.zonk().show()}")
                 else -> {
                     val inner = e.x.let { if (it is XLazy) it.force() else it }
+                    if (e.kind == Conv.FROM_WORD && inner is XLoad) return field(inner)
                     if (inner is XRt && inner.name.startsWith("nv_array")) no("reads an array; a kernel reads a Buffer, which `Buffer.from(xs)` in front of the gpu expression makes of one")
                     no("passes a value through a generic function or collection")
                 }
@@ -133,7 +173,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             is XNull, is XIsNull -> no("uses nil")
             is XClosure, is XFnRef, is XCallClosure -> no("uses a function as a value")
             is XCallDyn -> no("calls the method '${e.sel}', which is chosen while the program runs")
-            is XLoad -> no("reads a field or a tuple; a kernel computes with numbers, and takes the parts it needs as separate values")
+            is XLoad -> field(e)
             is XAsm -> no("contains @asm")
             else -> no("uses something a kernel has no form for")
         }
@@ -211,6 +251,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             val name = "${id}_f${fnCount++}"
             val saved = Triple(retTy, exit, inBody); val savedDepth = depth; val savedLoops = ArrayList(loops)
             retTy = f.ret; exit = fn.exit; inBody = false; depth = 1; loops.clear()
+            val givenBefore = HashSet(given); given.clear(); given.addAll(fn.params)
             val body = StringBuilder()
             try {
                 val params = fn.params.filter { !isVoid(it.ty) }.joinToString("") { param("v${it.id}", it.ty) + ", " }
@@ -221,7 +262,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                 fns.append("static ${if (isVoid(f.ret)) "void" else tyOf(f.ret)} $name($params${ambientParams}NV_ERR nv_err) {\n").append(body).append("}\n")
             } catch (e: No) {
                 throw if (e.whole) e else No("calls '${f.name}', which ${e.why}")
-            } finally { retTy = saved.first; exit = saved.second; inBody = saved.third; depth = savedDepth; loops.clear(); loops.addAll(savedLoops); writing.remove(f) }
+            } finally { retTy = saved.first; exit = saved.second; inBody = saved.third; depth = savedDepth; loops.clear(); loops.addAll(savedLoops); writing.remove(f); given.clear(); given.addAll(givenBefore) }
             fnNames[f] = name
             return name
         }
@@ -230,6 +271,9 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             fun arg(i: Int) = x(e.args[i])
             MATHS[e.name]?.let { m -> return "$m(${e.args.joinToString(", ") { x(it) }})" }
             return when (e.name) {
+                // A struct is a value here: a new one is its fields at zero, and a copy is the value again.
+                "nv_new" -> (e.ty.zonk().head() as? TClass)?.takeIf { it.info.isValueType }?.let { zero(it) } ?: no("makes an object; a kernel computes with numbers, and with structs of numbers")
+                "nv_clone" -> x(e.args[0])
                 "nv_buffer_get_f" -> buffer(e.args[0]).let { b -> "nv_get_f($b, ${b}_n, ${arg(1)}, nv_err)" }
                 "nv_buffer_get_i" -> buffer(e.args[0]).let { b -> "nv_get_i($b, ${b}_n, ${arg(1)}, nv_err)" }
                 "nv_buffer_len" -> buffer(e.args[0]) + "_n"
@@ -330,6 +374,8 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                 is SLet -> {
                     if (st.v.boxed) no("declares '${st.v.name}', which a lambda shares")
                     if (isVoid(st.v.ty)) { st.init?.let { x(it) }; return }
+                    val from = st.init.let { if (it is XLazy) it.force() else it }
+                    if (from is XLocal && from.v !in capName && st.v.ty.isStruct()) { tyOf(st.v.ty); same[st.v] = x(from); root[st.v] = root[from.v] ?: from.v; return }
                     val init = st.init?.let { x(it) }
                     line("${tyOf(st.v.ty)} v${st.v.id} = ${if (init.isNullOrEmpty()) zero(st.v.ty) else init};")
                 }
@@ -337,7 +383,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                     if (st.v in capName) no("assigns '${st.v.name}', a variable outside the gpu expression; what a kernel computes is its element")
                     if (st.v.boxed) no("assigns '${st.v.name}', which a lambda shares")
                     val v = x(st.x)
-                    if (v.isNotEmpty()) line("v${st.v.id} = $v;")
+                    if (v.isNotEmpty()) line("${same[st.v] ?: "v${st.v.id}"} = $v;")
                 }
                 is SExpr -> { val v = x(st.x); if (v.isNotEmpty()) line("(void)($v);") }
                 is SIf -> {
@@ -381,7 +427,16 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                 }
                 is SDefer -> no("uses defer")
                 is SAssignGlobal -> no("assigns the global '${st.g.shown}'")
-                is SStore -> no("changes a field of an object")
+                is SStore -> {
+                    val obj = st.obj.let { if (it is XLazy) it.force() else it }
+                    val t = obj.ty.zonk().head() as? TClass
+                    if (obj !is XLocal || t == null || !t.info.isValueType) no("changes a field of an object")
+                    // Outside a kernel the caller would see the change, since a struct is passed as it is and copied where it is kept.
+                    if ((root[obj.v] ?: obj.v) in given) no("changes a field of '${obj.v.name}', a struct it was given; a kernel passes a struct as a value, so copy it first (`var c = ${obj.v.name}`) and give the copy back")
+                    struct(t)
+                    val v = st.x.let { if (it is XLazy) it.force() else it }.let { if (it is XConv && it.kind == Conv.TO_WORD) it.x else it }
+                    line("${x(obj)}.f${st.index - 2} = ${x(v)};")
+                }
                 is SBindCell -> no("shares a variable with a lambda")
                 is SCBlock -> no("contains an @c block")
             }
@@ -420,7 +475,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             }
 
             // The source for the graphics processor: the values it takes arrive in one block, a word each.
-            val metal = StringBuilder(METAL_PRELUDE).append(SHARED).append(fns).append(elem)
+            val metal = StringBuilder(METAL_PRELUDE).append(SHARED).append(types).append(fns).append(elem)
             metal.append("struct NvU { nv_int i0, j0, ni, nj;")
             caps.forEachIndexed { i, c -> metal.append(when (capTy(c).zonk().head()) { TFloat -> " float c$i; int c${i}_;"; is TBuffer -> " nv_int c${i}_n;"; else -> " nv_int c$i;" }) }
             metal.append(" };\n")
@@ -440,7 +495,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             metal.append("    if (nv_flag) nv_bad[0] = nv_flag;\n}\n")
 
             // The twin: the same functions, and a loop over the rows or groups it is asked for.
-            val c = StringBuilder("\n/* ${File(k.file).name}:${k.span?.start?.line ?: 0} */\n").append(fns).append(elem)
+            val c = StringBuilder("\n/* ${File(k.file).name}:${k.span?.start?.line ?: 0} */\n").append(types).append(fns).append(elem)
             c.append("static void ${id}_twin(int64_t nv_i0, int64_t nv_j0, int64_t nv_ni, int64_t nv_nj, int64_t nv_from, int64_t nv_to, void *nv_out_, const int64_t *nv_a, int32_t *nv_bad) {\n")
             c.append("    int32_t nv_flag = 0, *nv_err = &nv_flag;\n")
             c.append("    $out0 *nv_out = nv_out_; (void)nv_j0; (void)nv_ni; (void)nv_nj; (void)nv_a;\n")

@@ -206,7 +206,7 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
                     target.statics[c.member]?.firstOrNull()?.let { return callFn(it, null, args, expected, e.span, emptyMap(), typeArgs) }
                     classes[c.member]?.takeIf { it.parent === target }?.let { return construct(it, args, expected, e.span, typeArgs) }
                     if (c.member == "new" || c.member == "init") return construct(target, args, expected, e.span, typeArgs)
-                    err("'${target.name}' has no static member '${c.member}'", c.span)
+                    err("'${target.name}' has no static member '${c.member}'" + staticHint(c.member, target), c.span)
                 }
                 is EnumInfo -> err("'${target.name}.${c.member}' cannot be called", c.span)
                 is HashMap<*, *> -> {
@@ -360,7 +360,7 @@ internal fun Elaborator.memberAccess(e: MemberAccessExpr, expected: Ty?): X {
         is ClassInfo -> {
             classes[e.member]?.takeIf { it.parent === target }?.let { return construct(it, emptyList(), expected, e.span, emptyList()) }
             target.statics[e.member]?.firstOrNull()?.takeIf { it.params.isEmpty() }?.let { return callFn(it, null, emptyList(), expected, e.span) }
-            err("'${target.name}' has no static member '${e.member}'", e.span)
+            err("'${target.name}' has no static member '${e.member}'" + staticHint(e.member, target), e.span)
         }
         is HashMap<*, *> -> when (val m = target[e.member]) {
             is Global -> return XGlobal(m)

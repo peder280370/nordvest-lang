@@ -2027,7 +2027,7 @@ fn nopSled()
 
 - Inside the expression `float` has 32 bits; `int` has 64 and wraps.
 - A comprehension gives a `Buffer<f32>`, `Buffer<i32>` or `Buffer<f32x4>` for elements of type `float`, `int` and `f64x4`. A `Buffer` is memory the device shares: `Buffer<T>(n)`, `Buffer.from(array)`, `b[i]`, `b[i] = v`, `b.length`, `b.toArray()`.
-- A kernel may contain numbers, bools, vectors, `if`, loops, quantifiers over intervals, calls of functions that hold to the same rules, and reads of Buffers, enclosing variables and numeric globals. Anything else is the error `gpu`.
+- A kernel may contain numbers, bools, vectors, structs whose fields are numbers or bools, `if`, loops, quantifiers over intervals, calls of functions that hold to the same rules, and reads of Buffers, enclosing variables and numeric globals. Anything else is the error `gpu`.
 - What would panic sets a flag, and the panic is raised when the kernel has finished.
 
 ```
