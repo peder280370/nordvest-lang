@@ -1,0 +1,7 @@
+in the gpu expression at gpu_checks.nv:8: an index was out of range
+in the gpu expression at gpu_checks.nv:9: an integer was divided by zero
+in the gpu expression at gpu_checks.nv:10: a whole number did not fit the 32 bits of a Buffer<i32>
+in the gpu expression at gpu_checks.nv:11: an assertion or a contract failed
+[1.0, 2.0, 3.0]
+no panic
+index 2 out of range for a Buffer of length 2

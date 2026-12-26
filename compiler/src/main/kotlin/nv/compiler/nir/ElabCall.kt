@@ -200,6 +200,7 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
         }
         is MemberAccessExpr -> {
             (c.receiver as? IdentExpr)?.takeIf { lookupVar(it.name) == null }?.let { r -> vecType(r.name)?.let { return vecStatic(it, c.member, args, e.span) } }
+            (c.receiver as? IdentExpr)?.takeIf { it.name == "Buffer" && lookupVar("Buffer") == null && classes["Buffer"] == null }?.let { return bufferStatic(c.member, args, e.span) }
             when (val target = staticTarget(c.receiver)) {
                 is ClassInfo -> {
                     target.statics[c.member]?.firstOrNull()?.let { return callFn(it, null, args, expected, e.span, emptyMap(), typeArgs) }
@@ -435,6 +436,11 @@ private fun Elaborator.builtinCall(name: String, args: List<CallArg>, typeArgs: 
         }
         "Some" -> { val x = arg(0, (expected?.head() as? TNullable)?.inner); retype(box(x), TNullable(x.ty)) }
         "Error" -> retype(toStr(arg(0)), TAny)
+        "Buffer" -> {
+            val t = typeArgs.firstOrNull()?.let { bufferType(it, span) } ?: (expected?.head() as? TBuffer)
+                ?: err("Buffer needs to know what it holds, as in Buffer<f32>(n); the kinds are f32, i32 and f32x4", span)
+            rt("nv_buffer_new", t, XInt(t.code), arg(0, TInt))
+        }
         "Channel" -> {
             val elem = typeArgs.firstOrNull() ?: (expected?.head() as? TChan)?.elem ?: meta()
             val cap = named("capacity", 0)?.let { coerce(expr(it, TInt), TInt, it.span) } ?: XInt(0)
@@ -526,6 +532,7 @@ internal fun builtinMemberNames(t: Ty): Collection<String> = when (t.head()) {
         "toArray", "forEach", "reduce", "find", "any", "all", "count", "sum", "min", "max", "join", "sorted")
     is TChan -> listOf("send", "receive", "tryReceive", "close", "isClosed", "length")
     is TTask -> listOf("wait", "isDone")
+    is TBuffer -> listOf("length", "toArray")
     else -> emptyList()
 }
 
@@ -802,6 +809,11 @@ private fun Elaborator.builtinMethodOf(recv: X, name: String, args: List<CallArg
             "close" -> rt("nv_chan_close", TUnit, recv)
             "isClosed" -> rt("nv_chan_is_closed", TBool, recv)
             "length", "count" -> rt("nv_chan_len", TInt, recv)
+            else -> null
+        }
+        is TBuffer -> return when (name) {
+            "length", "len", "count", "size" -> if (none()) rt("nv_buffer_len", TInt, recv) else null
+            "toArray" -> if (!none()) null else if (t.elem is TVec) err("a Buffer<f32x4> has no array form: read its elements, each an f64x4", span) else rt("nv_buffer_to_array", TArray(t.elem), recv)
             else -> null
         }
         is TTask -> return when (name) {

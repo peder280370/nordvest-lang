@@ -547,6 +547,15 @@ void nv_gc_collect(void) {
     if (!g_off) collect();
     nv_plat_mutex_unlock(g_mu);
 }
+/* Memory outside the heap that a heap object owns and its finaliser frees (a Buffer's pages): it
+ * counts towards the next collection, or a program that makes many would never run one. */
+void nv_gc_external(int64_t bytes) {
+    if (!g_ready) gc_init();
+    nv_plat_mutex_lock(g_mu);
+    g_since += (size_t)(bytes > 0 ? bytes : 0);
+    maybe_collect();
+    nv_plat_mutex_unlock(g_mu);
+}
 /* Bytes in use after the last collection, plus what has been allocated since. */
 int64_t nv_gc_heap_bytes(void) { return (int64_t)(g_live + g_since); }
 

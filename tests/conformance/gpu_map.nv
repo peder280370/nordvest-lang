@@ -1,0 +1,51 @@
+// `gpu` after the collection of a comprehension: the elements are computed on the graphics
+// processor, or on every core where there is none, and arrive in a Buffer.
+let SCALE = 3
+
+fn square(x: int) → int
+    → x * x
+
+fn wave(i: int, n: int) → float
+    let t = i / n
+    → if t < 0.5 then 2.0 * t else 2.0 - 2.0 * t
+
+// Loops, branches and calls are all a kernel may hold: here, how long 3n+1 takes from n.
+fn steps(start: int) → int
+    var n = start
+    var count = 0
+    while n != 1
+        n = if n % 2 == 0 then n ÷ 2 else 3 * n + 1
+        count += 1
+    → count
+
+fn main()
+    let n = 8
+    // Whole numbers arrive in a Buffer<i32>, floats in a Buffer<f32>.
+    let squares = [square(i) for i ∈ [0, n[ gpu]
+    println(squares)
+    let ramp = [wave(i, n) for i ∈ [0, n] gpu]
+    println(ramp)
+
+    // Every kind of interval, and a value and a global from outside.
+    var offset = 100
+    println([i * SCALE + offset for i ∈ [1, 4] gpu])
+    println([i for i ∈ ]1, 4[ gpu])
+    println([i for i ∈ ]1, 4] gpu])
+    offset = 0
+    println([i * SCALE + offset for i ∈ [1, 4[ gpu])
+    println([i for i ∈ [5, 5[ gpu].length)
+
+    // Two intervals give the rows one after another.
+    let table = [(y + 1) * (x + 1) for y ∈ [0, 3[ for x ∈ [0, 4[ gpu]
+    println(table)
+    println(table[2 * 4 + 3])
+
+    println([steps(i) for i ∈ [1, 10] gpu])
+
+    // A result is read like an array and can feed the next expression.
+    let doubled = [squares[i] * 2 for i ∈ [0, squares.length[ gpu]
+    println(doubled)
+    let big = [steps(i + 1) for i ∈ [0, 100000[ gpu]
+    println(big[26])
+    println(big[96])
+    println(big.length)

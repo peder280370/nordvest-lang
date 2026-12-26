@@ -91,6 +91,19 @@ class XLazy(override val ty: Ty, private val build: () -> X) : X() {
     fun force(): X = cached ?: build().also { cached = it }
 }
 
+/**
+ * A `gpu` expression: [body] is computed once for each index and never emitted as LLVM, since
+ * [nv.compiler.backend.Kernels] writes it as source for the graphics processor and as C for the
+ * CPU. [captures] are the variables and globals of the program that the body and the functions it
+ * calls read, in the order the run-time call passes their values; known once the body is settled.
+ */
+class Kernel(val symbol: String, val op: Int, val indices: List<Var>, val body: X, val file: String, val span: SourceSpan?) {
+    val captures: List<Any> by lazy { nv.compiler.backend.Kernels.capturesOf(this) }
+    /** What it fills: "f32", "i32", "f32x4", or "i64" for the partial results of a reduction over whole numbers. */
+    var out = ""
+    companion object { const val MAP = 0; const val SUM = 1; const val PRODUCT = 2; const val ALL = 3; const val ANY = 4 }
+}
+
 sealed class S
 class SLet(val v: Var, val init: X?) : S()
 /** Bind [v], which must be boxed, to an existing cell (closure capture). */
@@ -172,6 +185,10 @@ class Program {
     val cIncludes = LinkedHashSet<String>()
     val cFunctions = mutableListOf<String>()
     val cppFunctions = mutableListOf<String>()
+    /** The `gpu` expressions, in the order they were met. */
+    val kernels = mutableListOf<Kernel>()
+    /** The C file that holds them, each with its source for the graphics processor: written by [nv.compiler.backend.Kernels]. */
+    var kernelUnit: String? = null
     /** Directory `@include` paths are relative to. */
     var cDir: String? = null
     /** Libraries named by `@extern(lib: ...)`. */

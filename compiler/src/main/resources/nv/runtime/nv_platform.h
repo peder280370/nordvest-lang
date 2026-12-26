@@ -67,6 +67,10 @@ int     nv_plat_setenv(const char *name, const char *value);
 int64_t nv_plat_pid(void);
 char   *nv_plat_capture(const char *command, int *exit_code);  /* malloc'd stdout, or NULL */
 
+/* memory by the page, zeroed, for what a graphics processor is to share; bytes is a multiple of 16384 */
+void *nv_plat_pages_alloc(int64_t bytes);         /* NULL when there is none */
+void  nv_plat_pages_free(void *p, int64_t bytes);
+
 /* randomness */
 uint64_t nv_plat_entropy(void);
 

@@ -283,6 +283,7 @@ class Elaborator(
         alone?.let { leaveOnly(it) }
         Purity(this).check()
         Since(this).check()
+        if (program.kernels.isNotEmpty()) nv.compiler.backend.Kernels(program, errors).write()
         return program
     }
 
@@ -725,6 +726,8 @@ class Elaborator(
             "test" -> { f.isTest = true; f.testName = annStr(a, "description") ?: annStr(a, null) ?: name }
             "static" -> f.isStatic = true
             "pure" -> f.isPure = true
+            "gpu" -> throw ElabError("there is no @gpu: a function is not marked for the graphics processor. Write `gpu` after the collection of a comprehension or a quantifier, as in `[$name(i) for i in [0, n[ gpu]`, and the functions that expression calls go with it",
+                a.span, code = "gpu", fix = nv.compiler.Suggestion("remove @gpu", a.span, ""))
         }
         fileOf[f] = currentFile
         return f
@@ -985,6 +988,7 @@ class Elaborator(
                     "Result" -> TResult(arg(0), args.getOrNull(1) ?: TAny)
                     "Sequence", "Iterator", "Seq", "Iterable" -> TSeq(arg(0))
                     "Channel" -> TChan(arg(0))
+                    "Buffer" -> bufferType(arg(0), node.span)
                     "Task", "Future" -> TTask(args.getOrNull(0) ?: TUnit)
                     "Array", "List", "MutableList", "Set" -> if (classes[name] != null) classType(name, args, node) else TArray(arg(0))
                     "Map", "Dict", "MutableMap" -> if (classes[name] != null) classType(name, args, node) else TMap(arg(0), arg(1))
@@ -1004,6 +1008,8 @@ class Elaborator(
 
     /** `f64x2`, `f64x4`, `f64x8`, `i64x2`, `i64x4`, `i64x8`. */
     internal fun vecType(name: String): TVec? {
+        // What a Buffer<f32x4> holds reads as f64x4, as an f32 reads as float: the name is accepted for it.
+        if (name == "f32x4") return TVec(true, 4)
         val m = Regex("([fi])64x([248])").matchEntire(name) ?: return null
         return TVec(m.groupValues[1] == "f", m.groupValues[2].toInt())
     }

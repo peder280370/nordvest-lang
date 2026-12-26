@@ -444,7 +444,7 @@ RangeExpr     <- '[' <_> <Expr> <_> ',' <_> <Expr> <_> ']'   # closed  [a, b]
 # With `key: value` in front it builds a map. Each `for` may have its own filter.
 ListComprehension <- '[' <_> <Expr> (<_> ':' <_> <Expr>)?
                      (<_> 'for' <_> <Binding> (<_> ('in' / '∈') <_>) <Expr>
-                      (<_> 'par')?                # evaluate elements in parallel
+                      (<_> ('par' / 'gpu'))?      # on every core, or as a kernel on the graphics processor
                       (<_> 'if' <_> <Expr>)?)+
                      <_> ']'
 
@@ -455,9 +455,9 @@ Binding       <- '(' <_> <Ident> (<_> ',' <_> <Ident>)+ <_> ')'   # tuple destru
 # Also block form:          ∀ x ∈ coll → block  (imperative)
 # 'par' after the collection evaluates the body across threads.
 # The inline ∀ form as a statement is a claim: it panics when it is false.
-QuantifierExpr <- <QuantOp> <_> <Binding> <_> ('∈' / 'in') <_> <Expr> (<_> 'par')?
+QuantifierExpr <- <QuantOp> <_> <Binding> <_> ('∈' / 'in') <_> <Expr> (<_> ('par' / 'gpu'))?
                   <_> ':' <_> <Expr>                                    # inline form
-               /  <QuantifierOp> <_> <Binding> <_> ('∈' / 'in') <_> <Expr> (<_> 'par')?
+               /  <QuantifierOp> <_> <Binding> <_> ('∈' / 'in') <_> <Expr> (<_> ('par' / 'gpu'))?
                   <_> ('→' / '->') <_> <Newline> <INDENT> <Stmt>+ <DEDENT>  # block form
                /  ('∑' / '∏') <_> <Expr>                               # sum/product of iterable
 
@@ -665,7 +665,7 @@ Annotation    <- '@' <AnnotationName> (<_> '(' <_> <AnnotationArgs>? <_> ')')?
 
 AnnotationName <- 'derive' / 'builder' / 'newtype' / 'lazy' / 'config' / 'env'
                / 'extern' / 'CLayout' / 'c' / 'cpp' / 'asm' / 'bytes'
-               / 'gpu' / 'include' / 'if' / 'else'
+               / 'include' / 'if' / 'else'
                / <Ident>
 
 AnnotationArgs <- <AnnotationArg> (<_> ',' <_> <AnnotationArg>)*

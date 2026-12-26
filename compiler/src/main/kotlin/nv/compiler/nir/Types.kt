@@ -65,6 +65,16 @@ data class TVec(val float: Boolean, val lanes: Int) : Ty() {
     val mangled get() = "v$lanes" + (if (float) "f64" else "i64")
 }
 
+/**
+ * `Buffer<f32>`, `Buffer<i32>`, `Buffer<f32x4>`: packed numbers of 32 bits in memory that a graphics
+ * processor can share. [elem] is what an element is when read: `float`, `int` or `f64x4`.
+ */
+data class TBuffer(val elem: Ty) : Ty() {
+    val kind get() = when (elem) { TFloat -> "f32"; TInt -> "i32"; else -> "f32x4" }
+    /** The runtime's number for the kind: NV_B_F32 and so on. */
+    val code get() = when (elem) { TFloat -> 0L; TInt -> 1L; else -> 2L }
+}
+
 /** Inference variable. */
 class TMeta(val id: Int) : Ty() {
     var ref: Ty? = null
@@ -258,6 +268,7 @@ fun Ty.show(): String = when (val t = head()) {
     is TTask -> "Task<${t.elem.show()}>"
     is TPtr -> "ptr<${t.source}>"
     is TVec -> t.name
+    is TBuffer -> "Buffer<${t.kind}>"
     is TMeta -> "_"
 }
 

@@ -183,6 +183,41 @@ void nv_print(NvStr *s);
 void nv_println(NvStr *s);
 void nv_eprintln(NvStr *s);
 
+/* ── buffers and kernels (nv_gpu.c) ─────────────────────────────────────── */
+/* A Buffer<T> is packed numbers in page-aligned memory outside the heap, which a graphics
+ * processor that shares memory with the CPU can use where it is. `gpu` is what the platform's
+ * back end has made of the memory (nv_platform_metal.m), dropped with the buffer. */
+enum { NV_B_F32 = 0, NV_B_I32 = 1, NV_B_F32X4 = 2, NV_B_I64 = 3 };
+typedef struct NvBuffer { NvHeader h; int64_t len; int64_t kind; void *data; int64_t bytes; void *gpu; void (*drop)(void *gpu); } NvBuffer;
+extern const NvType nv_type_buffer;
+
+/* A `gpu` expression, as the compiler describes it (backend/Kernels.kt writes one of these in C
+ * for each). `twin` is the body compiled for the CPU: it computes the rows, or the groups of a
+ * reduction, from `lo` up to `hi`. `backend` runs the Metal source instead and answers false
+ * when there is nothing to run it on. */
+enum { NV_K_MAP = 0, NV_K_SUM = 1, NV_K_PRODUCT = 2, NV_K_ALL = 3, NV_K_ANY = 4 };
+/* What went wrong in a kernel: a bit each, since a thread may note several. */
+enum { NV_E_INDEX = 1, NV_E_DIVIDE = 2, NV_E_FIT = 4, NV_E_FAILED = 8, NV_E_POWER = 16, NV_E_LONG = 32 };
+#define NV_GROUP 1024           /* the terms each thread of a reduction adds up */
+typedef struct NvKernel NvKernel;
+typedef void (*NvTwin)(int64_t i0, int64_t j0, int64_t ni, int64_t nj, int64_t lo, int64_t hi, void *out, const nv_word *args, int32_t *err);
+typedef int (*NvBackend)(NvKernel *k, int64_t i0, int64_t j0, int64_t ni, int64_t nj, NvBuffer *out, int64_t gw, int64_t gh, const nv_word *args, int32_t *err);
+struct NvKernel {
+    const char *where;          /* file and line, for a panic */
+    const char *source;         /* Metal Shading Language; the entry point is nv_kernel */
+    NvTwin      twin;
+    NvBackend   backend;        /* NULL where there is none */
+    int64_t     dims;           /* 1 or 2 */
+    int64_t     out;            /* the kind of buffer it fills: for a reduction, of the partial results */
+    int64_t     op;
+    const char *args;           /* one letter for each value it takes: i, f, b, or B for a buffer */
+    void       *state;          /* the back end's, once it has compiled the source */
+};
+NvBuffer *nv_buffer_new(int64_t kind, int64_t len);
+void     *nv_buffer_data(NvBuffer *b);
+int64_t   nv_buffer_len(NvBuffer *b);
+void      nv_gc_external(int64_t bytes);            /* memory outside the heap that dies with a heap object */
+
 static inline nv_word nv_from_f(double d) { union { double d; nv_word w; } u; u.d = d; return u.w; }
 static inline double  nv_to_f(nv_word w)  { union { double d; nv_word w; } u; u.w = w; return u.d; }
 #define NV_W(p) ((nv_word)(intptr_t)(p))

@@ -13,13 +13,21 @@ import java.util.concurrent.TimeUnit
  */
 object Toolchain {
     private val RUNTIME_FILES = listOf(
-        "nv_runtime.h", "nv_platform.h", "nv_gc.c", "nv_core.c", "nv_std.c", "nv_conc.c", "nv_lib.c", "nv_regex.c",
-        "nv_platform_posix.c", "nv_platform_win32.c",
+        "nv_runtime.h", "nv_platform.h", "nv_gc.c", "nv_core.c", "nv_std.c", "nv_conc.c", "nv_lib.c", "nv_regex.c", "nv_gpu.c",
+        "nv_platform_posix.c", "nv_platform_win32.c", METAL,
     )
 
     class LinkResult(val ok: Boolean, val output: String)
 
     private val isWindows = System.getProperty("os.name").lowercase().contains("win")
+    private val isMac = System.getProperty("os.name").lowercase().contains("mac")
+
+    /**
+     * The part of the runtime that runs kernels through Metal. It is Objective-C, compiled on a Mac
+     * only, and linked, with the frameworks it needs, only into a program that has a `gpu` expression.
+     */
+    private const val METAL = "nv_platform_metal.m"
+    private val METAL_LINK = listOf("-framework", "Metal", "-framework", "Foundation", "-framework", "CoreGraphics")
 
     val clang: String? by lazy {
         listOf("clang", "cc").firstOrNull { cmd ->
@@ -82,7 +90,7 @@ object Toolchain {
         val dir = File(cacheRoot(), "rt-$runtimeFingerprint")
         val sources = RUNTIME_FILES.filter { it.endsWith(".c") }
         val objects = sources.map { File(dir, it.removeSuffix(".c") + ".o") }
-        if (File(dir, "ok").exists() && objects.all { it.exists() }) return objects to null
+        if (File(dir, "ok").exists() && objects.all { it.exists() } && (!isMac || File(dir, METAL.removeSuffix(".m") + ".o").exists())) return objects to null
         // Build in a private directory and move it into place, so concurrent builds do not see half a runtime.
         val tmp = File(cacheRoot(), "rt-$runtimeFingerprint.tmp-${ProcessHandle.current().pid()}-${System.nanoTime()}")
         tmp.mkdirs()
@@ -91,6 +99,10 @@ object Toolchain {
             for (s in sources) {
                 val r = run(listOf(cc, "-std=c11", "-O2", "-c", s, "-o", s.removeSuffix(".c") + ".o"), tmp)
                 if (!r.ok) return emptyList<File>() to "building the runtime failed ($s):\n${r.output}"
+            }
+            if (isMac) {
+                val r = run(listOf(cc, "-fobjc-arc", "-O2", "-c", METAL, "-o", METAL.removeSuffix(".m") + ".o"), tmp)
+                if (!r.ok) return emptyList<File>() to "building the runtime failed ($METAL):\n${r.output}"
             }
             File(tmp, "ok").writeText("")
             if (!dir.exists() && !tmp.renameTo(dir)) {
@@ -114,12 +126,12 @@ object Toolchain {
         val all = (listOf(irFile) + linked).map { CCompanion.read(it) }
         val companions = mutableListOf<File>()
         var parts = all[0]
-        fun companion(source: String, suffix: String, flags: List<String>): LinkResult? {
+        fun companion(source: String, suffix: String, flags: List<String>, fixed: Boolean = false): LinkResult? {
             val srcFile = File(binFile.absolutePath + suffix)
             val obj = File(binFile.absolutePath + suffix + ".o")
             srcFile.writeText(source)
             val r = run(buildList {
-                add(cc); addAll(flags); add(if (optimize) "-O2" else "-O0"); if (debug) add("-g")
+                add(cc); addAll(flags); if (!fixed) add(if (optimize) "-O2" else "-O0"); if (debug && !fixed) add("-g")
                 parts.dir?.let { add("-I"); add(it) }
                 add("-c"); add(srcFile.absolutePath); add("-o"); add(obj.absolutePath)
             })
@@ -133,7 +145,12 @@ object Toolchain {
             val n = if (i == 0) "" else "$i"
             p.c?.let { src -> companion(src, ".nv$n.c", listOf("-std=c11"))?.let { return it } }
             p.cpp?.let { src -> companion(src, ".nv$n.cc", listOf("-x", "c++", "-std=c++17"))?.let { return it } }
+            // Kernels are numeric code the compiler wrote: optimised in every build, with integers that wrap as `int` does.
+            p.kernels?.let { src -> companion(src, ".nv$n.k.c", listOf("-std=c11", "-O2", "-fwrapv", "-ffp-contract=off"), fixed = true)?.let { return it } }
         }
+        // A program with a kernel takes the part of the runtime that can run it on a graphics processor.
+        val gpu = if (isMac && all.any { it.kernels != null }) listOf(File(objects[0].parentFile, METAL.removeSuffix(".m") + ".o").absolutePath) + METAL_LINK else emptyList()
+        @Suppress("NAME_SHADOWING") val extra = extra + gpu
         try {
             // The code of a compiled package is compiled once and kept. An optimised build first asks for
             // optimisation across the modules, which gives back the inlining that separate modules cost;

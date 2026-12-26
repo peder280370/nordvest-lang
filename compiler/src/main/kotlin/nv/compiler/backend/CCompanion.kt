@@ -51,24 +51,30 @@ void *nv_array_raw(void *a);
         // Headers are compiled once: with the C blocks, or alone when there are only C++ blocks or none.
         unit("c", p.cFunctions, withIncludes = p.cppFunctions.isEmpty() || p.cFunctions.isNotEmpty())
         unit("c++", p.cppFunctions, withIncludes = p.cFunctions.isEmpty())
+        // The kernels of `gpu` expressions are a file of their own, which Kernels wrote whole.
+        p.kernelUnit?.let { text ->
+            sb.append(BEGIN).append("kernel").append('\n')
+            text.trimEnd().lines().forEach { sb.append(LINE).append(it).append('\n') }
+            sb.append(END).append('\n')
+        }
         if (sb.isNotEmpty()) p.cDir?.let { sb.insert(0, DIR + it + "\n") }
         return sb.toString()
     }
 
-    class Parts(val dir: String?, val libs: List<String>, val c: String?, val cpp: String?)
+    class Parts(val dir: String?, val libs: List<String>, val c: String?, val cpp: String?, val kernels: String? = null)
 
     /** Reads back what [header] wrote into the module at [irFile]. */
     fun read(irFile: File): Parts {
         var dir: String? = null
         val libs = mutableListOf<String>()
-        var c: String? = null; var cpp: String? = null
+        var c: String? = null; var cpp: String? = null; var kernels: String? = null
         var lang: String? = null
         val cur = StringBuilder()
         irFile.bufferedReader().use { r ->
             for (line in r.lineSequence()) {
                 when {
                     lang != null && line.startsWith(LINE) -> cur.append(line.substring(LINE.length)).append('\n')
-                    lang != null && line == END -> { if (lang == "c") c = cur.toString() else cpp = cur.toString(); lang = null; cur.setLength(0) }
+                    lang != null && line == END -> { when (lang) { "c" -> c = cur.toString(); "kernel" -> kernels = cur.toString(); else -> cpp = cur.toString() }; lang = null; cur.setLength(0) }
                     line.startsWith(BEGIN) -> lang = line.substring(BEGIN.length)
                     line.startsWith(DIR) -> dir = line.substring(DIR.length)
                     line.startsWith(LIB) -> libs += line.substring(LIB.length)
@@ -77,6 +83,6 @@ void *nv_array_raw(void *a);
                 }
             }
         }
-        return Parts(dir, libs, c, cpp)
+        return Parts(dir, libs, c, cpp, kernels)
     }
 }

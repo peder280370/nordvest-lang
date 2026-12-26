@@ -1,142 +1,271 @@
 package nv.tests
 
-import nv.compiler.Compiler
-import nv.compiler.lexer.Lexer
 import nv.compiler.parser.*
 import org.junit.jupiter.api.Assertions.*
-import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 
-/** Phase 2.3: GPU acceleration (@gpu) feature tests. */
-class GpuTest {
+/**
+ * `gpu` expressions and `Buffer<T>`. A kernel is written twice, for the graphics processor and
+ * for the CPU, and every program here is run both ways: the two must print the same.
+ */
+class GpuTest : NvCompilerTestBase() {
 
-    // ── Helpers ────────────────────────────────────────────────────────────
+    private val onCpu = mapOf("NV_GPU" to "off")
 
-    private fun parseOk(src: String): SourceFile {
-        val tokens = Lexer(src).tokenize()
-        return when (val result = Parser(tokens, "<test>").parse()) {
-            is ParseResult.Success   -> result.file
-            is ParseResult.Recovered -> result.file
-            is ParseResult.Failure   -> fail("Parse failed: ${result.errors.first().message}")
-        }
+    /** What [src] prints, having checked that it prints the same where the kernels run on the CPU. */
+    private fun both(src: String, env: Map<String, String> = emptyMap()): String {
+        val ir = compileOk(src)
+        val device = runProgramOrSkip(ir, env)
+        assertEquals(runProgramOrSkip(ir, env + onCpu), device, "the twin and the graphics processor disagree")
+        return device
     }
 
-    private fun typeErrors(src: String): List<nv.compiler.CompileError> = checkErrors(src)
+    private fun codes(src: String) = checkErrors(src.trimIndent()).map { it.code + ": " + it.message }
 
-    private fun noErrors(src: String) {
-        val errs = typeErrors(src)
-        assertTrue(errs.isEmpty(), "Expected no type errors but got: ${errs.map { it.message }}")
+    // ── syntax ────────────────────────────────────────────────────────────
+
+    @Test fun `gpu after a collection is marked on the iterable`() {
+        val file = parse("""
+            fn main()
+                let a = [i * 2 for i in [0, 8[ gpu]
+                let b = [i * 2 for i in [0, 8[ par]
+        """)
+        val lets = (file.declarations.first() as FunctionDecl).body.filterIsInstance<LetStmt>()
+        fun iterable(s: LetStmt) = (s.initializer as ListComprehensionExpr).generators.single().iterable as ParExpr
+        assertTrue(iterable(lets[0]).gpu)
+        assertFalse(iterable(lets[1]).gpu)
     }
 
-    private fun compileIr(src: String): String {
-        val result = Compiler.compile(src, "<test>")
-        return when (result) {
-            is nv.compiler.CompileResult.IrSuccess -> result.llvmIr
-            is nv.compiler.CompileResult.Failure   -> fail("Compile failed: ${result.errors.first().message}")
-            else -> fail("Unexpected result: $result")
-        }
+    @Test fun `gpu is a name anywhere else`() {
+        assertEquals("7\n3", both("""
+            fn main()
+                let gpu = 7
+                let xs = [1, 2, 3]
+                println(gpu)
+                println(xs[gpu - 5])
+        """))
     }
 
-    // ── Parser: @gpu annotation ────────────────────────────────────────────
-
-    @Nested inner class ParserTests {
-
-        @Test fun `@gpu annotation parses on function`() {
-            val file = parseOk("""
-                @gpu
-                fn matmul(a: float, b: float) → float
-                    → a * b
-            """.trimIndent())
-            val fn = file.declarations.first() as FunctionDecl
-            assertTrue(fn.annotations.any { it.name == "gpu" }, "Expected @gpu annotation")
-        }
-
-        @Test fun `@gpu annotation with arguments parses`() {
-            val file = parseOk("""
-                @gpu(threads: 256)
-                fn kernel(x: float) → float
-                    → x
-            """.trimIndent())
-            val fn = file.declarations.first() as FunctionDecl
-            assertTrue(fn.annotations.any { it.name == "gpu" }, "Expected @gpu annotation")
-        }
-
-        @Test fun `function without @gpu has no gpu annotation`() {
-            val file = parseOk("""
-                fn regular(x: float) → float
-                    → x
-            """.trimIndent())
-            val fn = file.declarations.first() as FunctionDecl
-            assertFalse(fn.annotations.any { it.name == "gpu" }, "Did not expect @gpu annotation")
-        }
+    @Test fun `a half-open interval of names closes in front of par and gpu`() {
+        assertEquals("[0, 1, 2]\n[0, 2, 4]", both("""
+            fn main()
+                let n = 3
+                println([i for i in [0, n[ par])
+                println([i * 2 for i in [0, n[ gpu])
+        """))
     }
 
-    // ── Type checker: @gpu ─────────────────────────────────────────────────
+    // ── kernels ───────────────────────────────────────────────────────────
 
-    @Nested inner class TypeCheckerTests {
-
-        @Test fun `@gpu function type-checks correctly`() {
-            noErrors("""
-                @gpu
-                fn matmul(a: float, b: float) → float
-                    → a * b
-            """.trimIndent())
-        }
-
-        @Test fun `@gpu function with unit return type-checks`() {
-            noErrors("""
-                @gpu
-                fn kernel(x: float)
-                    let y = x * 2.0
-            """.trimIndent())
-        }
-
-        @Test fun `GpuBuffer is not a type yet`() {
-            val errs = typeErrors("fn process(buf: GpuBuffer<float>) → float\n    → 0.0\n")
-            assertTrue(errs.any { "GpuBuffer" in it.message }, errs.map { it.message }.toString())
-        }
+    @Test fun `a comprehension over one interval and over two`() {
+        assertEquals("[0, 1, 4, 9]\n[0.0, 0.5, 1.0]\n[0, 1, 2, 10, 11, 12]", both("""
+            fn main()
+                println([i * i for i in [0, 4[ gpu])
+                println([i / 2 for i in [0, 2] gpu])
+                println([y * 10 + x for y in [0, 2[ for x in [0, 3[ gpu])
+        """))
     }
 
-    // ── Codegen: @gpu ──────────────────────────────────────────────────────
+    @Test fun `a kernel calls functions, loops and reads what is outside it`() {
+        assertEquals("[1, 1, 2, 6, 24, 120]\n[10, 12, 14]", both("""
+            let BASE = 10
 
-    @Nested inner class CodegenTests {
+            fn factorial(n: int) → int
+                var r = 1
+                for k in [2, n]
+                    r *= k
+                → r
 
-        @Test fun `@gpu function compiles as an ordinary function until there is a GPU back end`() {
-            val ir = compileIr("""
-                @gpu
-                fn matmul(a: float, b: float) → float
-                    → a * b
+            fn main()
+                var step = 2
+                println([factorial(i) for i in [0, 5] gpu])
+                println([BASE + i * step for i in [0, 3[ gpu])
+        """))
+    }
 
-                fn main()
-                    println(matmul(3.0, 4.0))
-            """.trimIndent())
-            assertEquals("12.0", NvCompilerTestBase().runProgramOrSkip(ir))
+    @Test fun `a function that a kernel calls may read a global`() {
+        assertEquals("[5, 6, 7]", both("""
+            let SHIFT = 5
+
+            fn shifted(i: int) → int
+                → i + SHIFT
+
+            fn main()
+                println([shifted(i) for i in [0, 3[ gpu])
+        """))
+    }
+
+    @Test fun `reductions`() {
+        assertEquals("499500\n3628800\n128.0\ntrue\nfalse\ntrue\n0", both("""
+            fn main()
+                println(sum i in [0, 1000[ gpu: i)
+                println(product i in [1, 10] gpu: i)
+                println(sum i in [0, 512[ gpu: 0.25)
+                println(forall i in [0, 3000[ gpu: i < 3000)
+                println(forall i in [0, 3000[ gpu: i < 2999)
+                println(exists i in [0, 3000[ gpu: i == 2999)
+                println(sum i in [0, 0[ gpu: i)
+        """))
+    }
+
+    @Test fun `a sum of more terms than one thread adds up`() {
+        // 1024 terms to a group: the groups are combined by the runtime.
+        assertEquals("12502500\n5000.0", both("""
+            fn main()
+                println(sum i in [1, 5000] gpu: i)
+                println(sum i in [0, 10000[ gpu: 0.5)
+        """))
+    }
+
+    @Test fun `a float in a kernel has 32 bits`() {
+        // 16777217 is the first whole number that a float of 32 bits cannot hold.
+        assertEquals("16777216.0\n16777217.0", both("""
+            fn main()
+                let big = 16777216
+                let b = [i + big.toFloat() for i in [1, 1] gpu]
+                println(b[0])
+                println(1 + big.toFloat())
+        """))
+    }
+
+    @Test fun `a Buffer feeds the next expression and is read at any index`() {
+        assertEquals("[1.0, 3.0, 5.0, 5.0]", both("""
+            fn main()
+                let xs = Buffer.from([1.0, 2.0, 3.0, 0.0])
+                let n = xs.length
+                println([xs[i] + (if i > 0 then xs[i - 1] else 0.0) + (if i == n - 1 then 2.0 else 0.0) for i in [0, n[ gpu])
+        """))
+    }
+
+    @Test fun `vector elements`() {
+        assertEquals("[(0.0, 0.0, 0.0, 1.0), (2.0, 4.0, 6.0, 1.0)]\n12.0", both("""
+            fn main()
+                let ps = [f64x4(i.toFloat(), i * 2.0, i * 3.0, 0.5) * 2.0 for i in [0, 2[ gpu]
+                println(ps)
+                let p = ps[1]
+                println(p[0] + p[1] + p[2])
+        """))
+    }
+
+    @Test fun `what would panic in a kernel is a panic afterwards`() {
+        val src = """
+            import std.test
+
+            fn main()
+                let xs = Buffer.from([1, 2])
+                var zero = 0
+                println(panicMessage(() → use([xs[i] for i in [0, 3[ gpu])) ?? "none")
+                println(panicMessage(() → use([7 div zero for i in [0, 3[ gpu])) ?? "none")
+                println(panicMessage(() → use([i * 3000000000 for i in [0, 3[ gpu])) ?? "none")
+
+            fn use(b: Buffer<i32>)
+                println(b.length)
+        """
+        val out = both(src).lines()
+        assertTrue(out[0].endsWith("an index was out of range"), out[0])
+        assertTrue(out[1].endsWith("an integer was divided by zero"), out[1])
+        assertTrue(out[2].endsWith("a whole number did not fit the 32 bits of a Buffer<i32>"), out[2])
+    }
+
+    // ── Buffer ────────────────────────────────────────────────────────────
+
+    @Test fun `a Buffer is made, read, written and turned into an array`() {
+        assertEquals("[0.0, 1.5, 0.0]\n3\n[4, 5]\n[4, 5]\n2.5", both("""
+            fn main()
+                let b = Buffer<f32>(3)
+                b[1] = 1.5
+                println(b)
+                println(b.length)
+                let n = Buffer.from([4, 5])
+                println(n)
+                println(n.toArray())
+                b[1] += 1.0
+                println(b[1])
+        """))
+    }
+
+    @Test fun `a Buffer checks its index and what it is given`() {
+        val out = both("""
+            import std.test
+
+            fn main()
+                let b = Buffer<i32>(2)
+                println(panicMessage(() → read(b, 2)) ?? "none")
+                println(panicMessage(() → write(b, 5000000000)) ?? "none")
+
+            fn read(b: Buffer<i32>, i: int)
+                println(b[i])
+
+            fn write(b: Buffer<i32>, v: int)
+                b[0] = v
+        """).lines()
+        assertEquals("index 2 out of range for a Buffer of length 2", out[0])
+        assertTrue("32 bits" in out[1], out[1])
+    }
+
+    @Test fun `the pages of Buffers count towards the next collection`() {
+        // 200 buffers of 32 MB: without the count nothing would be collected and the program would hold 6 GB.
+        val out = runProgramOrSkip(compileOk("""
+            fn main()
+                var last = 0.0
+                for round in [1, 200]
+                    let b = Buffer<f32>(8000000)
+                    b[round] = 1.0
+                    last += b[round]
+                println(last)
+        """), mapOf("NV_GC_STATS" to "1", "NV_GC" to "on"))
+        assertTrue(out.lines().first() == "200.0", out)
+        val collections = Regex("""gc: (\d+) collections""").find(out)?.groupValues?.get(1)?.toInt() ?: fail("no collector summary in:\n$out")
+        assertTrue(collections >= 50, "only $collections collections")
+    }
+
+    @Test fun `kernels and Buffers with a collection at every allocation`() {
+        assertEquals("[0, 2, 4, 6]\n6\n[0.0, 1.0, 2.0, 3.0]", both("""
+            fn main()
+                let a = [i * 2 for i in [0, 4[ gpu]
+                println(a)
+                println(sum i in [0, 4[ gpu: i)
+                let b = Buffer.from([0.0, 1.0, 2.0, 3.0])
+                println([b[i] for i in [0, b.length[ gpu])
+        """, mapOf("NV_GC" to "stress")))
+    }
+
+    // ── what a kernel cannot hold ─────────────────────────────────────────
+
+    @Test fun `errors name what a kernel cannot do`() {
+        fun one(body: String, want: String) {
+            val found = codes("fn shout(i: int) → int\n    println(\"{i}\")\n    → i\n\nfn again(n: int) → int\n    → if n < 1 then 0 else again(n - 1)\n\nfn main()\n" +
+                body.trimIndent().lines().joinToString("\n") { "    $it" } + "\n")
+            assertTrue(found.any { it.startsWith("gpu: ") && want in it }, "wanted '$want' in $found")
         }
+        one("let a = [shout(i) for i in [0, 3[ gpu]", "calls 'shout', which prints")
+        one("let a = [again(i) for i in [0, 3[ gpu]", "calls itself")
+        one("let xs = [1.0]\nlet a = [xs[i] for i in [0, 1[ gpu]", "Buffer.from(xs)")
+        one("let xs = [1.0]\nlet a = [i for i in xs gpu]", "write the collection as an interval")
+        one("let a = [\"x\" for i in [0, 3[ gpu]", "float, int or f64x4")
+        one("var t = 0\nfor i in [0, 3[ gpu\n    t += i", "write `par`")
+        one("let a = [i for y in [0, 2[ gpu for i in [0, 3[]", "after the last interval")
+        one("let b = Buffer<str>(3)", "f32, i32 or f32x4")
+    }
 
-        @Test fun `@gpu function still defines function body`() {
-            val ir = compileIr("""
-                @gpu
-                fn kernel(x: float) → float
-                    → x
-            """.trimIndent())
-            assertTrue(ir.contains("define"), "Expected 'define' in IR:\n$ir")
-        }
+    @Test fun `there is no @gpu`() {
+        val found = codes("@gpu\nfn kernel(x: float) → float\n    → x\n\nfn main()\n    println(kernel(1.0))\n")
+        assertTrue(found.any { it.startsWith("gpu: there is no @gpu") }, found.toString())
+    }
 
-        @Test fun `non-gpu function has no gpu comment`() {
-            val ir = compileIr("""
-                fn regular(x: float) → float
-                    → x
-            """.trimIndent())
-            assertFalse(ir.contains("; @gpu kernel"), "Did not expect gpu kernel comment:\n$ir")
-        }
+    // ── what travels with the module ──────────────────────────────────────
 
-        @Test fun `GpuBuffer is a compile error until there is a GPU back end`() {
-            val result = Compiler.compile("""
-                fn process(buf: GpuBuffer<float>) → float
-                    → 0.0
-            """.trimIndent(), "<test>")
-            val errors = (result as? nv.compiler.CompileResult.Failure)?.errors?.map { it.message } ?: emptyList()
-            assertTrue(errors.any { it.contains("GpuBuffer") }, "expected an error naming GpuBuffer, got: $errors")
-        }
+    @Test fun `a program with a kernel carries its source and its twin, and one without carries nothing`() {
+        val with = compileOk("fn main()\n    println([i for i in [0, 3[ gpu])\n")
+        assertTrue("; nv-c-begin kernel" in with)
+        assertTrue("kernel void nv_kernel" in with)
+        assertTrue("_twin(" in with)
+        assertFalse("nv-c-begin kernel" in compileOk("fn main()\n    println([i for i in [0, 3[ par])\n"))
+    }
+
+    @Test fun `the runtime has what the compiler calls`() {
+        for (name in listOf("nv_gpu_map", "nv_gpu_reduce_f", "nv_gpu_reduce_i", "nv_buffer_new", "nv_buffer_from", "nv_buffer_to_array",
+            "nv_buffer_get_f", "nv_buffer_get_i", "nv_buffer_get_lane", "nv_buffer_set_f", "nv_buffer_set_i", "nv_buffer_set_lane", "nv_buffer_len"))
+            assertTrue(runtimeDefines(name), name)
     }
 }

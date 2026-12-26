@@ -106,7 +106,7 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
     is QuantifierExpr -> quantifier(e, expected)
     is MatchExpr -> matchExpr(e, expected)
     is SpawnExpr -> spawn(e)
-    is ParExpr -> err("par belongs after the collection of a for loop, comprehension or quantifier", e.span)
+    is ParExpr -> if (e.gpu) err("gpu belongs after the collection of a comprehension or a quantifier", e.span) else err("par belongs after the collection of a for loop, comprehension or quantifier", e.span)
     is BuilderCallExpr -> {
         val ci = classes[e.typeName] ?: err("unknown type '${e.typeName}'" + didYouMean(e.typeName, types = true), e.span)
         construct(ci, e.assignments.map { CallArg(it.first, it.second, it.second.span) }, expected, e.span, emptyList())
@@ -724,6 +724,7 @@ private fun Elaborator.index(e: IndexExpr): X {
     return when (val t = r.ty.head()) {
         is TPtr -> ptrLoad(r, t, int(only ?: err("a pointer takes one index", e.span)), e.span)
         is TVec -> vecLane(r, t, int(only ?: err("a vector takes one index", e.span)))
+        is TBuffer -> bufferGet(r, t, int(only ?: err("a Buffer takes one index", e.span)))
         is TArray -> {
             if (only is RangeExpr) { val (a, b) = bounds(only); return rt("nv_array_slice", r.ty, r, a, b) }
             if (idx.size == 2 && t.elem.head() !is TArray && t.elem.head() !is TMeta) {
@@ -771,6 +772,7 @@ private fun Elaborator.parMap(source: ParExpr, binding: Binding, want: Ty?, valu
 }
 
 private fun Elaborator.comprehension(e: ListComprehensionExpr, expected: Ty?): X {
+    if (e.generators.any { (it.iterable as? ParExpr)?.gpu == true }) return gpuMap(e)
     e.generators.firstOrNull { it.iterable is ParExpr }?.let { g ->
         if (e.generators.size > 1 || e.guard != null) err("a par comprehension has one generator and no filter", g.span)
         return parMap(g.iterable as ParExpr, g.binding, (expected?.head() as? TArray)?.elem) { expr(e.body, null) }
@@ -845,6 +847,7 @@ private fun Elaborator.quantifier(e: QuantifierExpr, expected: Ty?): X {
         }
         is BareIterableBody -> err("unreachable", e.span)
     }
+    (e.iterable as? ParExpr)?.takeIf { it.gpu }?.let { return gpuReduce(e, it) { value() } }
     (e.iterable as? ParExpr)?.let { par ->
         // The terms are computed in parallel, then combined in order.
         val terms = parMap(par, e.binding, null) { value() }

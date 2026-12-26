@@ -19,7 +19,7 @@ internal val QUANTIFIER_WORDS = mapOf(
  */
 val CONTEXTUAL_WORDS: Set<String> = FN_MODIFIERS + QUANTIFIER_WORDS.keys + setOf(
     "requires", "ensures", "example", "invariant", "decreases", "assert", "model", "get", "set",
-    "parallel", "par", "copy", "after", "default", "from", "div",
+    "parallel", "par", "gpu", "copy", "after", "default", "from", "div",
 )
 
 /** What a name is where only the grammar can tell: a contextual word, a type, or the name of a function being declared. */
@@ -1853,11 +1853,12 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         return CaptureItem(isCopy, name, spanFrom(start))
     }
 
-    /** After the collection of a for loop, comprehension or quantifier: `par` asks for all cores. */
+    /** After the collection of a for loop, comprehension or quantifier: `par` asks for all cores, `gpu` for the graphics processor. */
     private fun parseIterable(): Expr {
         val start = peek().span
         val e = parseExpr()
         if (at(IDENT) && peek().text == "par") { word(); return ParExpr(spanFrom(start), e) }
+        if (at(IDENT) && peek().text == "gpu") { word(); return ParExpr(spanFrom(start), e, gpu = true) }
         return e
     }
 

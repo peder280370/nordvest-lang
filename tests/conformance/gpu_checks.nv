@@ -1,0 +1,27 @@
+// What would panic inside a kernel is reported when the kernel has finished: the panic names
+// the expression, and the same happens whether it ran on the graphics processor or not.
+import std.test
+
+fn main()
+    let xs = Buffer.from([1.0, 2.0, 3.0])
+    let zero = 0
+    print(panicMessage(() → floats([xs[i + 1] for i ∈ [0, 3[ gpu])) ?? "no panic")
+    print(panicMessage(() → ints([10 ÷ (i - zero) for i ∈ [0, 3[ gpu])) ?? "no panic")
+    print(panicMessage(() → ints([i * 1000000000 for i ∈ [0, 4[ gpu])) ?? "no panic")
+    print(panicMessage(() → ints([positive(i - 2) for i ∈ [0, 4[ gpu])) ?? "no panic")
+    print(panicMessage(() → floats([xs[i] for i ∈ [0, 3[ gpu])) ?? "no panic")
+    // Outside a kernel a Buffer checks its index at once.
+    print(panicMessage(() → element(Buffer<i32>(2), 2)) ?? "no panic")
+
+fn floats(b: Buffer<f32>)
+    print(b)
+
+fn ints(b: Buffer<i32>)
+    print(b)
+
+fn element(b: Buffer<i32>, i: int)
+    print(b[i])
+
+fn positive(x: int) → int
+    requires x >= 0
+    → x

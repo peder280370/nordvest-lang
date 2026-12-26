@@ -1118,54 +1118,62 @@ fn circleArea(r: float) → float
   16. GPU ACCELERATION
 ────────────────────────────────────────────────────────────────────────────────
 
-// @gpu  — compiles a function as a GPU kernel (CUDA / Metal / Vulkan,
-//          selected by the target platform).
-// @cpu  — explicit default; keeps the function on the CPU.
-// The compiler handles data-parallel dispatch automatically.
+// `gpu` after the collection of a comprehension or a quantifier makes the
+// expression a kernel: it runs for every index at once on the graphics
+// processor, and on all cores where there is none (ADR-007). It stands
+// where `par` stands. Nothing is annotated: the functions the expression
+// calls go with it.
 
-@gpu
-fn addVectors(a: [float32], b: [float32]) → [float32]
-    → [a[i] + b[i] for i in [0, a.length[]
+fn escape(cx: float, cy: float) → int
+    var x = 0.0
+    var y = 0.0
+    var i = 0
+    while i < 200 && x * x + y * y <= 4.0
+        let t = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = t
+        i += 1
+    → i
 
-// Calling a @gpu function from CPU code is identical to any other call.
-// The runtime transfers data to the GPU, executes the kernel, and
-// transfers results back automatically.
 fn main()
-    let a: [float32] = [1.0, 2.0, 3.0, 4.0]
-    let b: [float32] = [5.0, 6.0, 7.0, 8.0]
-    let c = addVectors(a, b)   // executed on the GPU
-    print(c)                   // [6.0, 8.0, 10.0, 12.0]
+    let size = 2048
+    // Two intervals: rows, then columns. The result is a Buffer<i32>.
+    let picture = [escape(3.0 * x / size - 2.2, 2.4 * y / size - 1.2) for y ∈ [0, size[ for x ∈ [0, size[ gpu]
+    // A reduction is a kernel too, and reads the Buffer where it lies.
+    let inside = ∑ i ∈ [0, size * size[ gpu: if picture[i] == 200 then 1 else 0
+    print(inside)
 
-// @gpu(block) — marks an inline block for GPU execution inside a CPU function
-fn processData(data: [float32]) → [float32]
-    var result: [float32]
-    @gpu(block)
-        let m = data.max()
-        result = [x / m for x in data]
-    → result
+// Inside a gpu expression a float has 32 bits. int has 64 and wraps.
 
-// Explicit memory management — use .toGPU() / .toCPU() when you want to
-// keep data resident on the GPU across multiple kernel calls.
-fn multiPass(data: [float32]) → [float32]
-    let d  = data.toGPU()        // transfer once
-    let d2 = addVectors(d, d)    // stays on GPU
-    let d4 = addVectors(d2, d2)  // stays on GPU
-    → d4.toCPU()                 // single transfer back
+// Buffer<T> is the memory kernels read and write: f32, i32 or f32x4 (a
+// vector of four floats). The graphics processor uses it where it lies, so
+// there is nothing to transfer.
+fn buffers()
+    let zeros  = Buffer<f32>(1024)               // 1024 times 0.0
+    let fromXs = Buffer.from([1.5, 2.5, 3.5])    // from an array
+    zeros[0] = fromXs[2]                         // read and written as an array is
+    let back: [float] = zeros.toArray()
+    print(zeros.length)
 
-// @gpu.local — per-thread register / shared memory hint
-@gpu
-fn matMulKernel(A: [[float32]], B: [[float32]]) → [[float32]]
-    let rows = A.length
-    let cols = B[0].length
-    let n    = B.length
-    let C    = Matrix(rows, cols)
-    ∀ i ∈ [0, rows[ →
-        ∀ j ∈ [0, cols[ →
-            @gpu.local var sum: float32 = 0.0
-            ∀ k ∈ [0, n[ →
-                sum += A[i][k] * B[k][j]
-            C.set(i, j, sum)
-    → C
+// Bodies as vectors: x, y, z and mass. A kernel may hold a sum of its own.
+fn pull(p: f64x4, q: f64x4) → f64x4
+    let d = q - p
+    let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 0.01
+    let s = q[3] / (r2 * sqrt(r2))
+    → f64x4(d[0] * s, d[1] * s, d[2] * s, 0.0)
+
+fn step(pos: Buffer<f32x4>, vel: Buffer<f32x4>, dt: float) → Buffer<f32x4>
+    let n = pos.length
+    let acc = [∑ j ∈ [0, n[: pull(pos[i], pos[j]) for i ∈ [0, n[ gpu]
+    → [vel[i] + acc[i] * dt for i ∈ [0, n[ gpu]
+
+// A kernel holds numbers, bools, vectors, if, loops and calls of functions
+// that hold the same. It reads Buffers, and the variables and numeric
+// globals around it. Strings, arrays, objects, recursion and I/O are the
+// error `gpu`. What would panic (an index out of range, an integer divided
+// by zero) panics when the kernel has finished.
+//
+// NV_GPU=off in the environment runs every kernel on the cores.
 
 
 ────────────────────────────────────────────────────────────────────────────────
@@ -2494,11 +2502,12 @@ PIPELINE OPERATOR  |>
     a |> f(_, b)         _ is the positional hole for the piped value
     Can chain across lines (indented continuation)
 
-ANNOTATIONS  (GPU)
-    @gpu                compile function as a GPU kernel (CUDA / Metal / Vulkan)
-    @cpu                explicit CPU target (default)
-    @gpu(block)         inline GPU block inside a CPU function
-    @gpu.local          per-thread GPU register / shared memory variable
+GRAPHICS PROCESSOR
+    [e for i ∈ [a, b[ gpu]          the expression as a kernel; a Buffer
+    [e for y ∈ … for x ∈ … gpu]     two intervals: rows, then columns
+    ∑ ∏ ∀ ∃ i ∈ [a, b[ gpu: e       a reduction as a kernel
+    Buffer<f32 | i32 | f32x4>       memory shared with the device
+    Buffer<T>(n)  Buffer.from(xs)  b[i]  b.length  b.toArray()
 
 ANNOTATIONS  (C / C++ interop)
     @extern("lib")                        C function; Nordvest name == C symbol

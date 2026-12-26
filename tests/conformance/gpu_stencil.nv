@@ -1,0 +1,36 @@
+// A kernel reads Buffers at any index, so each step of a simulation is one expression whose
+// result is the input of the next: heat spreading along a rod, and over a plate.
+fn spread(rod: Buffer<f32>) → Buffer<f32>
+    let n = rod.length
+    → [if i == 0 || i == n - 1 then rod[i] else rod[i] + 0.25 * (rod[i - 1] + rod[i + 1] - 2.0 * rod[i]) for i ∈ [0, n[ gpu]
+
+fn plateStep(plate: Buffer<f32>, w: int, h: int) → Buffer<f32>
+    → [cell(plate, x, y, w, h) for y ∈ [0, h[ for x ∈ [0, w[ gpu]
+
+// A function that a kernel calls takes a Buffer like any other value.
+fn cell(plate: Buffer<f32>, x: int, y: int, w: int, h: int) → float
+    let k = y * w + x
+    if x == 0 || y == 0 || x == w - 1 || y == h - 1
+        → plate[k]
+    → plate[k] + 0.125 * (plate[k - 1] + plate[k + 1] + plate[k - w] + plate[k + w] - 4.0 * plate[k])
+
+fn main()
+    var rod = Buffer<f32>(9)
+    rod[4] = 64.0
+    for step in [1, 3]
+        rod = spread(rod)
+        println(rod)
+    // What flows out of the middle arrives beside it.
+    println(∑ i ∈ [0, rod.length[ gpu: rod[i])
+
+    let w = 64
+    let h = 48
+    var plate = Buffer<f32>(w * h)
+    plate[24 * w + 32] = 4096.0
+    for step in [1, 40]
+        plate = plateStep(plate, w, h)
+    println((∑ i ∈ [0, w * h[ gpu: plate[i]).round())
+    println(plate[24 * w + 32] > plate[24 * w + 33])
+    println(plate[24 * w + 33] == plate[24 * w + 31])
+    println(plate[23 * w + 32] == plate[25 * w + 32])
+    println(plate[0])

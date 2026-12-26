@@ -383,7 +383,7 @@ object AstPrinter {
             is ParallelStmt -> { append("(Parallel"); node.body.forEach { append(" "); printNode(it, indent + 1) }; append(")") }
             is SelectStmt -> append("(Select ${node.arms.size} arms)")
             is SpawnExpr -> { append("(SpawnExpr "); printNode(node.expr, indent + 1); append(")") }
-            is ParExpr -> { append("(Par "); printNode(node.iterable, indent + 1); append(")") }
+            is ParExpr -> { append(if (node.gpu) "(Gpu " else "(Par "); printNode(node.iterable, indent + 1); append(")") }
             is BuilderCallExpr -> {
                 append("(BuilderCall ${q(node.typeName)}")
                 for ((name, expr) in node.assignments) {

@@ -89,6 +89,7 @@ internal fun Elaborator.elabFn(f: FnInfo) {
     // A body that ends without a return still has to pass through the checks.
     if (exit != null && !diverges(body)) body = body + SReturn(null)
     program.fns += Fn(f, params, body).also { fn ->
+        f.body = fn
         fn.exit = exit
         fn.file = fileOf[f]
         fn.line = (f.decl as? Node)?.span?.start?.line ?: (f.decl as? Checked)?.span?.start?.line ?: 0
@@ -249,6 +250,7 @@ internal fun Elaborator.makeClosure(
     val pre = ctx.captures.values.mapIndexed { i, inner -> SBindCell(inner, unword(XLoad(XLocal(env), 4 + i), TRaw)) }
     val fn = Fn(info, listOf(env) + vars, pre + stmts)
     fn.env = env
+    info.body = fn
     fn.writtenIn = outer.file; fn.writtenAt = declSite?.start?.line ?: 0
     program.fns += fn
     return XClosure(info, ctx.captures.keys.toList(), TFn(params.map { it.second }, ret))
@@ -528,7 +530,7 @@ internal fun Elaborator.stmt(s: Stmt, out: MutableList<S>, tail: Boolean = false
             }
         }
         is AssertStmt -> out += assertion(s)
-        is ForStmt -> if (s.guard != null) stmt(s.plain(), out) else if (s.invariants.isNotEmpty()) forWithInvariants(s, out) else if (s.iterable is ParExpr) out += parFor(s) else out += forLoop(s.binding, s.iterable, s.label, s.span) { block(s.body) }
+        is ForStmt -> if (s.guard != null) stmt(s.plain(), out) else if (s.invariants.isNotEmpty()) forWithInvariants(s, out) else if ((s.iterable as? ParExpr)?.gpu == true) err("a gpu loop would have nothing to give: `gpu` computes the elements of a comprehension or the terms of ∑, ∏, ∀ and ∃. For a loop on every core, write `par`", s.iterable.span) else if (s.iterable is ParExpr) out += parFor(s) else out += forLoop(s.binding, s.iterable, s.label, s.span) { block(s.body) }
         is WhileStmt -> if (s.invariants.isNotEmpty() || s.decreases != null) whileLoop(s, out) else {
             val (thenFacts, _) = condFacts(s.condition)
             val c = cond(s.condition)
@@ -815,6 +817,11 @@ private fun Elaborator.assign(s: AssignStmt, out: MutableList<S>) {
                     val (letI, i) = temp(coerce(expr(one, TInt), TInt, one.span), "idx"); out += letI
                     val valueTy = if (rtp.isFloat) TFloat else TInt
                     out += ptrStore(r, rtp, i, newValue({ ptrLoad(r, rtp, i, s.span) }, valueTy), s.span)
+                }
+                is TBuffer -> {
+                    val one = idx.singleOrNull() ?: err("a Buffer takes one index", s.span)
+                    val (letI, i) = temp(coerce(expr(one, TInt), TInt, one.span), "idx"); out += letI
+                    out += SExpr(bufferSet(r, rtp, i, newValue({ bufferGet(r, rtp, i) }, rtp.elem)))
                 }
                 is TArray -> {
                     var arr: X = r; var elem = rtp.elem

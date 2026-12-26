@@ -1,0 +1,45 @@
+// Gravity between every pair of bodies, on the graphics processor.
+//
+// Each body is pulled by all the others, so a step of N bodies is N × N pulls: work that a
+// graphics processor does a thread a body. A body is a vector of four floats (x, y, z and mass)
+// and the bodies are a Buffer<f32x4>, which the kernels read and write where it lies.
+// With NV_GPU=off, and where there is no graphics processor, the same kernels run on all cores.
+
+let N = 4096
+let STEPS = 20
+let DT = 0.01
+
+// What `q` does to the speed of a body at `p`. The 0.01 keeps two bodies that meet apart.
+fn pull(p: f64x4, q: f64x4) → f64x4
+    let d = q - p
+    let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 0.01
+    let s = q[3] / (r2 * sqrt(r2))
+    → f64x4(d[0] * s, d[1] * s, d[2] * s, 0.0)
+
+fn speed2(v: f64x4) → float
+    → v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
+
+// A disc of bodies around the origin, placed by a rule so that every run is the same.
+fn disc() → Buffer<f32x4>
+    let bodies = Buffer<f32x4>(N)
+    for i in [0, N[
+        let ring = 0.2 + 0.8 * (i % 64) / 64.0
+        let turn = 2.0 * π * (i * 0.6180339887 % 1.0)
+        bodies[i] = f64x4(ring * cos(turn), ring * sin(turn), 0.05 * sin(7.0 * turn), 1.0 / N)
+    → bodies
+
+fn main()
+    var pos = disc()
+    var vel = Buffer<f32x4>(N)
+    for step in [1, STEPS]
+        // Three kernels a step. The first has a sum inside it: the pulls on body i.
+        let acc = [∑ j ∈ [0, N[: pull(pos[i], pos[j]) for i ∈ [0, N[ gpu]
+        vel = [vel[i] + acc[i] * DT for i ∈ [0, N[ gpu]
+        pos = [pos[i] + vel[i] * DT for i ∈ [0, N[ gpu]
+
+    // The bodies fall towards each other: they have picked up speed and the disc has shrunk.
+    let energy = ∑ i ∈ [0, N[ gpu: speed2(vel[i]) / (2.0 * N)
+    let spread = ∑ i ∈ [0, N[ gpu: sqrt(speed2(pos[i])) / N
+    println("{N} bodies, {STEPS} steps, {N * N * STEPS} pulls")
+    println("kinetic energy  {(energy * 100000.0).round() / 100000.0}")
+    println("mean distance   {(spread * 1000.0).round() / 1000.0}")

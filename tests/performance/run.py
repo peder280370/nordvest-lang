@@ -9,7 +9,8 @@
 
 A test is a directory holding <name>.nv, <name>.c and Main.java, which must all print
 the text in `expected`. Further <name>_<variant>.nv files are Nordvest variants (simd,
-asm, par). Each program is run once to warm up and then several times; the best
+asm, par). A test named gpu_… is timed on the graphics processor and again with
+NV_GPU=off. Each program is run once to warm up and then several times; the best
 wall-clock time and the largest resident memory are reported. See README.md for how to read the numbers.
 """
 
@@ -31,9 +32,10 @@ RSS_UNIT = 1 if sys.platform == "darwin" else 1024      # ru_maxrss: bytes on ma
 
 
 class Implementation:
-    def __init__(self, label, command):
+    def __init__(self, label, command, env=None):
         self.label = label          # "C", "Java", "Nordvest", "Nordvest (simd)"
         self.command = command      # argv, or None when the build failed
+        self.env = env              # what to add to the environment, if anything
         self.seconds = None
         self.memory = None
         self.problem = None         # why there is no time
@@ -91,15 +93,24 @@ def implementations(test, nordvest_only=False):
         variant = source.stem[len(name):].lstrip("_")
         label = f"Nordvest ({variant})" if variant else "Nordvest"
         binary = out / source.stem
-        add(label, [str(REPO / "nv"), "build", str(source), "-o", str(binary), "--release"], [str(binary)],
+        # A gpu_ test is one program timed twice: on the graphics processor, and with its kernels on the
+        # cores (NV_GPU=off), which is also how it runs where there is no Metal. Neither is the plain
+        # "Nordvest" that the means at the end are taken over.
+        on_gpu = name.startswith("gpu_") and not variant
+        add("Nordvest (gpu)" if on_gpu else label, [str(REPO / "nv"), "build", str(source), "-o", str(binary), "--release"], [str(binary)],
             binary, [source, REPO / "tools" / "build" / "libs" / "nv.jar"])
+        if on_gpu:
+            off = Implementation("Nordvest (gpu off)", [str(binary)], {"NV_GPU": "off"})
+            off.problem = found[-1].problem
+            found.append(off)
     return found
 
 
-def run_once(command):
+def run_once(command, env=None):
     """Runs a program. Returns (seconds, peak resident bytes, stdout, exit status)."""
     started = time.perf_counter()
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               env={**os.environ, **env} if env else None)
     output = process.stdout.read()
     _, status, usage = os.wait4(process.pid, 0)
     seconds = time.perf_counter() - started
@@ -113,7 +124,7 @@ def measure(impl, expected, runs):
         return
     # The first run is not timed: the system checks a new binary the first time it starts.
     for attempt in range(runs + 1):
-        seconds, memory, output, status = run_once(impl.command)
+        seconds, memory, output, status = run_once(impl.command, impl.env)
         if status != 0:
             impl.problem = "killed or failed" if not os.WIFEXITED(status) else f"exit {os.WEXITSTATUS(status)}"
             return

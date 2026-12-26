@@ -219,4 +219,10 @@ uint64_t nv_plat_entropy(void) {
     if (BCryptGenRandom(NULL, (PUCHAR)&v, sizeof v, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) v = (uint64_t)nv_plat_mono_ns();
     return v;
 }
+
+/* ── pages ──────────────────────────────────────────────────────────────── */
+
+void *nv_plat_pages_alloc(int64_t bytes) { return VirtualAlloc(NULL, (SIZE_T)bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
+void nv_plat_pages_free(void *p, int64_t bytes) { (void)bytes; if (p) VirtualFree(p, 0, MEM_RELEASE); }
+
 #endif

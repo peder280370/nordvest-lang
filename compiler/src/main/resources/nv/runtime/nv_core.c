@@ -251,6 +251,19 @@ static void ref_into(Buf *b, void *p, bool quote) {
         buf_c(b, "[");
         for (int64_t i = 0; i < a->len; i++) { if (i) buf_c(b, ", "); str_into(b, a->data[i], a->elem, true); }
         buf_c(b, "]");
+    } else if (t == &nv_type_buffer) {
+        NvBuffer *f = p;
+        buf_c(b, "[");
+        for (int64_t i = 0; i < f->len; i++) {
+            if (i) buf_c(b, ", ");
+            if (f->kind == NV_B_F32) buf_s(b, nv_float_to_str((double)((float *)f->data)[i]));
+            else if (f->kind == NV_B_F32X4) {
+                buf_c(b, "(");
+                for (int k = 0; k < 4; k++) { if (k) buf_c(b, ", "); buf_s(b, nv_float_to_str((double)((float *)f->data)[4 * i + k])); }
+                buf_c(b, ")");
+            } else { char t[32]; snprintf(t, sizeof t, "%" PRId64, f->kind == NV_B_I32 ? (int64_t)((int32_t *)f->data)[i] : ((int64_t *)f->data)[i]); buf_c(b, t); }
+        }
+        buf_c(b, "]");
     } else if (t == &nv_type_box) {
         str_into(b, ((NvBox *)p)->value, ((NvBox *)p)->desc, quote);
     } else if (t == &nv_type_result) {

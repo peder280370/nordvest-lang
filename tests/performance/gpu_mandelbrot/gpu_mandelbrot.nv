@@ -1,0 +1,20 @@
+// Mandelbrot on the graphics processor: how many steps each point of a SIZE x SIZE picture
+// takes to leave, and the sum of them. Every point is a thread of a kernel.
+let SIZE = 4096
+let LIMIT = 2000
+
+fn escape(cx: float, cy: float) → int
+    var x = 0.0
+    var y = 0.0
+    var i = 0
+    while i < LIMIT && x * x + y * y <= 4.0
+        let t = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = t
+        i += 1
+    → i
+
+fn main()
+    let picture = [escape(3.0 * x / SIZE - 2.0, 3.0 * y / SIZE - 1.5) for y ∈ [0, SIZE[ for x ∈ [0, SIZE[ gpu]
+    let steps = ∑ i ∈ [0, SIZE * SIZE[ gpu: picture[i]
+    println(steps)

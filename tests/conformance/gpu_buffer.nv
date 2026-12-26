@@ -1,0 +1,42 @@
+// Buffer<T>: packed numbers of 32 bits, which a graphics processor shares with the program.
+fn main()
+    // A new one is all zeroes. An element reads as float, int or f64x4.
+    let heights = Buffer<f32>(4)
+    heights[1] = 2.5
+    heights[3] = heights[1] * 2.0
+    println(heights)
+    println(heights.length)
+    println(heights[3] + 1.0)
+
+    let counts = Buffer<i32>(3)
+    counts[0] = -7
+    counts[2] += 40
+    counts[2] += 2
+    println(counts)
+
+    // From an array and back.
+    let xs = Buffer.from([1.5, 2.5, 3.5])
+    let ns = Buffer.from([3, 1, 2])
+    println(xs.toArray().map(x → x * 2.0))
+    println(ns.toArray().sorted())
+
+    // A float has 32 bits there: the nearest one to 0.1 is not the nearest of 64.
+    let tenth = Buffer.from([0.1])
+    println(tenth[0] == 0.1)
+    println((tenth[0] - 0.1).abs() < 0.00000001)
+
+    // Four floats to an element.
+    let points = Buffer<f32x4>(2)
+    points[1] = f64x4(1.0, 2.0, 3.0, 4.0)
+    let p = points[1] * 2.0
+    println(p[0] + p[1] + p[2] + p[3])
+    println(points)
+
+    // A function takes and gives one like any other value.
+    println(total(scaled(xs, 2.0)))
+
+fn scaled(b: Buffer<f32>, factor: float) → Buffer<f32>
+    → [b[i] * factor for i ∈ [0, b.length[ gpu]
+
+fn total(b: Buffer<f32>) → float
+    → ∑ i ∈ [0, b.length[ gpu: b[i]

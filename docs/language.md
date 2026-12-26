@@ -1991,7 +1991,7 @@ fn main() throws
 
 `@config("prefix", reload: true)` enables hot-reload: `cfg.onReload { … }` runs the callback whenever the config file changes.
 
-### 17.6 @extern, @c, @cpp, @asm, @gpu
+### 17.6 @extern, @c, @cpp, @asm, gpu
 
 `@extern` — link-time C symbol binding (see §16.2).
 
@@ -2023,12 +2023,16 @@ fn nopSled()
         0x90, 0x90, 0x90
 ```
 
-`@gpu` — marks a function as a GPU kernel compiled for CUDA / Metal / Vulkan depending on the target platform. GPU functions are called identically to CPU functions; the runtime handles data transfer:
+`gpu` is not an annotation but a word after a collection, where `par` may stand: `[e for i ∈ [a, b[ gpu]`, `[e for y ∈ … for x ∈ … gpu]` and `∑ ∏ ∀ ∃ i ∈ [a, b[ gpu: e`. The expression becomes a kernel that runs for every index at once, on the graphics processor where the system has a back end (Metal on macOS) and on all cores elsewhere, with the same result ([ADR-007](decisions/ADR-007-gpu-expressions.md)).
+
+- Inside the expression `float` has 32 bits; `int` has 64 and wraps.
+- A comprehension gives a `Buffer<f32>`, `Buffer<i32>` or `Buffer<f32x4>` for elements of type `float`, `int` and `f64x4`. A `Buffer` is memory the device shares: `Buffer<T>(n)`, `Buffer.from(array)`, `b[i]`, `b[i] = v`, `b.length`, `b.toArray()`.
+- A kernel may contain numbers, bools, vectors, `if`, loops, quantifiers over intervals, calls of functions that hold to the same rules, and reads of Buffers, enclosing variables and numeric globals. Anything else is the error `gpu`.
+- What would panic sets a flag, and the panic is raised when the kernel has finished.
 
 ```
-@gpu
-fn addVectors(a: [float32], b: [float32]) → [float32]
-    → [a[i] + b[i] for i in [0, a.length[]
+let picture = [escape(3.0 * x / w - 2.2, 2.4 * y / h - 1.2) for y ∈ [0, h[ for x ∈ [0, w[ gpu]
+let inside  = ∑ i ∈ [0, w * h[ gpu: if picture[i] == LIMIT then 1 else 0
 ```
 
 `@CLayout` — forces C-compatible struct layout (field order + padding) for interop:

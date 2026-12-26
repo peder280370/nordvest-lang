@@ -20,9 +20,9 @@ flowchart LR
     classDef done fill:#d9f2e3,stroke:#2f855a,color:#1c4532
     classDef part fill:#fdf1cf,stroke:#b7791f,color:#5f370e
     classDef open fill:#eeeeee,stroke:#888888,color:#333333
-    class M1,M2,M3,M4,M5,M6,M7 done
+    class M1,M2,M3,M4,M5,M6,M7,M8 done
     class M9,M10,M11,M12 part
-    class M8,M13 open
+    class M13 open
 ```
 
 Green is implemented, yellow is implemented in part, grey is not started. The arrows show the order the milestones were planned in, not strict dependencies.
@@ -38,6 +38,7 @@ Green is implemented, yellow is implemented in part, grey is not started. The ar
 | **M5 Modules and library** | Imports across files, visibility, `static fn`, and the library as Nordvest classes: `File`, `Path`, `Instant`, `Duration`, `Regex`, `Json` and others. | Per-module caching and linking. The second tier of the library is M11. |
 | **M6 Below the language** | `@asm` with named operands, SIMD vector types, `unsafe` and `ptr<T>`, inline C and C++, debug information and `nv debug`. | Bindings generated from a C header. |
 | **M7 Concurrency** | `par`, `spawn` and `Task<T>`, `parallel` scopes, channels, `select`. `async` and `await` are gone. | A thread pool for tasks. |
+| **M8 GPU** | `gpu` after the collection of a comprehension or a quantifier makes the expression a kernel, and `Buffer<T>` is memory shared with the device ([ADR-007](decisions/ADR-007-gpu-expressions.md)). On macOS through Metal: 22 times faster than C on ten cores on a Mandelbrot picture. | A back end for Linux and Windows, where the kernels run on the CPU. |
 
 ## In progress
 
@@ -62,8 +63,6 @@ Open:
 [Contracts and proofs](proofs.md) explains what exists; [ADR-005](decisions/ADR-005-proofs-in-lean.md) designs what does not.
 
 ## Not started
-
-**M8 GPU.** Element-wise kernels over arrays, compiled to SPIR-V, with explicit buffer types for moving data between CPU and GPU. SPIR-V is chosen because it is portable and belongs to no single vendor.
 
 **M11 Library, second tier.** Sixteen more modules, grouped by what each needs. Four are written, in Nordvest alone: `encoding`, `bytes`, `stats` and `csv`; `crypto` (checking an Ed25519 signature) came with M13. Importing one of the others is a compile error that says the module is planned.
 

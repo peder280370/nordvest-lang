@@ -722,6 +722,50 @@ fn main()
 3
 ```
 
+## On the graphics processor
+
+`gpu` stands where `par` stands, and makes the expression a kernel: it runs for every index at
+once on the graphics processor (macOS), and on all cores where there is none. The answer is the
+same. Use it for arithmetic over hundreds of thousands of elements; starting a kernel costs a
+fifth of a millisecond, so a small one is slower than a plain loop.
+
+```nv
+fn wave(i: int, n: int) → float
+    → sin(2.0 * π * i / n)
+
+fn main()
+    let n = 8
+    let ys = [wave(i, n) * 0.5 for i ∈ [0, n[ gpu]      // a Buffer<f32>: one thread for each i
+    print(ys.length)
+    print(ys[2])
+
+    let grid = [x + 10 * y for y ∈ [0, 2[ for x ∈ [0, 3[ gpu]    // two intervals: rows, then columns
+    print(grid)
+    print(∑ i ∈ [0, 6[ gpu: grid[i] * grid[i])          // a kernel reads Buffers
+    print(∀ i ∈ [0, 6[ gpu: grid[i] < 13)
+
+    let xs = Buffer.from([1.5, 2.5])                    // from an array of floats: f32
+    xs[0] = 4.0
+    print(xs.toArray())
+```
+
+```output
+8
+0.5
+[0, 1, 2, 10, 11, 12]
+370
+true
+[4.0, 2.5]
+```
+
+- In a `gpu` expression a `float` has 32 bits, and the collection is an interval.
+- The result is a `Buffer<f32>`, `Buffer<i32>` or `Buffer<f32x4>` (from `float`, `int`, `f64x4`
+  elements). A kernel reads Buffers, not arrays: `Buffer.from(xs)`.
+- A kernel holds numbers, bools, vectors, `if`, loops and calls of your own functions that hold
+  the same. No strings, arrays, objects, recursion or printing: the error `gpu` says what it met.
+- An index out of range or a division by zero in a kernel is a panic when the kernel has finished.
+- There is no `@gpu`, `.toGPU()` or `.toCPU()`. `NV_GPU=off` runs the kernels on the cores.
+
 ## Releasing resources
 
 Memory is collected; nothing runs when an object is reclaimed. A resource is

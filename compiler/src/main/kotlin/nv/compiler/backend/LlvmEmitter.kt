@@ -66,6 +66,8 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         if (targetTriple != null) sb.appendLine("target triple = \"$targetTriple\"")
         sb.appendLine()
         for (n in RUNTIME_GLOBALS) sb.appendLine("@$n = external global i8")
+        // The descriptors of the program's kernels are in the C that travels with the module (Kernels).
+        for (k in program.kernels) sb.appendLine("@${k.symbol} = external global i8")
         if (program.trace) sb.appendLine("@nv_trace_top = external thread_local global ptr")
         sb.appendLine()
         sb.append(globals).appendLine()
@@ -1267,6 +1269,22 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
                 ins("store ${v.llvm} ${a[0]}, ptr $g, align 8"); ""
             }
             "vec.get" -> { val v = x.args[0].ty.zonk().head() as TVec; t().also { ins("$it = extractelement ${v.llvm} ${a[0]}, i64 ${a[1]}") } }
+            // An element of a Buffer<f32x4>, lane by lane: the runtime checks the index.
+            "buf.get4" -> {
+                var acc = "poison"
+                for (k in 0 until 4) {
+                    val lane = call("nv_buffer_get_lane", "double", listOf("ptr" to a[0], "i64" to a[1], "i64" to "$k"))
+                    val n = t(); ins("$n = insertelement <4 x double> $acc, double $lane, i32 $k"); acc = n
+                }
+                acc
+            }
+            "buf.set4" -> {
+                for (k in 0 until 4) {
+                    val lane = t(); ins("$lane = extractelement <4 x double> ${a[2]}, i32 $k")
+                    call("nv_buffer_set_lane", "void", listOf("ptr" to a[0], "i64" to a[1], "i64" to "$k", "double" to lane))
+                }
+                ""
+            }
             "vec.reduce" -> {
                 val v = x.args[0].ty.zonk().head() as TVec
                 val (name, start) = when (x.extra) {

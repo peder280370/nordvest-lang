@@ -118,7 +118,11 @@ x86_64 are built in CI; Linux arm64 has been measured in a container. The others
      line ending. These come from the target.
   7. @asm is per-architecture by nature. Every function with an @asm block
      must also have a plain Nordvest body, used on other architectures.
-  8. GPU code targets a portable form (SPIR-V), not one vendor's API.
+  8. GPU code is an expression that also runs on the CPU. A `gpu` expression
+     is compiled for the one graphics API a system has (Metal on macOS) and
+     as plain C, and the runtime picks; a system without a back end runs
+     the C. No program depends on a graphics processor (ADR-007, which
+     replaced "GPU code targets SPIR-V").
 
 A Windows port is then: write nv_platform_win32.c, teach `nv` the triple and
 the .exe suffix, and run the conformance suite.
@@ -182,9 +186,13 @@ M7  Concurrency. DONE on platform threads.
     - async, await and go are gone from the lexer and parser.
     Open: a thread pool for tasks.
 
-M8  GPU
-    - Element-wise kernels over arrays, compiled to SPIR-V, with explicit
-      buffer types for moving data between CPU and GPU.
+M8  GPU. DONE on macOS through Metal; the CPU elsewhere (ADR-007).
+    - `gpu` after the collection of a comprehension or of ∑ ∏ ∀ ∃ makes
+      the expression a kernel. Buffer<f32 | i32 | f32x4> is the memory
+      kernels read and write, shared with the device.
+    - Not the `@gpu` annotations of EXAMPLE.txt as first written, and not
+      SPIR-V.
+    Open: a back end for Linux and Windows (F29).
 
 M9  Tooling
     Done early: the language server runs on the elaborator (diagnostics
@@ -1179,6 +1187,29 @@ F26 A filter does not end an endless sequence: `for (i, n) in
 F27 A sequence over a file (`fileLines`, `File.lines`) that is left
     before its end keeps the file open until the program ends: nothing
     runs when a sequence is dropped. Said in the doc comment.
+
+Found 2026-12-26, implementing M8:
+
+F28 Apple's Metal compiler dies (its service is interrupted) on a loop of
+    whole numbers that it can replace by a closed form needing more than
+    64 bits, as `∑ i ∈ [0, n[ gpu: i` is when written plainly. The
+    reduction's own loop is written so that it cannot be folded, and a
+    kernel that Metal refuses for any reason runs on the CPU with one
+    line on stderr. A loop of that kind inside a function that a kernel
+    calls can still meet it; the program then runs, on the cores.
+F29 `gpu` has one back end, Metal. On Linux and Windows the kernels run
+    on the CPU, and the six gpu_ conformance programs have not been run
+    there at all: the twin is C11 with <math.h> and should compile, but
+    nothing has shown it.
+F30 The CPU twin of a kernel is slower than the same loop in C where
+    Clang would vectorise the C (gpu_heat: 2.5 times): each read of a
+    Buffer notes a bad index instead of branching, and a thread is
+    started per core for each expression rather than taken from a pool.
+F31 A kernel that runs for seconds can be stopped by the system; the
+    panic says "did not finish". Nothing splits a long kernel.
+F32 A kernel in a compiled package (`nv pkg dist`) has not been tried:
+    the kernel unit travels in the .ll of the program, and code/any.ll
+    of a package would have to carry its own.
 
 Fixed on 2026-12-26 and listed in IMPL.txt: F2 (`pushAll`), F3 (a value and
 `nil` as arms join to `T?`), F15 (a quantifier in an interpolation), F19

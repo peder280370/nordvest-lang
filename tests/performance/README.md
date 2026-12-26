@@ -15,7 +15,7 @@ tests/performance/run.py --nordvest  # the Nordvest programs only: after a compi
 ```
 
 `run.py` needs Python 3, Clang and, for the Java column, a JDK on `PATH`. Binaries go
-to `performance-tests/build/`.
+to `tests/performance/build/`.
 
 ## The tests
 
@@ -54,7 +54,8 @@ Variants are further Nordvest programs for the same test:
 - `_par` uses `par` to run on all cores, against single-threaded C and Java programs,
   so a `par` time is not a like-for-like comparison. `parallel_mandelbrot` is.
 
-There are no GPU variants: GPU kernels are not implemented (`PLAN.txt`, M8).
+The four `gpu_` tests are apart from the nineteen and from the means; see
+[On the graphics processor](#on-the-graphics-processor).
 
 ## How it is measured
 
@@ -166,6 +167,50 @@ Apple M2 Pro (10 cores), macOS, Apple Clang 21, OpenJDK 25, 2026-12-17. Best of 
 
 Geometric means over the 19 tests, plain Nordvest programs only: Nordvest takes 1.02
 times as long as C and 0.91 times as long as Java; Java takes 1.12 times as long as C.
+
+## On the graphics processor
+
+Four tests of `gpu` expressions (ADR-007). The Nordvest program is timed twice: as it
+runs on a Mac, with its kernels on the graphics processor, and with `NV_GPU=off`, which
+runs the same kernels on all cores, as on a system without Metal. The C and Java programs
+do the same arithmetic in single precision on all cores (`gpu_small` on one, which is
+fastest for it), and all four print the same digits. Times are of the whole program,
+including the 0.1 s or so that compiling the first kernel takes.
+
+Apple M2 Pro (10 cores, 19 graphics cores), macOS, 2026-12-26. Best of three.
+
+| Test | Implementation | Time | vs C | Memory |
+|---|---|---:|---:|---:|
+| gpu_heat | C | 0.606 s | 1.00x | 130 MB |
+|  | Java | 1.386 s | 2.29x | 177 MB |
+|  | Nordvest (gpu) | 0.445 s | 0.73x | 77 MB |
+|  | Nordvest (gpu off) | 1.527 s | 2.52x | 262 MB |
+| gpu_mandelbrot | C | 2.389 s | 1.00x | 66 MB |
+|  | Java | 2.781 s | 1.16x | 106 MB |
+|  | Nordvest (gpu) | 0.109 s | 0.05x | 13 MB |
+|  | Nordvest (gpu off) | 2.467 s | 1.03x | 70 MB |
+| gpu_nbody | C | 1.796 s | 1.00x | 3.4 MB |
+|  | Java | 2.962 s | 1.65x | 49 MB |
+|  | Nordvest (gpu) | 0.310 s | 0.17x | 14 MB |
+|  | Nordvest (gpu off) | 2.644 s | 1.47x | 21 MB |
+| gpu_small | C | 0.011 s | 1.00x | 1.7 MB |
+|  | Java | 0.048 s | 4.41x | 39 MB |
+|  | Nordvest (gpu) | 0.566 s | 51.67x | 14 MB |
+|  | Nordvest (gpu off) | 0.051 s | 4.68x | 22 MB |
+
+- **`gpu_mandelbrot`** (4096 × 4096 points, up to 2000 steps each) is what a graphics
+  processor is for: much arithmetic for each element and no memory to speak of. 22 times
+  faster than C on ten cores.
+- **`gpu_nbody`** (32768 bodies, every pair, 10 steps: ten thousand million pulls) is
+  6 times faster. Each thread reads the whole `Buffer<f32x4>` of bodies.
+- **`gpu_heat`** (a 4096 × 4096 plate, 300 steps) is the middle: four reads and three
+  additions a cell, so memory decides and the graphics processor is 1.4 times faster.
+- **`gpu_small`** (a 64 × 64 plate, 3000 steps) is the case that loses, by a factor of
+  fifty: starting a kernel costs about 0.2 ms and its work here takes four microseconds.
+  Write `gpu` for hundreds of thousands of elements, not thousands.
+- **With `NV_GPU=off` the kernels are 1.0 to 2.5 times slower than the C.** A read of a
+  Buffer in a kernel notes a bad index rather than branching, which keeps Clang from
+  vectorising `gpu_heat`, and each expression starts its threads anew (`PLAN.txt`, F30).
 
 ## What the numbers say
 

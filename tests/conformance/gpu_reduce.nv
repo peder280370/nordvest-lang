@@ -1,0 +1,28 @@
+// `gpu` after the collection of ∑, ∏, ∀ and ∃: the terms are computed on the graphics
+// processor and combined.
+fn inside(i: int, n: int) → bool
+    // A point of an n by n grid over the unit square: is it within the quarter circle?
+    let x = (i % n + 0.5) / n
+    let y = (i ÷ n + 0.5) / n
+    → x * x + y * y <= 1.0
+
+fn main()
+    println(∑ i ∈ [1, 100] gpu: i)
+    println(∑ i ∈ [0, 100000[ gpu: i * i)
+    println(∏ i ∈ [1, 15] gpu: i)
+    println(∑ i ∈ [0, 4000[ gpu: 0.25)
+    println(∏ i ∈ [0, 10[ gpu: 2.0)
+    println(∀ i ∈ [0, 50000[ gpu: i * 2 % 2 == 0)
+    println(∀ i ∈ [0, 50000[ gpu: i != 31337)
+    println(∃ i ∈ [0, 50000[ gpu: i * i == 1764)
+    println(∃ i ∈ [0, 50000[ gpu: i < 0)
+    println(∑ i ∈ [0, 0[ gpu: i)
+
+    // The area of a quarter circle by counting: π to three figures.
+    let n = 1000
+    let hits = ∑ i ∈ [0, n * n[ gpu: if inside(i, n) then 1 else 0
+    println((4.0 * hits / (n * n) * 1000.0).round() / 1000.0)
+
+    // A Buffer from one expression is the input of another.
+    let roots = [sqrt(i.toFloat()) for i ∈ [0, 10000[ gpu]
+    println((∑ i ∈ [0, roots.length[ gpu: roots[i] * roots[i]).round())

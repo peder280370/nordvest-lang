@@ -45,7 +45,7 @@ open class NvCompilerTestBase {
 
     /** The C runtime's sources, as shipped inside the compiler. */
     private val runtimeSource: String by lazy {
-        listOf("nv_gc.c", "nv_core.c", "nv_std.c", "nv_lib.c", "nv_regex.c", "nv_conc.c", "nv_platform_posix.c", "nv_platform_win32.c")
+        listOf("nv_gc.c", "nv_core.c", "nv_std.c", "nv_lib.c", "nv_regex.c", "nv_conc.c", "nv_gpu.c", "nv_platform_posix.c", "nv_platform_win32.c")
             .mapNotNull { nv.compiler.backend.Toolchain::class.java.getResourceAsStream("/nv/runtime/$it")?.readBytes()?.decodeToString() }
             .joinToString("\n")
     }

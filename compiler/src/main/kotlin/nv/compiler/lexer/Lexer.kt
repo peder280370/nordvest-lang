@@ -134,7 +134,7 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
         val top = brackets.lastOrNull() ?: return false
         if ((top.kind != '[' && top.kind != ']') || top.commas != 1 || !lastEndsExpression()) return false
         if (lastTokenKind == TokenKind.INT_LIT || lastTokenKind == TokenKind.FLOAT_LIT) return true
-        if (filterFollows()) return true
+        if (filterFollows() || executorFollows()) return true
         var i = pos + 1
         var depth = 0
         var parens = 0
@@ -166,6 +166,20 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
         if (!src.startsWith("if", i) || i + 2 >= len || !(src[i + 2] == ' ' || src[i + 2] == '(')) return false
         val line = src.substring(i, src.indexOf('\n', i).let { if (it < 0) len else it })
         return !Regex("(?<![\\p{L}\\p{N}_])then(?![\\p{L}\\p{N}_])").containsMatchIn(line)
+    }
+
+    /**
+     * True when `par` or `gpu` and then the end of a comprehension follow the `[` at [pos]: `[f(i) for i in [0, n[ gpu]`.
+     * The space is what tells it from the index `n[gpu]` of a variable that has one of those names.
+     */
+    private fun executorFollows(): Boolean {
+        var i = pos + 1
+        if (i >= len || src[i] != ' ') return false
+        while (i < len && src[i] == ' ') i++
+        if (!src.startsWith("par", i) && !src.startsWith("gpu", i)) return false
+        i += 3
+        while (i < len && src[i] == ' ') i++
+        return i < len && src[i] == ']'
     }
 
     // ── String-interpolation mode stack ──────────────────────────────────────

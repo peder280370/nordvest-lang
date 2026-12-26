@@ -1,0 +1,42 @@
+// A kernel computes with f64x4, four floats to a value, and fills a Buffer<f32x4> with them:
+// the pull of every body on every other, which is n times n pairs.
+fn pull(p: f64x4, q: f64x4) → f64x4
+    // Lanes 0 to 2 are a position and lane 3 a mass. The 0.01 keeps a body from pulling on itself.
+    let d = q - p
+    let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 0.01
+    let s = q[3] / (r2 * sqrt(r2))
+    → f64x4(d[0] * s, d[1] * s, d[2] * s, 0.0)
+
+fn length(v: f64x4) → float
+    → sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+
+fn main()
+    // Four bodies of mass 1 at the corners of a square.
+    let n = 4
+    let pos = Buffer<f32x4>(n)
+    pos[0] = f64x4(1.0, 1.0, 0.0, 1.0)
+    pos[1] = f64x4(-1.0, 1.0, 0.0, 1.0)
+    pos[2] = f64x4(-1.0, -1.0, 0.0, 1.0)
+    pos[3] = f64x4(1.0, -1.0, 0.0, 1.0)
+    let acc = [∑ j ∈ [0, n[: pull(pos[i], pos[j]) for i ∈ [0, n[ gpu]
+    // By symmetry each is pulled towards the middle, all four equally hard.
+    for i in [0, n[
+        let a = acc[i]
+        println("{(a[0] * 1000.0).round()} {(a[1] * 1000.0).round()} {a[2]}")
+
+    // Vectors are built, scaled and reduced inside a kernel as anywhere else.
+    let sizes = [length(acc[i] * 2.0) for i ∈ [0, n[ gpu]
+    println((sizes[0] * 1000.0).round())
+    println(sizes[0] == sizes[2])
+    let sums = [f64x4(i.toFloat(), 1.0, 2.0, 3.0).sum() for i ∈ [0, 3[ gpu]
+    println(sums)
+    let ramps = [f64x4.splat(i.toFloat()) + f64x4(0.0, 1.0, 2.0, 3.0) for i ∈ [0, 2[ gpu]
+    println(ramps)
+
+    // A thousand bodies on a line, a million pairs: the middle one is pulled equally both ways.
+    let many = [f64x4(i.toFloat() - 500.0, 0.0, 0.0, 1.0) for i ∈ [0, 1001[ gpu]
+    let pulls = [∑ j ∈ [0, many.length[: pull(many[i], many[j]) for i ∈ [0, many.length[ gpu]
+    let middle = pulls[500]
+    println(middle[0].abs() < 0.001)
+    let first = pulls[0]
+    println(first[0] > 1.0)

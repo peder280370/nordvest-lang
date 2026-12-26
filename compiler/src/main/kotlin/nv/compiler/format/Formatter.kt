@@ -932,7 +932,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         is SafeCastExpr  -> "${formatExpr(expr.operand)} as? ${formatType(expr.type)}"
         is ForceCastExpr -> "${formatExpr(expr.operand)} as! ${formatType(expr.type)}"
         is SpawnExpr     -> "spawn ${formatExpr(expr.expr)}"
-        is ParExpr       -> "${formatExpr(expr.iterable)} par"
+        is ParExpr       -> "${formatExpr(expr.iterable)} ${if (expr.gpu) "gpu" else "par"}"
 
         is InlineIfExpr -> {
             val sb2 = StringBuilder()

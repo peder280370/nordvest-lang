@@ -1,0 +1,40 @@
+// Gravity between every pair of N bodies, STEPS times: N x N pulls a step, each body's
+// a thread of a kernel. A body is four floats: where it is, and its mass.
+let N = 32768
+let STEPS = 10
+let DT = 0.01
+
+fn pull(p: f64x4, q: f64x4) → f64x4
+    let d = q - p
+    let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 0.01
+    let s = q[3] / (r2 * sqrt(r2))
+    → f64x4(d[0] * s, d[1] * s, d[2] * s, 0.0)
+
+fn speed2(v: f64x4) → float
+    → v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
+
+// The bodies start in a cube, placed by a generator whose numbers every language can repeat.
+fn scattered() → Buffer<f32x4>
+    let bodies = Buffer<f32x4>(N)
+    var seed = 42
+    for i in [0, N[
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let x = seed ÷ 1024 % 2048
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let y = seed ÷ 1024 % 2048
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let z = seed ÷ 1024 % 2048
+        bodies[i] = f64x4(x / 1024.0 - 1.0, y / 1024.0 - 1.0, z / 1024.0 - 1.0, 1.0 / N)
+    → bodies
+
+fn main()
+    var pos = scattered()
+    var vel = Buffer<f32x4>(N)
+    for step in [1, STEPS]
+        let acc = [∑ j ∈ [0, N[: pull(pos[i], pos[j]) for i ∈ [0, N[ gpu]
+        vel = [vel[i] + acc[i] * DT for i ∈ [0, N[ gpu]
+        pos = [pos[i] + vel[i] * DT for i ∈ [0, N[ gpu]
+    let energy = ∑ i ∈ [0, N[ gpu: speed2(vel[i])
+    println((energy * 100.0).round())
+    let first = pos[0]
+    println((first[0] * 1000.0).round())

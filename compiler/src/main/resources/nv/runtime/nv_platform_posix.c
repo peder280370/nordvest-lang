@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -232,4 +233,13 @@ uint64_t nv_plat_entropy(void) {
     if (!v) v = (uint64_t)nv_plat_mono_ns() ^ ((uint64_t)getpid() << 32);
     return v;
 }
+
+/* ── pages ──────────────────────────────────────────────────────────────── */
+
+void *nv_plat_pages_alloc(int64_t bytes) {
+    void *p = mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+void nv_plat_pages_free(void *p, int64_t bytes) { if (p) munmap(p, (size_t)bytes); }
+
 #endif

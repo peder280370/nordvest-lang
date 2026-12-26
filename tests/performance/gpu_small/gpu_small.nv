@@ -1,0 +1,22 @@
+// The case a graphics processor loses: a plate so small that starting a kernel costs more than its work.
+// Heat spreading over a SIZE x SIZE plate, STEPS times: each cell becomes the mean of its
+// four neighbours, and the rim keeps its heat. A step is one gpu expression.
+let SIZE = 64
+let STEPS = 3000
+
+fn spread(plate: Buffer<f32>, x: int, y: int) → float
+    let at = y * SIZE + x
+    if x == 0 || y == 0 || x == SIZE - 1 || y == SIZE - 1
+        → plate[at]
+    → 0.25 * (plate[at - 1] + plate[at + 1] + plate[at - SIZE] + plate[at + SIZE])
+
+fn main()
+    // Hot along the top, cold elsewhere.
+    var plate = [if y == 0 then 100.0 else 0.0 for y ∈ [0, SIZE[ for x ∈ [0, SIZE[ gpu]
+    for step in [1, STEPS]
+        plate = [spread(plate, x, y) for y ∈ [0, SIZE[ for x ∈ [0, SIZE[ gpu]
+    var total = 0.0
+    for i in [0, SIZE * SIZE[
+        total += plate[i]
+    println(total.round())
+    println((plate[3 * SIZE + SIZE ÷ 2] * 1000.0).round())

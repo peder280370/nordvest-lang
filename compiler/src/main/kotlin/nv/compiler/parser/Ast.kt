@@ -515,8 +515,11 @@ data class SpawnStmt(override val span: SourceSpan, val expr: Expr) : Stmt()
 data class ParallelStmt(override val span: SourceSpan, val body: List<Stmt>) : Stmt()
 
 data class SpawnExpr(override val span: SourceSpan, val expr: Expr) : Expr()
-/** `xs par` after the collection of a for loop, comprehension or quantifier: iterate on all cores. */
-data class ParExpr(override val span: SourceSpan, val iterable: Expr) : Expr()
+/**
+ * `xs par` after the collection of a for loop, comprehension or quantifier: iterate on all cores.
+ * With [gpu] the word was `gpu`: the body is a kernel for the graphics processor.
+ */
+data class ParExpr(override val span: SourceSpan, val iterable: Expr, val gpu: Boolean = false) : Expr()
 
 // @builder DSL — TypeName.build NEWLINE INDENT field = value ... DEDENT
 data class BuilderCallExpr(

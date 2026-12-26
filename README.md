@@ -16,13 +16,14 @@ fn main()
 
 Nordvest is statically typed, indentation-based and compiled to native code through LLVM. `∀ ∃ ∑ ∏ ∈` and interval notation are grammar, contracts are part of a function's signature, and the same contracts can be checked at run time, tested on arbitrary values, or proved by Lean 4.
 
-> **Status.** An exploration of language design, not a product. All 141 feature programs in [`tests/conformance/`](tests/conformance/) pass on macOS arm64 and Linux x86_64, and all but the five newest (not yet run there) on Linux arm64; nothing has been linked or run on Windows. On [19 benchmarks](tests/performance/) Nordvest takes 1.02 times as long as C (geometric mean). [`IMPL.txt`](docs/IMPL.txt) lists what runs, feature by feature.
+> **Status.** An exploration of language design, not a product. All 147 feature programs in [`tests/conformance/`](tests/conformance/) pass on macOS arm64; 141 of them on Linux x86_64 (the six `gpu` programs have not been run there) and 136 on Linux arm64; nothing has been linked or run on Windows. On [19 benchmarks](tests/performance/) Nordvest takes 1.02 times as long as C (geometric mean). [`IMPL.txt`](docs/IMPL.txt) lists what runs, feature by feature.
 
 ## Highlights
 
 - **Mathematical notation is syntax.** Quantifiers, sums and products, `∈`, `∧ ∨ ¬ ⇒`, intervals such as `[a, b[`, `^` for powers, `π` and `∞`. Every symbol has an ASCII spelling (`forall`, `sum`, `in`, `->`), and `nv fmt` turns it into the symbol.
 - **Mistakes ruled out by the types.** No null dereference (`T?`, `?.`, `??`, `if let`, `guard let`), exhaustive `match` over sealed classes, and errors as values: a `Result` that is dropped is a compile error.
 - **Contracts, claims and proofs.** `requires`, `ensures` and `invariant` are checked while the program runs. A `∀` over `arbitrary<T>()` is a property test with shrinking. `nv prove` hands the contracts of pure functions to Lean 4.
+- **The graphics processor is one word.** `[escape(x, y) for y ∈ [0, h[ for x ∈ [0, w[ gpu]` runs the expression as a kernel: through Metal on macOS, 22 times faster than C on ten cores for a Mandelbrot picture, and on all cores of any other system, with the same answer.
 - **Concurrency without coloured functions.** There is no `async` or `await`. `spawn` starts a task, `par` puts a loop or a quantifier on every core, and channels with `select` connect tasks.
 - **Open below.** SIMD vector types, inline C and C++, `@asm`, raw pointers under `unsafe`, and `@extern` into any C library, for the few places that need them.
 - **One tool.** `nv` compiles, runs, tests, formats, proves, documents, debugs and serves editors, and answers questions about the language and its library from the command line.
