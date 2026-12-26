@@ -193,6 +193,12 @@ class FnInfo(
     var external = false
     /** Not to be seen outside the module it is emitted in: what a compiled package does not export, and its copies of the library's code. */
     var hidden = false
+    /**
+     * Returns a `T?` that would be a box (of a number, a bool, a char) and is called somewhere that takes the result
+     * apart at once: the emitter then writes the function a second time as `<name>$into(…, ptr out) → i1`, which
+     * allocates nothing, and such a call goes there.
+     */
+    var into = false
     val hasSelf get() = owner != null && !isStatic
     /** Hidden descriptor parameters: one per type parameter of the function. */
     @Suppress("unused") val descParams get() = typeParams

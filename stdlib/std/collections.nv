@@ -141,36 +141,32 @@ pub pure fn setAdd<T>(items: [T], item: T) → [T]
 /** The items without any that equal item. */
 pub pure fn setRemove<T>(items: [T], item: T) → [T]
     var out: [T] = []
-    for x in items
-        if x != item
-            out.push(x)
+    for x in items if x != item
+        out.push(x)
     → out
 
 /** What is in a or in b, without duplicates: a first, then what b adds. */
 pub pure fn setUnion<T>(a: [T], b: [T]) → [T]
     example setUnion([1, 2], [2, 3]) == [1, 2, 3]
     var out = a.distinct()
-    for x in b
-        if !out.contains(x)
-            out.push(x)
+    for x in b if x ∉ out
+        out.push(x)
     → out
 
 /** What is in both, without duplicates, in the order of a. */
 pub pure fn setIntersect<T>(a: [T], b: [T]) → [T]
     example setIntersect([1, 2, 3], [2, 3, 4]) == [2, 3]
     var out: [T] = []
-    for x in a
-        if b.contains(x) && !out.contains(x)
-            out.push(x)
+    for x in a if x ∈ b ∧ x ∉ out
+        out.push(x)
     → out
 
 /** What is in a and not in b, without duplicates. */
 pub pure fn setDiff<T>(a: [T], b: [T]) → [T]
     example setDiff([1, 2, 3], [2]) == [1, 3]
     var out: [T] = []
-    for x in a
-        if !b.contains(x) && !out.contains(x)
-            out.push(x)
+    for x in a if x ∉ b ∧ x ∉ out
+        out.push(x)
     → out
 
 // ── Stack, Queue, Set, BitSet ─────────────────────────────────────────────────────────
@@ -401,18 +397,11 @@ pub class BitSet(pub capacity: int)
 
     /** True when no integer is in the set. */
     pub fn isEmpty() → bool
-        for w in words
-            if w != 0
-                → false
-        → true
+        → ∀ w ∈ words: w == 0
 
     /** The members, in ascending order. */
     pub fn toArray() → [int]
-        var out: [int] = []
-        for i in [0, capacity[
-            if contains(i)
-                out.push(i)
-        → out
+        → [i for i in [0, capacity[ if contains(i)]
 
     /** A new set of what is in either. Both must have the same capacity. */
     pub fn union(other: BitSet) → BitSet

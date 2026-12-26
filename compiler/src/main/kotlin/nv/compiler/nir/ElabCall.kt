@@ -395,7 +395,7 @@ private fun Elaborator.builtinCall(name: String, args: List<CallArg>, typeArgs: 
     fun named(n: String, i: Int): Expr? = args.firstOrNull { it.name == n }?.expr ?: args.getOrNull(i)?.takeIf { it.name == null }?.expr
     fun line(): X {
         var acc: X? = null
-        for (i in args.indices) { val s = toStr(arg(i)); acc = if (acc == null) s else XBin(BinaryOp.PLUS, XBin(BinaryOp.PLUS, acc, XStr(" "), TStr, null), s, TStr, null) }
+        for (i in args.indices) { val s = toStr(shown(arg(i), args[i].expr)); acc = if (acc == null) s else XBin(BinaryOp.PLUS, XBin(BinaryOp.PLUS, acc, XStr(" "), TStr, null), s, TStr, null) }
         return acc ?: XStr("")
     }
     return when (name) {
@@ -503,14 +503,16 @@ private class StrM(val sym: String, val params: List<Pair<Ty, X?>>, val ret: Ty)
  */
 private val ARRAY_MEMBERS = listOf("length", "isEmpty", "first", "last", "push", "pop", "insert", "removeAt", "remove", "clear",
     "contains", "indexOf", "map", "flatMap", "filter", "forEach", "reduce", "any", "all", "find", "findIndex", "sum", "product",
-    "min", "max", "average", "sorted", "sortedBy", "reversed", "join", "slice", "take", "drop", "copy", "concat", "distinct", "zip", "enumerate")
+    "min", "max", "average", "sorted", "sortedBy", "reversed", "join", "slice", "take", "drop", "copy", "concat", "distinct", "zip", "enumerate",
+    "pushAll", "chunked", "groupBy", "minBy", "maxBy", "lazy")
 // The names `builtinMethod` answers to, for "did you mean". Keep them in step with it.
 private val INT_MEMBERS = listOf("toFloat", "toChar", "toString", "abs", "pow", "isEven", "isOdd", "countOnes", "leadingZeros", "trailingZeros",
     "byteSwap", "mulHigh", "wrappingAdd", "wrappingSub", "wrappingMul", "checkedAdd", "checkedSub", "checkedMul", "toHex", "toBinary")
 private val FLOAT_MEMBERS = listOf("toInt", "toString", "abs", "sqrt", "floor", "ceil", "round", "trunc", "sin", "cos", "tan", "exp", "log", "pow",
     "isNaN", "isInfinite", "format")
 private val CHAR_MEMBERS = listOf("toInt", "toString", "isDigit", "isLetter", "isWhitespace", "isUpper", "isLower", "toUpper", "toLower")
-private val MAP_MEMBERS = listOf("length", "isEmpty", "keys", "values", "entries", "contains", "get", "getOrDefault", "set", "remove", "forEach")
+private val MAP_MEMBERS = listOf("length", "isEmpty", "keys", "values", "entries", "contains", "get", "getOrDefault", "set", "remove", "forEach",
+    "setAll", "copy", "mapValues")
 
 internal fun builtinMemberNames(t: Ty): Collection<String> = when (t.head()) {
     TStr -> STR_METHODS.keys + listOf("charAt", "first", "last", "isNotEmpty", "format")
@@ -520,7 +522,8 @@ internal fun builtinMemberNames(t: Ty): Collection<String> = when (t.head()) {
     TFloat -> FLOAT_MEMBERS
     TChar -> CHAR_MEMBERS
     is TResult -> listOf("isOk", "isErr", "unwrap", "expect", "unwrapOr", "value", "error")
-    is TSeq -> listOf("next", "take", "drop", "toArray")
+    is TSeq -> listOf("next", "first", "map", "flatMap", "filter", "take", "drop", "takeWhile", "dropWhile", "zip", "enumerate", "chunked",
+        "toArray", "forEach", "reduce", "find", "any", "all", "count", "sum", "min", "max", "join", "sorted")
     is TChan -> listOf("send", "receive", "tryReceive", "close", "isClosed", "length")
     is TTask -> listOf("wait", "isDone")
     else -> emptyList()
@@ -653,6 +656,11 @@ private fun Elaborator.builtinMethodOf(recv: X, name: String, args: List<CallArg
                     rt("nv_array_zip", TArray(TTuple(listOf(el, oe))), recv, other)
                 }
                 "enumerate", "enumerated", "indexed" -> rt("nv_array_enumerate", TArray(TTuple(listOf(TInt, el))), recv)
+                "lazy", "asSequence", "stream" -> rt("nv_gen_from_array", TSeq(el), recv)
+                "pushAll", "addAll", "appendAll", "extend" -> rt("nv_array_push_all", TUnit, recv, arg(0, recv.ty))
+                "chunked", "chunks" -> rt("nv_array_chunked", TArray(recv.ty), recv, arg(0, TInt))
+                "groupBy" -> { val k = meta(); val f = fn(0, listOf(el), k); rt("nv_array_group_by", TMap(k, recv.ty), recv, f, descOf(k), descOf(recv.ty)) }
+                "minBy", "maxBy" -> { val k = meta(); val f = fn(0, listOf(el), k); rt("nv_array_extreme_by", TNullable(el), recv, f, descOf(k), XInt(if (name == "minBy") -1 else 1)) }
                 else -> null
             }
         }
@@ -671,6 +679,9 @@ private fun Elaborator.builtinMethodOf(recv: X, name: String, args: List<CallArg
                 "set", "put", "insert" -> rt("nv_map_set", TUnit, recv, word(arg(0, k)), word(copyIfStruct(arg(1, v))))
                 "remove", "delete" -> rt("nv_map_remove", TBool, recv, word(arg(0, k)))
                 "forEach", "each" -> rt("nv_map_each", TUnit, recv, arg(0, TFn(listOf(k, v), TUnit)))
+                "setAll", "putAll", "addAll", "merge", "update" -> rt("nv_map_set_all", TUnit, recv, arg(0, recv.ty))
+                "copy", "clone" -> rt("nv_map_copy", recv.ty, recv, descOf(k), descOf(v))
+                "mapValues" -> { val u = meta(); val f = arg(0, TFn(listOf(v), u)); rt("nv_map_map_values", TMap(k, u), recv, f, descOf(k), descOf(u)) }
                 else -> null
             }
         }
@@ -740,12 +751,49 @@ private fun Elaborator.builtinMethodOf(recv: X, name: String, args: List<CallArg
             "typeName" -> rt("nv_type_name", TStr, recv)
             else -> null
         }
-        is TSeq -> return when (name) {
-            "next" -> rt("nv_gen_next", TNullable(t.elem), recv)
-            "take" -> rt("nv_gen_take", TArray(t.elem), recv, arg(0, TInt), descOf(t.elem))
-            "drop", "skip" -> rt("nv_gen_drop", recv.ty, recv, arg(0, TInt))
-            "toArray", "collect", "toList" -> rt("nv_gen_take", TArray(t.elem), recv, XInt(Long.MAX_VALUE), descOf(t.elem))
-            else -> null
+        is TSeq -> {
+            // The names an array has. What gives a sequence pulls nothing; what gives a value pulls only as far as it must.
+            val el = t.elem
+            fun fn(i: Int, ps: List<Ty>, ret: Ty) = arg(i, TFn(ps, ret))
+            fun all() = rt("nv_gen_take", TArray(el), recv, XInt(Long.MAX_VALUE), descOf(el))
+            return when (name) {
+                "next" -> rt("nv_gen_next", TNullable(el), recv)
+                "first" -> if (none()) rt("nv_gen_next", TNullable(el), recv) else rt("nv_gen_find", TNullable(el), recv, fn(0, listOf(el), TBool))
+                "map" -> { val u = meta(); val f = fn(0, listOf(el), u); rt("nv_gen_map", TSeq(u), recv, f, descOf(u)) }
+                "flatMap" -> { val u = meta(); val f = fn(0, listOf(el), TArray(u)); rt("nv_gen_flat_map", TSeq(u), recv, f, descOf(u)) }
+                "filter", "where" -> rt("nv_gen_filter", recv.ty, recv, fn(0, listOf(el), TBool))
+                "take", "limit" -> rt("nv_gen_limit", recv.ty, recv, arg(0, TInt))
+                "drop", "skip" -> rt("nv_gen_drop", recv.ty, recv, arg(0, TInt))
+                "takeWhile" -> rt("nv_gen_take_while", recv.ty, recv, fn(0, listOf(el), TBool))
+                "dropWhile", "skipWhile" -> rt("nv_gen_drop_while", recv.ty, recv, fn(0, listOf(el), TBool))
+                "zip" -> {
+                    val other = arg(0)
+                    val o = when (val ot = other.ty.head()) {
+                        is TSeq -> other to ot.elem
+                        is TArray -> rt("nv_gen_from_array", TSeq(ot.elem), other) to ot.elem
+                        else -> err("zip needs a sequence or an array", span)
+                    }
+                    rt("nv_gen_zip", TSeq(TTuple(listOf(el, o.second))), recv, o.first)
+                }
+                "enumerate", "enumerated", "indexed" -> rt("nv_gen_enumerate", TSeq(TTuple(listOf(TInt, el))), recv)
+                "chunked", "chunks" -> rt("nv_gen_chunked", TSeq(TArray(el)), recv, arg(0, TInt))
+                "lazy" -> recv
+                "toArray", "collect", "toList" -> all()
+                "forEach", "each" -> rt("nv_gen_each", TUnit, recv, fn(0, listOf(el), TUnit))
+                "reduce", "fold" -> {
+                    val init = arg(0)
+                    val acc: Ty = if (init.ty.head() == TInt && el.head() == TFloat) TFloat else init.ty
+                    unword(rt("nv_gen_reduce", TWord, recv, word(coerce(init, acc, span)), fn(1, listOf(acc, el), acc)), acc)
+                }
+                "find" -> rt("nv_gen_find", TNullable(el), recv, fn(0, listOf(el), TBool))
+                "any" -> if (none()) null else rt("nv_gen_any", TBool, recv, fn(0, listOf(el), TBool))
+                "all" -> if (none()) null else rt("nv_gen_all", TBool, recv, fn(0, listOf(el), TBool))
+                "count", "length", "size" -> if (none()) rt("nv_gen_count", TInt, recv) else rt("nv_gen_count", TInt, rt("nv_gen_filter", recv.ty, recv, fn(0, listOf(el), TBool)))
+                // Anything else an array can answer needs every value: sum, min, max, join, sorted, …
+                "sum", "product", "min", "max", "average", "mean", "sorted", "sortedBy", "reversed", "join", "distinct", "contains", "last", "groupBy", "minBy", "maxBy" ->
+                    builtinMethod(all(), name, args, span)
+                else -> null
+            }
         }
         is TChan -> return when (name) {
             "send" -> rt("nv_chan_send", TUnit, recv, word(arg(0, t.elem)))
@@ -838,24 +886,35 @@ private fun Elaborator.coversWith(p: Pattern, h: Ty, all: Set<String>, open: (Pa
 
 private fun Elaborator.matchCore(m: MatchExpr, out: MutableList<S>, onNoMatch: List<S>, armBody: (MatchArm) -> List<S>) {
     val subj = expr(m.subject, null)
-    val (let, s) = temp(subj, "subj")
+    val (let, whole) = temp(subj, "subj")
     out += let
     val total = checkExhaustive(m, subj.ty)
     var everyArmLeaves = true
     val matchLabel = fresh("\$match")
     val arms = mutableListOf<S>()
     val subjVar = (m.subject as? IdentExpr)?.let { lookupVar(it.name) }
+    // After a `nil:` arm the subject is not nil: the arms below it see the value itself.
+    var s: X = whole
+    var subjTy = subj.ty
+    var pastNil = false
     for (arm in m.arms) {
         scoped {
             val armLabel = fresh("\$arm")
             val o = mutableListOf<S>()
-            pattern(arm.pattern, s, subj.ty, armLabel, o, subjVar)
+            if (pastNil && subjVar != null) cur.narrowed.last()[subjVar] = subjTy
+            pattern(arm.pattern, s, subjTy, armLabel, o, subjVar)
             arm.guard?.let { g -> o += SIf(XNot(cond(g)), listOf(SBreak(armLabel)), emptyList()) }
             val body = armBody(arm)
             if (!diverges(body)) everyArmLeaves = false
             o += body
             o += SBreak(matchLabel)
             arms += SWhile(null, o, armLabel)
+        }
+        val inner = (subjTy.head() as? TNullable)?.inner
+        if (inner != null && arm.guard == null && arm.pattern is NilPattern && !unresolved(inner) && inner.head() !is TNullable) {
+            val (some, value) = temp(unbox(s, inner), "some")
+            arms += some
+            s = value; subjTy = inner; pastNil = true
         }
     }
     out += SWhile(null, arms + onNoMatch + SBreak(matchLabel), matchLabel)
@@ -883,12 +942,18 @@ internal fun Elaborator.matchStmt(m: MatchExpr, out: MutableList<S>, tail: Boole
 }
 
 internal fun Elaborator.matchExpr(m: MatchExpr, expected: Ty?): X {
-    val ty: Ty = expected ?: meta()
+    // An arm that gives `nil` beside arms that give a T: the match is a `T?`.
+    fun givesNil(a: MatchArm) = when (val b = a.body) {
+        is ExprMatchArmBody -> b.expr is NilExpr
+        is BlockMatchArmBody -> b.stmts.lastOrNull().let { (it is ExprStmt && it.expr is NilExpr) || (it is ReturnStmt && it.value is NilExpr) }
+    }
+    val ty: Ty = expected ?: if (m.arms.any { givesNil(it) }) TNullable(meta()) else meta()
     val res = Var(fresh("\$match"), ty, true)
     val out = mutableListOf<S>(SLet(res, null))
     fun give(x: X, span: SourceSpan?): List<S> = when {
         x.ty.head() == TNever -> listOf(SExpr(x))
         ty.head() == TUnit -> listOf(SExpr(x))
+        x is XNull && ty.head() is TNullable -> listOf(SAssign(res, XNull(ty)))
         unresolved(ty) && x is XNull -> err("cannot infer the type of nil in this match arm", span)
         else -> listOf(SAssign(res, copyIfStruct(coerce(x, ty, span))))
     }

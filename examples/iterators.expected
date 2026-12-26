@@ -10,3 +10,11 @@ Range(4) via iter():
 WordGen yields:
 hello
 world
+Fibonacci numbers:
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]
+[0, 4, 64, 1156, 20736]
+12
+apple
+0: 55
+1: 89
+2: 144

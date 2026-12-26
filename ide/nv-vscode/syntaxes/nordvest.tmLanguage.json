@@ -112,6 +112,18 @@
               "contentName": "meta.embedded.line.nordvest",
               "patterns": [
                 {
+                  "begin": "∈|(?<= )in(?= )",
+                  "end": ":|(?=[}\"]|$)",
+                  "patterns": [
+                    {
+                      "include": "#brackets"
+                    },
+                    {
+                      "include": "$self"
+                    }
+                  ]
+                },
+                {
                   "match": "(:)([^}\"]*)",
                   "captures": {
                     "2": {

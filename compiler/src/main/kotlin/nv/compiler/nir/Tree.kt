@@ -43,7 +43,10 @@ class XLocal(val v: Var) : X() { override val ty get() = v.ty }
 class XAddr(val v: Var) : X() { override val ty get() = TRaw }
 class XGlobal(val g: Global) : X() { override val ty get() = g.ty }
 /** Direct call. Arguments already have the callee's declared representations. */
-class XCall(val fn: FnInfo, val args: List<X>, override val ty: Ty) : X()
+class XCall(val fn: FnInfo, val args: List<X>, override val ty: Ty) : X() {
+    /** Where the value goes when the call is to the function's `$into` form; the call is then a bool: was there one. */
+    var slot: X? = null
+}
 /** Call of a C runtime function. Argument and result LLVM types come from the node types. */
 class XRt(val name: String, val args: List<X>, override val ty: Ty, val noreturn: Boolean = false) : X()
 /** Call through a closure object; arguments and result are words. */
@@ -126,6 +129,10 @@ class Fn(val info: FnInfo, val params: List<Var>, var body: List<S>) {
     var writtenAt = 0
     /** Closure environment parameter for lifted lambdas. */
     var env: Var? = null
+    /** The body of a generator function: emitted as a coroutine that stops at each `yield`. */
+    var coroutine = false
+    /** The name the record of calls gives it, where that is not the function's own: a generator's body is its function. */
+    var shownAs: String? = null
 }
 
 class Program {

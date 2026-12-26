@@ -1,0 +1,7 @@
+// A quantifier inside an interpolation: its `:` is the quantifier's, and a format may still follow.
+fn main()
+    let xs = [1, 2, 3]
+    print("{∑ x ∈ xs: x} {sum x in xs: x * 2} {∏ x ∈ xs: x}")
+    print("{∀ x ∈ xs: x > 0} {∃ x ∈ xs: x > 5}")
+    print("{∑ i ∈ [0, 3[: i} {∑ x ∈ xs: x:5}|")
+    print("{xs.length:4}|{3.14159:.2f}")

@@ -178,6 +178,7 @@ object AstPrinter {
             is IdentExpr -> append("(Ident ${q(node.name)})")
             is WildcardExpr -> append("_")
             is ParenExpr -> { append("(Paren "); printNode(node.inner, indent); append(")") }
+            is JumpExpr -> { append("(Jump "); printNode(node.stmt, indent); append(")") }
 
             is InterpolatedStringExpr -> {
                 append("(StrLit parts=[")
@@ -270,8 +271,10 @@ object AstPrinter {
             }
 
             is ListComprehensionExpr -> {
-                append("(Comprehension body="); printNode(node.body, indent + 1)
-                for (g in node.generators) append(" for ${printBinding(g.binding)} in ${printInline(g.iterable)}")
+                append("(Comprehension ")
+                node.key?.let { append("key="); printNode(it, indent + 1); append(" ") }
+                append("body="); printNode(node.body, indent + 1)
+                for (g in node.generators) append(" for ${printBinding(g.binding)} in ${printInline(g.iterable)}${g.guard?.let { " if ${printInline(it)}" } ?: ""}")
                 node.guard?.let { append(" if ${printInline(it)}") }
                 append(")")
             }
@@ -353,6 +356,7 @@ object AstPrinter {
             }
             is ForStmt -> {
                 append("(For ${printBinding(node.binding)} in="); printNode(node.iterable, indent + 1)
+                node.guard?.let { append(" if="); printNode(it, indent + 1) }
                 for (c in node.invariants) { append(" invariant="); printNode(c.condition, indent + 1) }
                 append(" body="); printStmts(node.body, indent + 1)
                 append(")")

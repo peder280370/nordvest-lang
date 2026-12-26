@@ -435,6 +435,12 @@ fn process(raw: [float]) → [float]
 
 Desugaring: `a |> f(_, b)` ≡ `f(a, b)`.
 
+`?|>` is the same pipe for a value that may be missing: `a ?|> f(_)` is `f(a)` when `a` has a value and `nil` when it has none, and its type is nullable. It binds as `??` does, so a default may follow a chain of them. A left-hand side that can never be nil is an error.
+
+```
+let width = fields.get(2) ?|> _.toInt() ?|> _ * 2 ?? 80
+```
+
 ### 4.6 Quantifier Expressions
 
 Quantifiers desugar to loops over any `Iterable` value. The binding variable (before `∈`/`in`) is scoped to the quantifier body.
@@ -508,6 +514,18 @@ let grid    = [i + j  for i in [0, 3[, j in [0, 3[]  // nested generators
 ```
 
 `∈` and `in` are interchangeable in comprehensions. Multiple generators are evaluated as nested loops (leftmost is outermost). An optional `if pred` guard filters elements before the body expression is evaluated.
+
+Each generator may be written with its own `for` and may have its own guard, which is tested before the generators after it run:
+
+```
+let pairs = [(a, b) for a in [1, 9] if a % 2 == 1 for b in [a, 9] if a + b == 10]
+```
+
+With `key: value` in front the comprehension builds a map, in the shape of the map literal. A key that comes twice keeps its last value:
+
+```
+let lengths = [w: w.length for w in words]          // [str: int]
+```
 
 ### 4.9 Match Expressions
 
@@ -671,6 +689,13 @@ for (i, v) in values.enumerate()
     print("{i}: {v}")
 ```
 
+A `for` may end in `if cond`: the body runs for the elements for which the condition holds.
+
+```
+for (name, age) in ages if age ≥ 18
+    print(name)
+```
+
 **While loop:**
 
 ```
@@ -678,6 +703,22 @@ var x = 1.0
 while x < 1000.0
     x *= 2.0
 ```
+
+**Sequences.** A `for` runs over an array, a map, a string, an interval, a channel, a `Sequence<T>`, and any object with a method `next() → T?` (or `iter()` that returns one): the loop ends when `next()` gives `nil`.
+
+A function declared `→ Sequence<T>` that contains `yield` is a sequence: its body runs as far as the next `yield` each time an element is asked for, and the sequence ends when the body does. `yield` stands in the function itself, not in a lambda inside it.
+
+```
+fn naturals() → Sequence<int>
+    var n = 0
+    while true
+        yield n
+        n += 1
+
+let firstEvenSquares = naturals().filter(n → n % 2 == 0).map(n → n * n).take(5).toArray()
+```
+
+A sequence has the methods of an array under the same names. `map`, `flatMap`, `filter`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate` and `chunked` return a sequence and compute nothing until an element is asked for; `next`, `first`, `toArray`, `forEach`, `reduce`, `find`, `any`, `all` and `count` ask. `xs.lazy()` is the array `xs` as a sequence. A sequence is consumed by use.
 
 **Labeled loops:** prefix the loop keyword with `@label`:
 
@@ -903,7 +944,7 @@ fn isqrt(n: int) → int
 - A condition that is false panics with the function, the clause as written and its line: `isqrt requires n ≥ 0 (line 2)`. For `ensures` the value of `result` follows.
 - `nv build --release` checks the types of the clauses and runs none of them. `nv run` and `nv test` always run them.
 
-`requires` and `ensures` are words only in this position; elsewhere they are ordinary identifiers. Generators, computed properties and subscripts cannot have contracts.
+`requires` and `ensures` are words only in this position; elsewhere they are ordinary identifiers. A function that yields cannot have contracts.
 
 The same holds for the other clauses, all checked while the program runs and left out of a release build:
 
@@ -1324,6 +1365,15 @@ let city = user?.address?.city    // str? — nil if user or address is nil
 ```
 let name = user?.name ?? "Guest"   // str — never nil
 ```
+
+The right side may instead leave: `→ value`, `return`, `break`, `continue` or `throw e`. The expression then has the value's type, and what follows runs only with a value. The same holds for a `Result` on the left, whose error is dropped.
+
+```
+let user = find(id) ?? → Err("no user {id}")
+let n = field.toInt() ?? continue
+```
+
+In a `match`, a binding arm after a `nil:` arm has the value, not a nullable; and when the arms of a match used as a value are values of type `T` and `nil`, the match is a `T?`.
 
 **Forced unwrap `!.`** — accesses the value directly; panics at runtime if `nil`:
 

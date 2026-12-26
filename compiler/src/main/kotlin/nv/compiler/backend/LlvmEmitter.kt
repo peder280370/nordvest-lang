@@ -41,7 +41,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         program.fns.forEach { fnByInfo[it.info] = it; defined += it.info.llvmName }
         if (program.debugInfo) debugPrelude(
             program.fns.firstOrNull { it.info === program.main }?.file ?: program.fns.firstNotNullOfOrNull { it.file } ?: "program.nv")
-        program.fns.forEach { emitFn(it) }
+        program.fns.forEach { emitFn(it); if (it.info.into && !it.coroutine) emitFn(it, into = true) }
         emitGlobalInit()
         if (program.packageInit == null) emitMain()
         program.enums.forEach { if (it.external) globals.appendLine("@${q(it.llvmName)} = external constant { i64, ptr, i64 }") else emitEnumDesc(it) }
@@ -518,11 +518,15 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     private fun beginTrace(fn: Fn) {
         traced = program.trace
         if (!traced) return
-        val shown = (fn.info.owner?.let { it.name + "." } ?: "") + fn.info.name
+        val shown = fn.shownAs ?: ((fn.info.owner?.let { it.name + "." } ?: "") + fn.info.name)
         val where = "@.t.${traceInfos++}"
         val line = if (fn.line > 0) fn.line else fn.writtenAt
         globals.appendLine("$where = private unnamed_addr constant { ptr, ptr } { ptr ${cstr(shown)}, ptr ${cstr(fn.file ?: fn.writtenIn ?: "")} }")
         allocas.appendLine("  %trace = alloca { ptr, ptr, i32 }")
+        if (coroutine) {
+            // The frame is in the coroutine and is linked in only while the body runs: see suspend().
+            traceWhere = where; return
+        }
         allocas.appendLine("  %trace.up = load ptr, ptr @nv_trace_top")
         allocas.appendLine("  store ptr %trace.up, ptr %trace")
         allocas.appendLine("  %trace.where = getelementptr { ptr, ptr, i32 }, ptr %trace, i32 0, i32 1")
@@ -534,18 +538,103 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     private var traceInfos = 0
 
     /** Before a `ret`: the caller's frame is the innermost again. */
-    private fun endTrace() { if (traced) ins("store ptr %trace.up, ptr @nv_trace_top") }
+    private fun endTrace() {
+        if (!traced) return
+        if (coroutine) { declare("nv_trace_leave", "void", listOf("ptr")); ins("call void @nv_trace_leave(ptr %trace)") }
+        else ins("store ptr %trace.up, ptr @nv_trace_top")
+    }
 
-    private fun emitFn(fn: Fn) {
+    /**
+     * True while the body of a generator function is being emitted. It is an LLVM coroutine: Clang
+     * turns it into a function that allocates a frame for its variables (on the collected heap) and
+     * returns it, and one that the runtime calls to run the body up to its next `yield`
+     * (`gen_pull` in nv_conc.c). The value yielded is left in `%coro.promise`.
+     */
+    private var coroutine = false
+    private var traceWhere = ""
+
+    private fun coroutineIntrinsics() {
+        declares.getOrPut("llvm.coro.id") { "declare token @llvm.coro.id(i32, ptr, ptr, ptr)" }
+        declares.getOrPut("llvm.coro.size.i64") { "declare i64 @llvm.coro.size.i64()" }
+        declares.getOrPut("llvm.coro.begin") { "declare ptr @llvm.coro.begin(token, ptr)" }
+        declares.getOrPut("llvm.coro.suspend") { "declare i8 @llvm.coro.suspend(token, i1)" }
+        declares.getOrPut("llvm.coro.free") { "declare ptr @llvm.coro.free(token, ptr)" }
+        // The form of LLVM 15 to 17; a later LLVM reads it and adds what it has since been given.
+        declares.getOrPut("llvm.coro.end") { "declare i1 @llvm.coro.end(ptr, i1)" }
+        declare("nv_alloc", "ptr", listOf("i64"))
+    }
+
+    /** Hands control back to whoever asked for a value, and carries on from here when the next is asked for. */
+    private fun suspend() {
+        endTrace()
+        val s = t(); val on = label("coro.resume")
+        ins("$s = call i8 @llvm.coro.suspend(token none, i1 false)")
+        ins("switch i8 $s, label %coro.ret [i8 0, label %$on i8 1, label %coro.cleanup]")
+        terminated = true
+        startBlock(on)
+        if (traced) { declare("nv_trace_enter", "void", listOf("ptr")); ins("call void @nv_trace_enter(ptr %trace)") }
+    }
+
+    /**
+     * True while a function that returns a boxed `T?` is emitted in its second form, `<name>$into`: it
+     * returns whether there is a value and writes the value through its last parameter, `%into.out`.
+     */
+    private var intoForm = false
+
+    /** What `return x` is in that form: the value stored, and whether there was one. */
+    private fun emitInto(x: X?): String = when {
+        x == null || x is XNull -> "false"
+        x is XRt && x.name == "nv_box" -> { val v = emitX(x.args[0]); ins("store i64 $v, ptr %into.out"); "true" }
+        x is XLazy -> emitInto(x.force())
+        x is XConv && x.kind == Conv.RETYPE && x.x.ty.zonk().repr() == "ptr" -> emitInto(x.x)
+        x is XBlock -> { x.stmts.forEach { emitStmt(it) }; emitInto(x.result) }
+        x is XIf -> {
+            val slot = "%if.${uid++}".also { allocas.appendLine("  $it = alloca i1") }
+            val c = emitX(x.c)
+            val a = label("ift"); val b = label("iff"); val e = label("ifend")
+            condBr(c, a, b)
+            startBlock(a); val va = emitInto(x.a); if (!terminated) ins("store i1 $va, ptr $slot"); br(e)
+            startBlock(b); val vb = emitInto(x.b); if (!terminated) ins("store i1 $vb, ptr $slot"); br(e)
+            startBlock(e)
+            t().also { ins("$it = load i1, ptr $slot") }
+        }
+        else -> unboxInto(emitX(x), "%into.out")
+    }
+
+    /** A boxed `T?` taken apart: the value written to [out], and whether there was one. */
+    private fun unboxInto(p: String, out: String): String {
+        val isNil = t(); ins("$isNil = icmp eq ptr $p, null")
+        val some = label("some"); val done = label("taken")
+        condBr(isNil, done, some)
+        startBlock(some)
+        val v = t(); ins("$v = load i64, ptr ${wordPtr(p, 2)}${word(2)}")
+        ins("store i64 $v, ptr $out")
+        br(done)
+        startBlock(done)
+        return t().also { ins("$it = xor i1 $isNil, true") }
+    }
+
+    private fun emitFn(fn: Fn, into: Boolean = false) {
         body = StringBuilder(); allocas = StringBuilder(); tmp = 0; lbl = 0; terminated = false
         curLine = fn.line; curFile = fn.file
-        val dbgDefine = beginDebug(fn)
+        intoForm = into
+        val dbgDefine = if (into) "".also { diScope = -1; dbg = "" } else beginDebug(fn)
+        coroutine = fn.coroutine
         beginTrace(fn)
         slots.clear(); loops.clear(); deferScopes.clear()
         retRepr = fn.info.ret.zonk().repr()
         exit = fn.exit
         val ps = sig(fn)
-        val header = ps.joinToString(", ") { "${pz(it.ty.repr())} %a.${it.id}" }
+        val header = (ps.map { "${pz(it.ty.repr())} %a.${it.id}" } + (if (into) listOf("ptr %into.out") else emptyList())).joinToString(", ")
+        if (into) retRepr = "i1"
+        if (coroutine) {
+            coroutineIntrinsics()
+            allocas.appendLine("  %coro.promise = alloca i64")
+            ins("%coro.id = call token @llvm.coro.id(i32 0, ptr %coro.promise, ptr null, ptr null)")
+            ins("%coro.size = call i64 @llvm.coro.size.i64()")
+            ins("%coro.mem = call ptr @nv_alloc(i64 %coro.size)")
+            ins("%coro.hdl = call ptr @llvm.coro.begin(token %coro.id, ptr %coro.mem)")
+        }
         for ((i, p) in ps.withIndex()) {
             val slot = slotOf(p, i + 1)
             if (p.boxed) {
@@ -555,14 +644,45 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             } else ins("store ${p.ty.repr()} %a.${p.id}, ptr $slot")
         }
         deferScopes.addLast(mutableListOf())
+        if (coroutine) {
+            // Nothing of the body runs until the first value is asked for.
+            val wasTraced = traced; traced = false
+            suspend()
+            traced = wasTraced
+            if (traced) {
+                ins("%trace.where = getelementptr { ptr, ptr, i32 }, ptr %trace, i32 0, i32 1")
+                ins("store ptr $traceWhere, ptr %trace.where")
+                ins("%trace.line = getelementptr { ptr, ptr, i32 }, ptr %trace, i32 0, i32 2")
+                ins("store i32 ${if (fn.line > 0) fn.line else fn.writtenAt}, ptr %trace.line")
+                declare("nv_trace_enter", "void", listOf("ptr")); ins("call void @nv_trace_enter(ptr %trace)")
+            }
+        }
         fn.body.forEach { emitStmt(it) }
         if (!terminated) {
             runDefers(0)
             endTrace()
-            if (retRepr == "void") ins("ret void") else ins("ret $retRepr ${zero(retRepr)}")
+            if (coroutine) br("coro.final") else if (retRepr == "void") ins("ret void") else ins("ret $retRepr ${zero(retRepr)}")
         }
-        traced = false
-        out.appendLine("define ${if (fn.info.hidden) "internal " else ""}${rz(retRepr)} @${q(fn.info.llvmName)}($header)$dbgDefine {")
+        intoForm = false
+        if (coroutine) {
+            terminated = true
+            startBlock("coro.final")
+            ins("%coro.last = call i8 @llvm.coro.suspend(token none, i1 true)")
+            ins("switch i8 %coro.last, label %coro.ret [i8 0, label %coro.never i8 1, label %coro.cleanup]")
+            terminated = true; startBlock("coro.never")
+            ins("unreachable")
+            terminated = true; startBlock("coro.cleanup")
+            // The frame is the collector's to reclaim.
+            ins("%coro.freed = call ptr @llvm.coro.free(token %coro.id, ptr %coro.hdl)")
+            br("coro.ret")
+            startBlock("coro.ret")
+            ins("%coro.ended = call i1 @llvm.coro.end(ptr %coro.hdl, i1 false)")
+            ins("ret ptr %coro.hdl")
+            retRepr = "ptr"
+        }
+        val attrs = if (coroutine) " presplitcoroutine" else ""
+        traced = false; coroutine = false
+        out.appendLine("define ${if (fn.info.hidden) "internal " else ""}${rz(retRepr)} @${q(fn.info.llvmName + if (into) "\$into" else "")}($header)$attrs$dbgDefine {")
         out.appendLine("entry:").append(allocas).append(body).appendLine("}").appendLine()
         diScope = -1; dbg = ""
     }
@@ -606,7 +726,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         val args = mutableListOf<String>()
         if (firstIsCtx) args += "ptr %ctx"
         rest.forEachIndexed { i, r -> args += "${pz(r)} ${fromWord("%w$i", r)}" }
-        val ret = info.ret.zonk().repr()
+        val ret = if (fn?.coroutine == true) "ptr" else info.ret.zonk().repr()
         val target = "@${q(if (fn != null) info.llvmName else (info.cSymbol ?: info.llvmName))}"
         if (ret == "void") { ins("call void $target(${args.joinToString(", ")})"); ins("ret i64 0") }
         else { val r = t(); ins("$r = call ${rz(ret)} $target(${args.joinToString(", ")})"); ins("ret i64 ${toWord(r, ret)}") }
@@ -817,10 +937,11 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
                     } finally { exit = post }
                     return
                 }
-                val v = s.x?.let { emitX(it) }
+                val v = if (intoForm) emitInto(s.x) else s.x?.let { emitX(it) }
                 runDefers(0)
                 endTrace()
-                if (retRepr == "void" || v == null || v == "") ins(if (retRepr == "void") "ret void" else "ret $retRepr ${zero(retRepr)}")
+                if (coroutine) br("coro.final")
+                else if (retRepr == "void" || v == null || v == "") ins(if (retRepr == "void") "ret void" else "ret $retRepr ${zero(retRepr)}")
                 else ins("ret $retRepr $v")
                 terminated = true
                 startBlock(label("dead"))
@@ -862,6 +983,18 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         is XCall -> {
             val args = x.args.map { it.ty.zonk().repr() to emitX(it) }.filter { it.first != "void" }
             val name = x.fn.cSymbol ?: x.fn.llvmName
+            val slot = x.slot
+            if (slot != null) {
+                val out = emitX(slot)
+                val a = (args.map { "${pz(it.first)} ${it.second}" } + "ptr $out").joinToString(", ")
+                return if (fnByInfo[x.fn] != null) t().also { ins("$it = call i1 @${q(name + "\$into")}($a)") }
+                else {
+                    // Its body is not in this module: the ordinary call, and the box taken apart here.
+                    declare(name, "ptr", args.map { it.first })
+                    val p = t(); ins("$p = call ptr @${q(name)}(${args.joinToString(", ") { "${pz(it.first)} ${it.second}" }})")
+                    unboxInto(p, out)
+                }
+            }
             val ret = x.ty.zonk().repr()
             if (fnByInfo[x.fn] == null) declare(name, ret, args.map { it.first })
             val a = args.joinToString(", ") { "${pz(it.first)} ${it.second}" }
@@ -871,6 +1004,11 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             val args = x.args.map { it.ty.zonk().repr() to emitX(it) }.filter { it.first != "void" }
             // Array indexing is emitted in place, so that Clang can optimise the loop around it.
             when (x.name) {
+                "nv_yield" -> {
+                    if (!coroutine) error("yield outside the body of a generator function")
+                    ins("store i64 ${args[0].second}, ptr %coro.promise")
+                    suspend(); ""
+                }
                 "nv_array_get" -> t().also { ins("$it = load i64, ptr ${elementOf(x, args[0].second, args[1].second)}${tbaa("elem")}") }
                 "nv_array_set" -> { ins("store i64 ${args[2].second}, ptr ${elementOf(x, args[0].second, args[1].second)}${tbaa("elem")}"); "" }
                 "nv_array_len" -> arrayLength(args[0].second)
@@ -917,8 +1055,9 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             val c = emitX(x.c)
             val a = label("ift"); val b = label("iff"); val e = label("ifend")
             condBr(c, a, b)
-            startBlock(a); val va = emitX(x.a); if (slot != null && !terminated) ins("store $r $va, ptr $slot"); br(e)
-            startBlock(b); val vb = emitX(x.b); if (slot != null && !terminated) ins("store $r $vb, ptr $slot"); br(e)
+            // A branch that leaves (a `→` on the right of `??`) has no value to store.
+            startBlock(a); val va = emitX(x.a); if (slot != null && !terminated && va != "") ins("store $r $va, ptr $slot"); br(e)
+            startBlock(b); val vb = emitX(x.b); if (slot != null && !terminated && vb != "") ins("store $r $vb, ptr $slot"); br(e)
             startBlock(e)
             if (slot == null) "" else t().also { ins("$it = load $r, ptr $slot") }
         }

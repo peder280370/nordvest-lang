@@ -221,10 +221,11 @@ private fun containsYield(stmts: List<Stmt>): Boolean = stmts.any { s ->
     }
 }
 
-/** A generator runs its body on its own thread of control and hands values over one at a time. */
+/** A generator's body is a coroutine: it runs up to its next `yield` each time a value is asked for. */
 private fun Elaborator.generatorBody(f: FnInfo, stmts: List<Stmt>): List<S> {
     val elem = (f.ret.head() as TSeq).elem
     val closure = makeClosure(emptyList(), TUnit, { it.seqElem = elem }) { block(stmts) }
+    program.fns.last { it.info === (closure as XClosure).fn }.let { it.coroutine = true; it.shownAs = (f.owner?.let { o -> o.name + "." } ?: "") + f.name }
     return listOf(SReturn(rt("nv_gen_new", f.ret, closure, descOf(elem))))
 }
 
@@ -527,7 +528,7 @@ internal fun Elaborator.stmt(s: Stmt, out: MutableList<S>, tail: Boolean = false
             }
         }
         is AssertStmt -> out += assertion(s)
-        is ForStmt -> if (s.invariants.isNotEmpty()) forWithInvariants(s, out) else if (s.iterable is ParExpr) out += parFor(s) else out += forLoop(s.binding, s.iterable, s.label, s.span) { block(s.body) }
+        is ForStmt -> if (s.guard != null) stmt(s.plain(), out) else if (s.invariants.isNotEmpty()) forWithInvariants(s, out) else if (s.iterable is ParExpr) out += parFor(s) else out += forLoop(s.binding, s.iterable, s.label, s.span) { block(s.body) }
         is WhileStmt -> if (s.invariants.isNotEmpty() || s.decreases != null) whileLoop(s, out) else {
             val (thenFacts, _) = condFacts(s.condition)
             val c = cond(s.condition)
@@ -556,9 +557,10 @@ internal fun Elaborator.stmt(s: Stmt, out: MutableList<S>, tail: Boolean = false
         is BreakStmt -> out += SBreak(s.label)
         is ContinueStmt -> out += SContinue(s.label)
         is YieldStmt -> {
-            var c: FnCtx? = cur
-            while (c != null && c.seqElem == null) c = c.parent
-            val elem = c?.seqElem ?: err("yield is only allowed in a function that returns Sequence<T>", s.span)
+            val elem = cur.seqElem ?: err(
+                if (generateSequence(cur.parent) { it.parent }.any { it.seqElem != null })
+                    "yield must stand in the generator function itself, not in a lambda or a spawned block inside it: use a `for` loop"
+                else "yield is only allowed in a function that returns Sequence<T>", s.span)
             out += SExpr(rt("nv_yield", TUnit, word(coerce(expr(s.expr, elem), elem, s.expr.span))))
         }
         is UnsafeBlock -> {
@@ -840,6 +842,13 @@ private fun Elaborator.assign(s: AssignStmt, out: MutableList<S>) {
             }
         }
         is ParenExpr -> assign(s.copy(target = t.inner), out)
+        is TupleLiteralExpr -> {
+            // `(a, b) = (b, a + b)`: the whole right-hand side is worked out before anything is assigned.
+            if (op != null) err("a tuple of places takes `=` only", s.span)
+            val names = t.elements.map { fresh("\$part") }
+            destructure(TupleBinding(s.value.span, names), expr(s.value, null), false, out)
+            t.elements.forEachIndexed { i, place -> assign(AssignStmt(s.span, place, AssignOp.ASSIGN, IdentExpr(s.value.span, names[i])), out) }
+        }
         else -> err("this expression cannot be assigned to", s.target.span)
     }
 }

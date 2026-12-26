@@ -3,15 +3,18 @@ NORDVEST — IMPLEMENTATION STATUS
 
 What runs today, measured. The roadmap is in PLAN.txt.
 
-Last measured: 2026-12-21, macOS arm64, Apple Clang 21.
+Last measured: 2026-12-26, macOS arm64, Apple Clang 21.
 
-  Conformance programs    136 of 136 pass     tests/conformance/run.sh
-  Unit tests              1242 pass     ./gradlew build
+  Conformance programs    141 of 141 pass     tests/conformance/run.sh
+  Unit tests              1274 pass     ./gradlew build
   Examples                27 of 27 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
-and compared with its expected output. The same programs pass on Linux arm64
-and x86_64 (see PLATFORMS).
+and compared with its expected output. The 136 programs of 2026-12-21 pass
+on Linux arm64 and x86_64 (see PLATFORMS); the five added on 2026-12-26
+(seq_combinators, coll_building, opt_flow, str_interp_quantifier,
+lib_file_stream) and the new form of `yield` have run on macOS only
+(PLAN.txt, F22).
 
 
 WHERE THE ROADMAP STANDS
@@ -24,8 +27,7 @@ done differently. Each is also noted where it belongs below.
       reference counting of ADR-001. `weak` and `unowned` are ordinary
       references. Collections stop every task; pauses grow with live data.
   M4  Generics are erased, not monomorphised: one copy of each generic
-      function, with type descriptors passed as hidden arguments. `yield`
-      runs the generator on its own thread, not as a state machine.
+      function, with type descriptors passed as hidden arguments.
   M5  A program and the packages it has the source of are compiled as one
       LLVM module, with no per-module caching. Only a compiled package
       (TOOLS, M13) is a module of its own.
@@ -93,12 +95,16 @@ Control flow
          names still read as an interval; if they are not ints the error
          (pair-is-interval) says so and how to write the array.
   ok     defer                                        ctl_defer
+  ok     A filter on a for: `for x in xs if cond`     coll_building
 
 Functions
   ok     Functions, recursion, return, →              fn_recursion
   ok     Named and default arguments                  fn_named_arg, fn_default_arg
   ok     Pipeline |> with _                           fn_pipeline
   ok     Tuple return and destructuring               fn_tuple_destructure
+  ok     A lambda that takes a tuple apart,           coll_building, seq_combinators
+         `(a, b) → …`; assignment to a tuple of
+         variables, `(a, b) = (b, a + b)`
   ok     Lambdas, closures, functions as arguments    fn_closure_capture
          A one-line body `fn f() → T → expr` is not supported.
   ok     todo() where code is still to be written     fn_todo_hole
@@ -179,7 +185,7 @@ Functions
          All of the above are left out of a release build and are words
          only in their position. Not done: `break` and an early return
          leave a loop without a last check of its invariant.
-         Not on generators, computed properties or subscripts. There is no
+         Not on functions that yield. There is no
          `old(x)` for a value on entry, and nothing checks that a condition
          is free of side effects.
 
@@ -207,15 +213,30 @@ Pattern matching
   ok     Exhaustiveness for sealed classes, enums,
          bool, nullable and Result                    match_exhaustive_error
          Guards, or-patterns and nested patterns: not measured.
-         After a `nil:` arm, a binding arm does not narrow to non-nil.
-         Arms of a match used as a value must have one type: `v` in one
-         and `nil` in another is an error, not a `T?` (PLAN.txt, 7).
+  ok     After a `nil:` arm a binding arm has the     opt_flow
+         value; arms that are a value and `nil` join
+         to `T?`
+         A subject that is a nullable of a nullable keeps its binding
+         nullable after the `nil:` arm.
 
 Null safety
   ok     T?, ??, if let, guard let, ?.                null_guard_let, null_safe_navigation
   ok     T? of a reference is the reference itself    null_reference_kinds
   ok     A nullable number from a map, channel or     null_number_taken
          sequence, taken apart at once, has no box
+  ok     `x ?? → v`, `?? return`, `?? break`,         opt_flow
+         `?? continue`, `?? throw e`, on a `T?` and
+         on a Result
+  ok     `a ?|> f(_)`: the pipe that passes nil by    opt_flow
+         At the precedence of `??`, so `a ?|> f(_) ?? d` reads as it
+         looks. A left side that is never nil is an error.
+  ok     int?, float? and bool? from a function of    opt_flow
+         the program, taken apart at once, have no
+         box
+         The function has a second entry (`name$into`) that writes the
+         value to a local of the caller. Not for a method reached through
+         an interface, a function of a compiled package, or a result that
+         is kept as a `T?`: those are boxed as before.
   ok     countOnes, leadingZeros, trailingZeros,      int_bit_methods
          byteSwap, mulHigh on int
   ok     wrappingAdd/Sub/Mul, checkedAdd/Sub/Mul      int_overflow_methods
@@ -250,12 +271,21 @@ Collections
   ok     sort() in place and sorted(): ints by an     arr_sort
          in-place radix sort, the rest by merge sort
   ok     Maps                                         map_literal_index
+  ok     A comprehension that builds a map,           coll_building
+         `[k: v for …]`, and a filter after each
+         `for` of a comprehension
+  ok     pushAll, chunked, groupBy, minBy, maxBy;     coll_building
+         setAll, copy, mapValues on a map
 
 Strings
   ok     Concatenation, ==, length, methods           str_upper, str_contains
   ok     Closed slice s[i, j]                         str_slice_closed
          `{` in a string always starts interpolation. Write `\{` for a brace,
          or use a raw string. An empty `{}` is a parse error.
+  ok     A quantifier in an interpolation, with a     str_interp_quantifier
+         format after it: `"{∑ x ∈ xs: x:5}"`
+         A method named without its brackets in an interpolation or as an
+         argument of print is the error method-not-called, with the fix.
 
 Mathematical notation
   ok     ∑ ∏ ∀ ∃                                      math_quantifiers, conc_par
@@ -289,6 +319,23 @@ Annotations
 
 Lazy sequences
   ok     yield in a Sequence function                 seq_yield
+  ok     map, flatMap, filter, take, drop,            seq_combinators
+         takeWhile, dropWhile, zip, enumerate,
+         chunked on a sequence, each lazy; lazy() on
+         an array; next, first, toArray, forEach,
+         reduce, find, any, all, count; a class with
+         `next() → T?` in a for
+  ok     The lines and the bytes of a file as         lib_file_stream
+         sequences: fileLines(path), File.lines(),
+         File.chunks(size), File.readBytes(count)
+         A function that yields is a state machine (an LLVM coroutine with
+         its frame on the collected heap): no thread, some 5 ns an element.
+         `yield` must stand in the function itself, not in a lambda inside
+         it, and such a function takes no requires or ensures (PLAN.txt,
+         F23). A sequence is used once. Any other array method on a
+         sequence (sum, sorted, join, …) is the array's, on toArray().
+         A sequence over a file that is left before its end keeps the file
+         open (F27). Run with Apple Clang 21 only (F22).
 
 Concurrency
   ok     spawn f(x) and spawn blocks, Task<T>, wait   conc_spawn_task

@@ -1,15 +1,15 @@
-// iterators.nv — Iterator and Iterable protocol
+// iterators.nv — Iterators, iterables and sequences
 //
 // Demonstrates:
 //   - A class that IS an iterator (has next() → T?): used directly in for-in
 //   - A class that IS iterable (has iter()): produces an iterator via iter()
-//   - The for-loop desugars to: let _it = obj.iter(); while let x = _it.next() { ... }
+//   - A function that yields: a Sequence, whose elements are made when they are asked for
+//   - The combinators of a sequence (filter, map, take, …), which are lazy too
 //
 
 // ── Iterator: class with next() → T? ─────────────────────────────────────────
 //
-// A Counter that yields integers 1..limit (values start at 1 to avoid
-// the bootstrap limitation where int? nil = 0).
+// A Counter that gives the integers from 1 to limit, then nil.
 
 class Counter(pub limit: int, pub var cur: int = 0)
     fn next() → int?
@@ -45,9 +45,7 @@ fn demoIterable()
     for x in Range(4)
         println(x)
 
-// ── str? iterator — null pointer safe ────────────────────────────────────────
-//
-// For string elements, nil = null pointer (no bootstrap limitation).
+// ── An iterator of strings ───────────────────────────────────────────────────
 
 class WordGen(pub var i: int = 0)
     fn next() → str?
@@ -65,7 +63,31 @@ fn demoStrIterator()
     for word in gen
         println(word)
 
+// ── Sequence: a function that yields ─────────────────────────────────────────
+//
+// The body runs as far as the next `yield` each time an element is asked for,
+// so a sequence may be endless: what is never asked for is never made.
+
+fn fibonacci() → Sequence<int>
+    var (a, b) = (0, 1)
+    while true
+        yield a
+        (a, b) = (b, a + b)
+
+fn demoSequence()
+    println("Fibonacci numbers:")
+    println(fibonacci().take(10).toArray())
+    // Each step is lazy: the even ones are looked for only until five are found.
+    println(fibonacci().filter(n → n % 2 == 0).map(n → n * n).take(5).toArray())
+    println(fibonacci().takeWhile(n → n < 100).count())
+    // An array as a sequence, for a chain that should stop early.
+    let words = ["apple", "kiwi", "banana", "fig", "cherry"]
+    println(words.lazy().filter(w → w.length > 4).first() ?? "none")
+    for (i, n) in fibonacci().drop(10).take(3).enumerate()
+        println("{i}: {n}")
+
 fn main()
     demoIterator()
     demoIterable()
     demoStrIterator()
+    demoSequence()

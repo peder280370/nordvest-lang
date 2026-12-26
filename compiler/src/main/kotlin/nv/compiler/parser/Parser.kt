@@ -1753,13 +1753,14 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             match(ELEM_OF)
         }
         val iterable = parseIterable()
+        val guard = if (match(IF) != null) parseExpr() else null
         expectNewline()
         expectIndent("for")
         val (invariants, decreases) = parseLoopClauses()
         if (decreases != null) errors += ParseError.Idiom("syntax", "a `for` loop always ends and takes no `decreases`", decreases.span)
         val body = parseStmtList()
         expectDedent()
-        return ForStmt(spanFrom(start), label, binding, iterable, body, invariants)
+        return ForStmt(spanFrom(start), label, binding, iterable, body, invariants, guard)
     }
 
     private fun parseWhileStmt(): Stmt {
@@ -2355,12 +2356,29 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseNullCoalesceExpr(): Expr {
         val start = peek().span
         var left = parseCompareExpr()
-        while (at(NULL_COALESCE)) {
-            advance()
-            val right = parseCompareExpr()
+        // `?|>` stands with `??`, so that `a ?|> f(_) ?? d` is what f gives, or d.
+        while (at(NULL_COALESCE) || at(NIL_PIPELINE)) {
+            if (advance().kind == NIL_PIPELINE) { left = BinaryExpr(spanFrom(start), BinaryOp.NIL_PIPELINE, left, parseCompareExpr()); continue }
+            val right = parseJump() ?: parseCompareExpr()
             left = BinaryExpr(spanFrom(start), BinaryOp.NULL_COALESCE, left, right)
         }
         return left
+    }
+
+    /** What may stand on the right of `??` in place of a value: a way out, for when there is none. */
+    private fun parseJump(): Expr? {
+        val start = peek().span
+        fun ends() = at(NEWLINE) || at(EOF) || at(DEDENT) || at(RPAREN) || at(RBRACKET) || at(COMMA)
+        fun label() = if (at(AT)) { advance(); expect(IDENT).text } else null
+        val stmt: Stmt = when {
+            at(ARROW) -> { advance(); ReturnStmt(spanFrom(start), parseExpr()) }
+            at(RETURN) -> { advance(); ReturnStmt(spanFrom(start), if (ends()) null else parseExpr()) }
+            at(BREAK) -> { advance(); BreakStmt(spanFrom(start), label()) }
+            at(CONTINUE) -> { advance(); ContinueStmt(spanFrom(start), label()) }
+            at(THROW) -> { advance(); ThrowStmt(spanFrom(start), parseExpr()) }
+            else -> return null
+        }
+        return JumpExpr(spanFrom(start), stmt)
     }
 
     private fun parseCompareExpr(): Expr {
@@ -3106,22 +3124,24 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseListComprehension(): Expr {
         val start = peek().span
         expect(LBRACKET)
-        val body = parseExpr()
+        var body = parseExpr()
+        // `[key: value for …]` builds a map, in the shape of the map literal.
+        val key = if (match(COLON) != null) body.also { body = parseExpr() } else null
         val generators = mutableListOf<ComprehensionGenerator>()
+        var guard: Expr? = null
         while (at(FOR)) {
             val gs = peek().span
             advance() // for
             val binding = parseBinding()
             if (match(IN) == null) match(ELEM_OF)
             val iterable = parseIterable()
-            generators += ComprehensionGenerator(binding, iterable, spanFrom(gs))
+            val filter = if (match(IF) != null) parseExpr() else null
+            // A filter belongs to the `for` it follows; the last one is the comprehension's.
+            if (at(FOR)) generators += ComprehensionGenerator(binding, iterable, spanFrom(gs), filter)
+            else { generators += ComprehensionGenerator(binding, iterable, spanFrom(gs)); guard = filter }
         }
-        val guard = if (at(IF)) {
-            advance()
-            parseExpr()
-        } else null
         expect(RBRACKET)
-        return ListComprehensionExpr(spanFrom(start), body, generators, guard)
+        return ListComprehensionExpr(spanFrom(start), body, generators, guard, key)
     }
 
     // ── Patterns ────────────────────────────────────────────────────────────

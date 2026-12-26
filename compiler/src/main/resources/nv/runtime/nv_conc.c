@@ -1,8 +1,8 @@
 /* nv_conc.c — tasks, channels, select, parallel loops and generators.
  *
  * Built on the thread, mutex and condition primitives of nv_platform.h.
- * A task is a thread. A generator is a thread that runs only while its
- * consumer waits in nv_gen_next, so the two never run at the same time.
+ * A task is a thread. A sequence is pulled by whoever wants its next value:
+ * the body of a generator function is a coroutine, and needs no thread.
  */
 #include "nv_runtime.h"
 #include "nv_platform.h"
@@ -215,82 +215,155 @@ int64_t nv_select(NvChan **chans, int64_t n, int64_t timeout_ms, nv_word *out) {
     }
 }
 
-/* ── generators ─────────────────────────────────────────────────────────── */
+/* ── sequences ──────────────────────────────────────────────────────────── */
+
+/* A Sequence<T> gives its values one at a time, when asked. It is the body of a generator
+ * function, which the compiler emits as an LLVM coroutine (a frame on the collected heap, resumed
+ * for each value), an array being walked, or another sequence with a function applied on the way
+ * through. Nothing runs until a value is pulled. */
+
+typedef nv_word (*Fn1)(void *, nv_word);
+typedef nv_word (*Fn2)(void *, nv_word, nv_word);
+#define CALL1(c, a)    (((Fn1)((NvClosure *)(c))->fn)((c), (a)))
+#define CALL2(c, a, b) (((Fn2)((NvClosure *)(c))->fn)((c), (a), (b)))
+
+enum { S_CORO, S_ARRAY, S_MAP, S_FILTER, S_FLAT_MAP, S_TAKE, S_DROP, S_TAKE_WHILE, S_DROP_WHILE, S_ZIP, S_ENUMERATE, S_CHUNKED };
 
 typedef struct NvGen {
     NvHeader h;
-    NvClosure *body;
-    NvMutex *mu; NvCond *cv;
-    int state;                /* 0 not started, 1 producer running, 2 value ready, 3 finished */
-    nv_word value;
-    NvArray *array; int64_t pos;     /* a generator over an existing array needs no thread */
-    const NvDesc *desc;
+    int kind;
+    bool started, done;
+    const NvDesc *desc;             /* of the values it gives */
+    NvClosure *fn;                  /* the body of a generator function, or the function a combinator applies */
+    void *frame;                    /* S_CORO: the coroutine, once it has been started */
+    struct NvGen *src, *other;      /* where a combinator pulls from; `other` is the second sequence of a zip */
+    NvArray *array; int64_t pos;    /* S_ARRAY, and the array S_FLAT_MAP is handing out */
+    int64_t n;                      /* S_TAKE and S_DROP: how many are left; S_ENUMERATE: the next index; S_CHUNKED: the size */
 } NvGen;
 
-static _Thread_local NvGen *t_gen;
+/* How LLVM lays out the frame of a coroutine (the layout coroutine handles of C++ rely on): the
+ * function that carries on from where the body stopped, null once the body has finished; the one
+ * that would free the frame, never called since the collector owns it; then the promise, which the
+ * emitter declares as one word and stores each yielded value in. */
+typedef struct NvCoro { void (*resume)(void *); void (*destroy)(void *); nv_word promise; } NvCoro;
 
-static void gen_main(void *arg) {
-    NvGen *g = arg;
-    t_gen = g;
-    ((Fn0)g->body->fn)(g->body);
-    nv_plat_mutex_lock(g->mu);
-    g->state = 3;
-    nv_plat_cond_broadcast(g->cv);
-    nv_plat_mutex_unlock(g->mu);
-}
-static void gen_finalise(void *p) { NvGen *g = p; nv_plat_mutex_free(g->mu); nv_plat_cond_free(g->cv); }
-NvGen *nv_gen_new(NvClosure *body, const NvDesc *desc) {
-    NvGen *g = nv_alloc_final(sizeof *g, gen_finalise);
+static NvGen *gen(int kind, const NvDesc *desc) {
+    NvGen *g = nv_alloc(sizeof *g);
     g->h.rc = 1; g->h.type = &nv_type_gen;
-    g->body = body; g->mu = nv_plat_mutex_new(); g->cv = nv_plat_cond_new();
-    g->desc = desc;
+    g->kind = kind; g->desc = desc;
     return g;
 }
-NvGen *nv_gen_from_array(NvArray *a) {
-    NvGen *g = nv_gen_new(NULL, a->elem);
-    g->array = a;
-    return g;
+static NvGen *over(int kind, NvGen *src, void *fn, const NvDesc *desc) {
+    NvGen *g = gen(kind, desc); g->src = src; g->fn = fn; return g;
 }
-void nv_yield(nv_word v) {
-    NvGen *g = t_gen;
-    if (!g) nv_panic_c("yield outside a generator");
-    nv_plat_mutex_lock(g->mu);
-    g->value = v; g->state = 2;
-    nv_plat_cond_broadcast(g->cv);
-    while (g->state == 2) nv_plat_cond_wait(g->cv, g->mu);      /* wait until the consumer asks again */
-    nv_plat_mutex_unlock(g->mu);
+NvGen *nv_gen_new(NvClosure *body, const NvDesc *desc) { NvGen *g = gen(S_CORO, desc); g->fn = body; return g; }
+NvGen *nv_gen_from_array(NvArray *a) { NvGen *g = gen(S_ARRAY, a->elem); g->array = a; return g; }
+
+/* The record of calls in progress, around a suspension: the frame of a generator's body is in the
+ * coroutine, and is linked in only while the body runs. Functions, so that the thread-local is
+ * found anew each time: a sequence may be pulled from another task than the one that started it. */
+void nv_trace_enter(NvFrame *f) { f->up = nv_trace_top; nv_trace_top = f; }
+void nv_trace_leave(NvFrame *f) { nv_trace_top = f->up; }
+
+static NvTuple *pair(nv_word a, const NvDesc *da, nv_word b, const NvDesc *db) {
+    const NvDesc **descs = nv_alloc(16); descs[0] = da; descs[1] = db;
+    NvTuple *t = nv_tuple_new(2, descs); t->items[0] = a; t->items[1] = b; return t;
 }
-/* The next value, or false when the generator has finished. */
+
+/* The next value, or false when the sequence has finished. */
 static bool gen_pull(NvGen *g, nv_word *out) {
-    if (g->array) { if (g->pos >= g->array->len) return false; *out = g->array->data[g->pos++]; return true; }
-    nv_plat_mutex_lock(g->mu);
-    if (g->state == 0) {
-        g->state = 1;
-        NvThread *th = nv_plat_thread_start(gen_main, g);
-        if (!th) nv_panic_c("could not start a thread");
-        nv_plat_thread_detach(th);
-    } else if (g->state == 2) {
-        g->state = 1;
-        nv_plat_cond_broadcast(g->cv);
+    if (g->done) return false;
+    nv_word v;
+    switch (g->kind) {
+    case S_CORO:
+        if (!g->frame) g->frame = (void *)(intptr_t)((Fn0)g->fn->fn)(g->fn);
+        ((NvCoro *)g->frame)->resume(g->frame);
+        if (!((NvCoro *)g->frame)->resume) break;
+        *out = ((NvCoro *)g->frame)->promise;
+        return true;
+    case S_ARRAY:
+        if (g->pos >= g->array->len) break;
+        *out = g->array->data[g->pos++];
+        return true;
+    case S_MAP:
+        if (!gen_pull(g->src, &v)) break;
+        *out = CALL1(g->fn, v);
+        return true;
+    case S_FILTER:
+        while (gen_pull(g->src, &v)) if (CALL1(g->fn, v) & 1) { *out = v; return true; }
+        break;
+    case S_FLAT_MAP:
+        for (;;) {
+            if (g->array && g->pos < g->array->len) { *out = g->array->data[g->pos++]; return true; }
+            if (!gen_pull(g->src, &v)) break;
+            g->array = (NvArray *)(intptr_t)CALL1(g->fn, v); g->pos = 0;
+        }
+        break;
+    case S_TAKE:
+        if (g->n <= 0 || !gen_pull(g->src, out)) break;
+        g->n--;
+        return true;
+    case S_DROP:
+        for (; g->n > 0; g->n--) if (!gen_pull(g->src, &v)) { g->done = true; return false; }
+        if (!gen_pull(g->src, out)) break;
+        return true;
+    case S_TAKE_WHILE:
+        if (!gen_pull(g->src, &v) || !(CALL1(g->fn, v) & 1)) break;
+        *out = v;
+        return true;
+    case S_DROP_WHILE:
+        while (gen_pull(g->src, &v)) if (g->started || !(CALL1(g->fn, v) & 1)) { g->started = true; *out = v; return true; }
+        break;
+    case S_ZIP: {
+        nv_word w;
+        if (!gen_pull(g->src, &v) || !gen_pull(g->other, &w)) break;
+        *out = (nv_word)(intptr_t)pair(v, g->src->desc, w, g->other->desc);
+        return true;
     }
-    while (g->state == 1) nv_plat_cond_wait(g->cv, g->mu);
-    bool more = g->state == 2;
-    if (more) *out = g->value;
-    nv_plat_mutex_unlock(g->mu);
-    return more;
+    case S_ENUMERATE:
+        if (!gen_pull(g->src, &v)) break;
+        *out = (nv_word)(intptr_t)pair(g->n++, &nv_desc_int, v, g->src->desc);
+        return true;
+    case S_CHUNKED: {
+        NvArray *a = nv_array_new(g->n, g->src->desc);
+        while (a->len < g->n && gen_pull(g->src, &v)) nv_array_push(a, v);
+        if (a->len == 0) break;
+        *out = (nv_word)(intptr_t)a;
+        return true;
+    }
+    }
+    g->done = true;
+    return false;
 }
 /* The next value as a `T?`. */
 void *nv_gen_next(NvGen *g) { nv_word v; return gen_pull(g, &v) ? nv_some(v, g->desc) : NULL; }
 bool nv_gen_next_into(NvGen *g, nv_word *out) { return gen_pull(g, out); }
-/* Discards up to n values and gives back the same sequence. */
-NvGen *nv_gen_drop(NvGen *g, int64_t n) {
-    nv_word v;
-    for (int64_t i = 0; i < n; i++) if (!gen_pull(g, &v)) break;
-    return g;
+
+/* Each of these gives a new sequence that pulls from g; none of them pulls anything itself. */
+NvGen *nv_gen_map(NvGen *g, void *f, const NvDesc *d) { return over(S_MAP, g, f, d); }
+NvGen *nv_gen_filter(NvGen *g, void *f) { return over(S_FILTER, g, f, g->desc); }
+NvGen *nv_gen_flat_map(NvGen *g, void *f, const NvDesc *d) { return over(S_FLAT_MAP, g, f, d); }
+NvGen *nv_gen_take_while(NvGen *g, void *f) { return over(S_TAKE_WHILE, g, f, g->desc); }
+NvGen *nv_gen_drop_while(NvGen *g, void *f) { return over(S_DROP_WHILE, g, f, g->desc); }
+NvGen *nv_gen_limit(NvGen *g, int64_t n) { NvGen *r = over(S_TAKE, g, NULL, g->desc); r->n = n; return r; }
+NvGen *nv_gen_drop(NvGen *g, int64_t n) { NvGen *r = over(S_DROP, g, NULL, g->desc); r->n = n; return r; }
+NvGen *nv_gen_zip(NvGen *g, NvGen *other) { NvGen *r = over(S_ZIP, g, NULL, &nv_desc_ref); r->other = other; return r; }
+NvGen *nv_gen_enumerate(NvGen *g) { return over(S_ENUMERATE, g, NULL, &nv_desc_ref); }
+NvGen *nv_gen_chunked(NvGen *g, int64_t n) {
+    if (n < 1) nv_panic_c("chunked needs a size of at least 1");
+    NvGen *r = over(S_CHUNKED, g, NULL, &nv_desc_ref); r->n = n; return r;
 }
+
+/* These pull until they have their answer, and no further. */
 NvArray *nv_gen_take(NvGen *g, int64_t n, const NvDesc *d) {
     NvArray *a = nv_array_new(0, d);
     nv_word v;
     for (int64_t i = 0; i < n; i++) { if (!gen_pull(g, &v)) break; nv_array_push(a, v); }
     return a;
 }
+void nv_gen_each(NvGen *g, void *f) { nv_word v; while (gen_pull(g, &v)) CALL1(f, v); }
+nv_word nv_gen_reduce(NvGen *g, nv_word init, void *f) { nv_word v; while (gen_pull(g, &v)) init = CALL2(f, init, v); return init; }
+void *nv_gen_find(NvGen *g, void *f) { nv_word v; while (gen_pull(g, &v)) if (CALL1(f, v) & 1) return nv_some(v, g->desc); return NULL; }
+bool nv_gen_any(NvGen *g, void *f) { nv_word v; while (gen_pull(g, &v)) if (CALL1(f, v) & 1) return true; return false; }
+bool nv_gen_all(NvGen *g, void *f) { nv_word v; while (gen_pull(g, &v)) if (!(CALL1(f, v) & 1)) return false; return true; }
+int64_t nv_gen_count(NvGen *g) { nv_word v; int64_t n = 0; while (gen_pull(g, &v)) n++; return n; }

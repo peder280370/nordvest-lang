@@ -87,8 +87,9 @@ Where the implementation departs from the decisions on record:
   Generics    Erased: one compiled copy of each generic function, with type
               descriptors as hidden arguments. Monomorphisation was the plan
               and remains the way to make generic code fast.
-  Sequences   A function that yields runs on its own thread, handing values
-              to its consumer. A state machine would be cheaper.
+  Sequences   A function that yields is a state machine (an LLVM coroutine
+              whose frame is on the collected heap), resumed for each
+              element; the combinators pull from one another (D28).
   Tasks       One operating-system thread per task; no pool.
 
   The previous pipeline (resolve/, typecheck/, codegen/) has been removed.
@@ -153,8 +154,8 @@ M3  Runtime in C. DONE.
     Open: link and run on Windows. The runtime compiles for x86_64 Windows
     with the MinGW headers; no program has been linked or run there.
 
-M4  Functions and generics. DONE, with erased generics and threaded yield.
-    Open: monomorphisation; yield as a state machine.
+M4  Functions and generics. DONE, with erased generics. `yield` is a
+    state machine since 2026-12-26 (D28). Open: monomorphisation.
 
 M5  Modules and a library written in Nordvest. DONE for one LLVM module per
     program.
@@ -397,9 +398,9 @@ M12 Projects and packages
        clumsy. Read it for the places where the code is longer, more
        nested or less direct than what it says, and for each decide
        whether the language or the library should change. The
-       candidates noted so far are D23; the errors and gaps met on the
-       way are section 7. Nothing in D23 is to be implemented before
-       this evaluation and a decision on each item.
+       candidates noted were D23; the errors and gaps met on the
+       way are section 7. DONE 2026-12-26: D23 and D28 are what was
+       decided, and the three packages are rewritten with them.
 
 M13 Compiled packages
     DONE on macOS (2026-12-21, IMPL.txt, TOOLS). A library handed over
@@ -811,9 +812,12 @@ D22 Where a contract can stand. DECIDED and implemented 2026-12-19,
     the arms of a `select`, and names anywhere else, as the contract
     words are words only in their places.
 
-D23 Building and filling collections. PROPOSED 2026-12-20, nothing
-    decided, nothing implemented. To be taken up in the evaluation of
-    the external packages (M12 step 6). A comprehension with several
+D23 Building and filling collections. DECIDED and implemented
+    2026-12-26, all of A to F, with `setAll`, `copy` and `pushAll` as
+    the names, and with them `chunked`, `groupBy`, `minBy`, `maxBy` on
+    arrays and `mapValues` on maps (coll_building). What follows is
+    the proposal of 2026-12-20, for the evaluation of the external
+    packages (M12 step 6). A comprehension with several
     `for` clauses and one filter builds an array from nested loops, and
     arrays have map, flatMap, filter, reduce and forEach. What is
     missing shows where the result is a map, or goes into a collection
@@ -1026,6 +1030,62 @@ D27 Interface files. DECIDED and implemented 2026-12-21. The interface
     prove from). Open, and small: `todo()` in an interface reads as
     "not written yet"; a word of its own would read better.
 
+D28 Sequences and values that may be missing. DECIDED and implemented
+    2026-12-26. The aim: a function reads as what it does, in steps
+    one after another, and not as loops and tests inside one another;
+    what Java has in Stream and Optional. Weighed against what each
+    costs when it runs and in the compiler.
+    - A sequence is pulled from. `Sequence<T>` has the methods of an
+      array under the same names; `map`, `flatMap`, `filter`, `take`,
+      `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate` and
+      `chunked` give a sequence and do nothing until asked;
+      `xs.lazy()` is an array as one. No second vocabulary: what is
+      known of arrays holds. A method a sequence lacks is the array's,
+      on `toArray()`.
+    - `yield` is a state machine: the function is an LLVM coroutine,
+      its frame a block of the collected heap, so that the collector
+      sees what the function holds between two elements and no thread
+      is started. 20 million elements take 0.10 s (release), where a
+      thread for each sequence took 3 µs an element. `yield` must
+      stand in the function itself, not in a lambda inside it.
+    - A sequence costs a call or two an element. That is accepted: the
+      inner loop of numeric code stays a `for`, which is what is
+      vectorised, and nothing about arrays or `for` changed.
+    - After `??` may stand `→ value`, `return`, `break`, `continue` or
+      `throw e`: what to do without a value is said where the value is
+      taken, and the rest of the function is not inside an `if let`.
+      On a Result as on a `T?`.
+    - `a ?|> f(_)` is `f(a)`, or nil when `a` is nil: the pipe of
+      `|>`, at the precedence of `??`. Chosen over methods on `T?`
+      (`opt.map(f)`), which would need lambdas, a closure for each
+      step, and a second meaning of `map`; the pipe is a test and a
+      call.
+    - Arms of a match that are a value and `nil` join to `T?` (F3),
+      and after a `nil:` arm a binding arm has the value, not a `T?`.
+    - A function of the program that returns `int?`, `float?` or
+      `bool?` has a second entry that writes the value to a place of
+      the caller's and returns whether there was one, used where the
+      result is taken apart at once (`??`, `if let`, `guard let`),
+      so no box is allocated: 20 million calls in 0.040 s,
+      from 0.155 s. That is what lets a function give `int?` where it
+      gave -1. The entry is a symbol of its own (`name$into`), so
+      Package.ABI is 2.
+    - std.io: `File.lines()` is a `Sequence<str>`, with `fileLines
+      (path)`, `File.readBytes(count)`, `File.chunks(size)` and
+      `File.writeBytes`.
+    Considered and not taken: a step in an interval (`[0, n[ by 2`;
+    `chunked` and `enumerate` covered the cases met), `while let`
+    (a `for` over a sequence, or `?? break`), methods on `T?` (above),
+    and a sequence that is closed when dropped (F27).
+    What it did to the packages: flate, pdf and pdftext are 26
+    lines shorter (132 written for 158), without the sentinels (-1 for "nowhere", PdfNull for
+    "nothing read") in the parts rewritten, and the `str?`-as-error of
+    inflate, which is `throws str` with `?`. Their tests and proofs
+    pass unchanged, seven PDF files of this machine give the same
+    bytes as before, and the largest takes 0.14 s where it took
+    0.13 s.
+
+
 
 7. OPEN FINDINGS
 --------------------------------------------------------------------------------
@@ -1044,14 +1104,6 @@ F1  A `pure fn` cannot read a top-level `let`, even one that holds
     refuse writes to the elements of a top-level `let` array, or a
     `const` form. Until then a table (the length codes of DEFLATE) keeps
     its users from being pure, and so from `nv prove`.
-F2  Arrays have no method that appends another array. `a = a + b`
-    copies all of `a` each time; the alternative is a loop of `push`.
-    Proposed: `a.pushAll(b)`, with `addAll`, `extend`, `append` in its
-    `aka:`. Part of D23 (item C), to be decided there.
-F3  The arms of a match used as a value must have one type. `Ok(v): v`
-    beside `Err(e): nil` is "expected int, found _?". Decide whether a
-    value and `nil` join to `T?`, or keep it and make the message say
-    to write the type on the `let`.
 F4  A function that shifts bits is skipped by `nv prove` (M10). The
     proofs of flate and pdf sit on arithmetic alone; nothing about
     inflate itself is proved.
@@ -1087,9 +1139,6 @@ F14 The pdf package reads simple fonts as WinAnsiEncoding whatever
 
 Found 2026-12-21, writing the test programs of the experiments in D24:
 
-F15 A quantifier in an interpolation, `"{∑ x ∈ xs: x}"`, is the error
-    "unexpected text of a string; expected an expression": the `:` is
-    taken for something else. Make it work, or say to use a `let`.
 F17 A loop that calls a function, even a small pure one of the same
     file, keeps its bounds checks (`hoistPlan` rules out a loop that
     calls anything) and is not vectorised: 1.35 ns for a pixel where
@@ -1099,12 +1148,42 @@ F18 `nv build --release --contracts own` has no checks: there is no
     build that is optimised and keeps `requires`. A compiled package
     no longer needs it (its code is optimised by the program's
     Clang); a program may still want it.
-F19 CLAUDE.md shows `parseInt(s)?`, but `parseInt` gives an int (0
-    for what is no number) and `?` is refused there.
-F21 A method named without its brackets is the method as a value:
-    `"{s.size}"` prints `<fn>` and compiles. Nearly always a mistake
-    in an interpolation or a `println`; a warning or an error there
-    would catch it (written so in tests/packages/kitapp at first).
+
+Found 2026-12-26, implementing D23 and D28 and rewriting the packages with
+them:
+
+F22 A function that yields is an LLVM coroutine, and the IR ends it with
+    the two-argument `llvm.coro.end` of LLVM 15 to 17, which a newer
+    LLVM upgrades as it reads. Run with Apple Clang 21 only: the
+    conformance programs have not been run on Linux since, and no Clang
+    between 15 and 20 has compiled it.
+F23 A function that yields cannot have `requires` or `ensures` ("a
+    generator cannot have requires or ensures clauses"). `File.chunks`
+    in std.io is therefore a checked function that returns the
+    sequence of a private one. A `requires` could be checked at the
+    call, before the first element.
+F24 A comprehension has no model in Lean, so `nv prove` skips a
+    function that is rewritten with one: `setRemove` in
+    std.collections stays a loop for that reason. The same holds for
+    the methods of a sequence and for `?|>`.
+F25 `by` is reserved (delegation), so a field cannot be called `by`.
+    The error says so, but a second one follows it: "'Scale' cannot be
+    constructed: it is a sealed class".
+F26 A filter does not end an endless sequence: `for (i, n) in
+    naturals().enumerate() if i < 3` never returns, where `take(3)` or
+    `takeWhile` was meant. Written so in examples/iterators.nv at
+    first. `nv guide` now says it; a `for … while cond` form is the
+    construct that would say it in the loop, and is not proposed.
+F27 A sequence over a file (`fileLines`, `File.lines`) that is left
+    before its end keeps the file open until the program ends: nothing
+    runs when a sequence is dropped. Said in the doc comment.
+
+Fixed on 2026-12-26 and listed in IMPL.txt: F2 (`pushAll`), F3 (a value and
+`nil` as arms join to `T?`), F15 (a quantifier in an interpolation), F19
+(the example in CLAUDE.md) and F21 (a method named without its brackets
+where a value is shown is the error method-not-called); `(a, b) = (b, a)`
+was not-assignable though EXAMPLE.txt shows it; and `r ?? → v` on a Result
+gave IR that Clang refused.
 
 Fixed on the day and listed in IMPL.txt, for the record of what the three
 packages turned up: a field named `e` lost to the constant with no error

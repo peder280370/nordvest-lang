@@ -87,7 +87,7 @@ Channels are typed and have a buffer of a given size. `receive()` gives `T?`: `n
 
 Because a waiting call blocks its task and nothing else, functions are not split into synchronous and asynchronous kinds.
 
-Two parts are simpler than they could be. There is no thread pool, so starting a task costs what starting a thread costs. And a function that uses `yield` runs on a thread of its own, handing values to its consumer, where a state machine would be cheaper.
+One part is simpler than it could be: there is no thread pool, so starting a task costs what starting a thread costs. A function that uses `yield` starts no thread. It is compiled as a state machine (an LLVM coroutine) whose frame is a block of the collected heap, and the runtime resumes it for each element; `map`, `filter`, `take` and the other methods of a sequence are small objects that pull from one another.
 
 ## Portability
 

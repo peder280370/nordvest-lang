@@ -257,6 +257,13 @@ class DiagnosticsTest : NvCompilerTestBase() {
         assertEquals("wrong-argument-count" to "'countOnes' takes no argument, but 1 was given", message("print((7).countOnes(1))"))
     }
 
+    @Test fun `a method without its brackets where a value is shown`() {
+        val tank = "class Tank(pub litres: int)\n    pub fn half() → int\n        → litres ÷ 2\n"
+        one("is a method: write `half()` to call it", tank + body("print(\"{Tank(8).half}\")"))
+        one("is a method: write `half()` to call it", tank + body("print(Tank(8).half)"))
+        assertTrue(compileErrors(tank + body("let f = Tank(8).half", "print(f())")).isEmpty())
+    }
+
     @Test fun `a comma between the values of a match arm says to write a bar, and the fix does`() {
         val src = "fn kind(op: str) → str\n    match op\n        \"Td\", \"TD\": → \"move\"\n        _: → \"other\"\nfn main()\n    print(kind(\"Td\"))\n"
         val e = (nv.compiler.Compiler.compile(src, "t.nv") as nv.compiler.CompileResult.Failure).errors.single()

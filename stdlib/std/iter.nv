@@ -91,17 +91,11 @@ pub fn find<T>(seq: [T], pred: (T) → bool) → T?
 
 /** True if pred holds for some element; false for an empty array. */
 pub fn any<T>(seq: [T], pred: (T) → bool) → bool
-    for x in seq
-        if pred(x)
-            → true
-    → false
+    → ∃ x ∈ seq: pred(x)
 
 /** True if pred holds for every element; true for an empty array. */
 pub fn all<T>(seq: [T], pred: (T) → bool) → bool
-    for x in seq
-        if !pred(x)
-            → false
-    → true
+    → ∀ x ∈ seq: pred(x)
 
 /** Combine the elements from the left: f(…f(f(initial, x0), x1)…, xn). */
 pub fn fold<T, U>(seq: [T], initial: U, f: (U, T) → U) → U

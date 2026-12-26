@@ -74,6 +74,7 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
     is IdentExpr -> ident(e, expected)
     is WildcardExpr -> err("'_' is only meaningful in a pattern or on the right of |>", e.span)
     is ParenExpr -> expr(e.inner, expected)
+    is JumpExpr -> { val o = mutableListOf<S>(); stmt(e.stmt, o); XBlock(o, panicX(XStr("unreachable"))) }
     is LambdaExpr -> lambda(e, expected)
     is BinaryExpr -> binaryExpr(e, expected)
     is UnaryExpr -> unary(e, expected)
@@ -112,13 +113,25 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
     }
 }
 
+/**
+ * [x] where its text is wanted, in an interpolation or a `print`. A function has none: `"{s.size}"` is nearly
+ * always a method written without its brackets, and would print `<fn>`.
+ */
+internal fun Elaborator.shown(x: X, e: Expr): X {
+    if (x.ty.head() !is TFn) return x
+    val at = e.span
+    if (e is MemberAccessExpr) throw ElabError("'${e.member}' is a method: write `${e.member}()` to call it and show what it gives", at, code = "method-not-called",
+        fix = nv.compiler.Suggestion("call it: `${e.member}()`", SourceSpan(at.end, at.end), "()"))
+    throw ElabError("this is a function, which has no text to show: call it, or show what it is given", at, code = "method-not-called")
+}
+
 private fun Elaborator.interpolate(e: InterpolatedStringExpr): X {
     var acc: X? = null
     fun add(x: X) { acc = acc?.let { XBin(BinaryOp.PLUS, it, x, TStr, null) } ?: x }
     for (p in e.parts) when (p) {
         is StringTextPart -> if (p.text.isNotEmpty()) add(XStr(unescape(p.text)))
         is StringInterpolationPart -> {
-            val x = expr(p.expr, null)
+            val x = shown(expr(p.expr, null), p.expr)
             val spec = p.formatSpec
             if (spec.isNullOrEmpty()) add(toStr(x))
             else add(whenKnown(x.ty, TStr) { env -> rt("nv_format", TStr, word(x), descOf(x.ty, env), XStr(spec)) })
@@ -221,15 +234,21 @@ internal fun Elaborator.withCopies(list: List<CaptureItem>, build: () -> X): X {
 private fun Elaborator.lambda(e: LambdaExpr, expected: Ty?): X {
     val exp = expected?.head() as? TFn
     val tps = allTypeParams()
-    if (exp != null && exp.params.size != e.params.size && !(e.params.isEmpty() && exp.params.size == 1))
+    // `(a, b) → …` where one tuple is passed takes the tuple apart.
+    val apart = exp != null && exp.params.size == 1 && e.params.size > 1 && e.params.all { it.type == null } &&
+        (exp.params[0].head() as? TTuple)?.items?.size == e.params.size
+    if (exp != null && exp.params.size != e.params.size && !(e.params.isEmpty() && exp.params.size == 1) && !apart)
         err("this lambda takes ${e.params.size} parameter(s), but ${exp.params.size} are expected", e.span)
     val implicitIt = exp != null && e.params.isEmpty() && exp.params.size == 1
-    val params = if (implicitIt) listOf("it" to exp.params[0])
+    val params = if (implicitIt) listOf("it" to exp!!.params[0])
+    else if (apart) listOf("\$tuple" to exp!!.params[0])
     else e.params.mapIndexed { i, p -> p.name to (p.type?.let { resolveType(it, tps) } ?: exp?.params?.getOrNull(i) ?: meta()) }
     val ret: Ty = exp?.ret ?: meta()
     return withCopies(e.captureList) {
         makeClosure(params, ret) {
-            when (val b = e.body) {
+            val parts = mutableListOf<S>()
+            if (apart) destructure(TupleBinding(e.span, e.params.map { it.name }), readVar(lookupVar("\$tuple")!!), false, parts)
+            parts + when (val b = e.body) {
                 is ExprLambdaBody -> {
                     val x = expr(b.expr, if (unresolved(ret) || ret.head() == TUnit) null else ret)
                     when {
@@ -291,7 +310,7 @@ internal fun opSymbol(op: BinaryOp): String = when (op) {
     BinaryOp.MOD -> "%"; BinaryOp.POWER -> "^"; BinaryOp.BIT_AND -> "&"; BinaryOp.BIT_OR -> "|"; BinaryOp.BIT_XOR -> "⊕"
     BinaryOp.LSHIFT -> "<<"; BinaryOp.RSHIFT -> ">>"; BinaryOp.AND -> "and"; BinaryOp.OR -> "or"
     BinaryOp.EQ -> "=="; BinaryOp.NEQ -> "!="; BinaryOp.LT -> "<"; BinaryOp.GT -> ">"; BinaryOp.LEQ -> "<="; BinaryOp.GEQ -> ">="
-    BinaryOp.PIPELINE -> "|>"; BinaryOp.NULL_COALESCE -> "??"
+    BinaryOp.PIPELINE -> "|>"; BinaryOp.NIL_PIPELINE -> "?|>"; BinaryOp.NULL_COALESCE -> "??"
     BinaryOp.IMPLIES -> "⇒"; BinaryOp.ELEM_OF -> "∈"; BinaryOp.NOT_ELEM_OF -> "∉"
 }
 
@@ -323,17 +342,22 @@ private fun fillWildcard(e: Expr, with: Expr): Expr = when (e) {
 
 private fun Elaborator.binaryExpr(e: BinaryExpr, expected: Ty?): X {
     when (e.op) {
-        BinaryOp.PIPELINE -> {
+        BinaryOp.PIPELINE, BinaryOp.NIL_PIPELINE -> {
             val l = expr(e.left, null)
-            return scoped {
+            fun into(value: X, want: Ty?): X = scoped {
                 val name = fresh("\$pipe")
-                val v = declare(name, l.ty, false)
+                val v = declare(name, value.ty, false)
                 val hole = IdentExpr(e.left.span, name)
                 val rhs = if (hasWildcard(e.right)) fillWildcard(e.right, hole)
                 else if (e.right is CallExpr) e.right.let { c -> c.copy(args = listOf(CallArg(null, hole, hole.span)) + c.args) }
                 else CallExpr(e.span, e.right, listOf(CallArg(null, hole, hole.span)), null)
-                XBlock(listOf(SLet(v, l)), expr(rhs, expected))
+                XBlock(listOf(SLet(v, value)), expr(rhs, want))
             }
+            if (e.op == BinaryOp.PIPELINE) return into(l, expected)
+            // `a ?|> f(_)`: nil passes by; a value goes into f, and what f gives is the result (a `T?` either way).
+            if (l.ty.head() !is TNullable) throw ElabError("the left side of `?|>` is ${l.ty.zonk().show()}, which is never nil: write `|>`", e.left.span,
+                code = "may-be-nil".takeIf { false })
+            return safeNavOf(l) { into(it, null) }
         }
         BinaryOp.NULL_COALESCE -> return coalesce(e, expected)
         BinaryOp.AND -> {
@@ -508,14 +532,16 @@ private fun Elaborator.coalesce(e: BinaryExpr, expected: Ty?): X {
         }
         is TResult -> {
             val r = expr(e.right, lt.ok)
-            XBlock(listOf(let), XIf(isErr(t), coerce(r, lt.ok, e.right.span), unword(XLoad(t, 3), lt.ok), lt.ok))
+            if (r.ty.head() == TNever) XBlock(listOf(let, SIf(isErr(t), listOf(SExpr(r)), emptyList())), unword(XLoad(t, 3), lt.ok))
+            else XBlock(listOf(let), XIf(isErr(t), coerce(r, lt.ok, e.right.span), unword(XLoad(t, 3), lt.ok), lt.ok))
         }
         else -> err("the left side of ?? must be nullable, found ${l.ty.zonk().show()}", e.left.span)
     }
 }
 
-internal fun Elaborator.safeNav(recv: Expr, access: (X) -> X): X {
-    val r = expr(recv, null)
+internal fun Elaborator.safeNav(recv: Expr, access: (X) -> X): X = safeNavOf(expr(recv, null), access)
+
+internal fun Elaborator.safeNavOf(r: X, access: (X) -> X): X {
     val inner = (r.ty.head() as? TNullable)?.inner ?: return access(r)
     val (let, t) = temp(r, "opt")
     val (let2, v) = temp(unbox(t, inner), "some")
@@ -749,25 +775,30 @@ private fun Elaborator.comprehension(e: ListComprehensionExpr, expected: Ty?): X
         if (e.generators.size > 1 || e.guard != null) err("a par comprehension has one generator and no filter", g.span)
         return parMap(g.iterable as ParExpr, g.binding, (expected?.head() as? TArray)?.elem) { expr(e.body, null) }
     }
-    val elem: Ty = (expected?.head() as? TArray)?.elem ?: meta()
-    val ty = TArray(elem)
+    val asMap = expected?.head() as? TMap
+    val elem: Ty = if (e.key != null) asMap?.value ?: meta() else (expected?.head() as? TArray)?.elem ?: meta()
+    val keyTy: Ty = asMap?.key ?: meta()
+    val ty = if (e.key != null) TMap(keyTy, elem) else TArray(elem)
     val acc = Var(fresh("\$acc"), ty, false)
+    fun typed(x: Expr, want: Ty): X {
+        val v = expr(x, if (unresolved(want)) null else want)
+        if (unresolved(want)) unify(want, v.ty)
+        return copyIfStruct(coerce(v, want, x.span))
+    }
+    fun put(): List<S> {
+        // A key that comes again takes the later value, as it does in a map literal.
+        if (e.key != null) { val k = typed(e.key, keyTy); return listOf(SExpr(rt("nv_map_set", TUnit, XLocal(acc), word(k), word(typed(e.body, elem))))) }
+        return listOf(SExpr(rt("nv_array_push", TUnit, XLocal(acc), word(typed(e.body, elem)))))
+    }
+    // Each filter is evaluated inside the loop it follows; the last one inside the innermost, before the body.
     fun gen(i: Int): List<S> {
-        if (i < e.generators.size) { val g = e.generators[i]; return forLoop(g.binding, g.iterable, null, g.span) { gen(i + 1) } }
-        val x = expr(e.body, if (unresolved(elem)) null else elem)
-        if (unresolved(elem)) unify(elem, x.ty)
-        val push = SExpr(rt("nv_array_push", TUnit, XLocal(acc), word(copyIfStruct(coerce(x, elem, e.body.span)))))
-        return listOf(push)
+        if (i == e.generators.size) return e.guard?.let { g -> val c = cond(g); listOf(SIf(c, put(), emptyList())) } ?: put()
+        val g = e.generators[i]
+        return forLoop(g.binding, g.iterable, null, g.span) { g.guard?.let { f -> val c = cond(f); listOf(SIf(c, gen(i + 1), emptyList())) } ?: gen(i + 1) }
     }
-    // The guard is evaluated inside the innermost loop, before the body.
-    fun genGuarded(i: Int): List<S> {
-        if (i < e.generators.size) { val g = e.generators[i]; return forLoop(g.binding, g.iterable, null, g.span) { genGuarded(i + 1) } }
-        val g = e.guard ?: return gen(i)
-        val c = cond(g)
-        return listOf(SIf(c, gen(i), emptyList()))
-    }
-    val loops = genGuarded(0)
-    return XBlock(listOf<S>(SLet(acc, rt("nv_array_new", ty, comprehensionSize(e), descOf(elem)))) + loops, XLocal(acc))
+    val loops = gen(0)
+    val made = if (e.key != null) rt("nv_map_make", ty, descOf(keyTy), descOf(elem)) else rt("nv_array_new", ty, comprehensionSize(e), descOf(elem))
+    return XBlock(listOf<S>(SLet(acc, made)) + loops, XLocal(acc))
 }
 
 /**
@@ -782,7 +813,7 @@ private fun Elaborator.comprehensionSize(e: ListComprehensionExpr): X {
         is BinaryExpr -> x.op in setOf(BinaryOp.PLUS, BinaryOp.MINUS, BinaryOp.STAR) && simple(x.left) && simple(x.right)
         else -> false
     }
-    if (e.generators.size != 1 || e.guard != null) return XInt(0)
+    if (e.generators.size != 1 || e.guard != null || e.key != null) return XInt(0)
     val it = e.generators[0].iterable.let { if (it is ArrayLiteralExpr && it.elements.size == 2) RangeExpr(it.span, RangeKind.CLOSED, it.elements[0], it.elements[1]) else it }
     if (it !is RangeExpr || !simple(it.start) || !simple(it.end)) return XInt(0)
     val open = (if (it.kind == RangeKind.OPEN || it.kind == RangeKind.HALF_OPEN_LEFT) 1 else 0) + (if (it.kind == RangeKind.OPEN || it.kind == RangeKind.HALF_OPEN_RIGHT) 1 else 0)

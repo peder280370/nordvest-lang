@@ -1130,6 +1130,18 @@ class Elaborator(
      * that does not apply; the caller then goes the ordinary way.
      */
     internal fun taken(x: X): Taken? {
+        if (x is XCall) {
+            // A function of the program: it must itself say `T?` of such a type, since that decides how it is emitted.
+            val f = x.fn
+            val inner = (f.ret.head() as? TNullable)?.inner ?: return null
+            if (x.slot != null || f.external || f.cSymbol != null || f.isAbstract || f.isSequence || unresolved(inner) || inner.head() is TNullable ||
+                inner.head() is TParam || optKind(inner) != Opt.BOXED) return null
+            f.into = true
+            val slot = Var(fresh("\$slot"), TWord, true)
+            val has = Var(fresh("\$has"), TBool, false)
+            val call = XCall(f, x.args, TBool).also { it.slot = XAddr(slot) }
+            return Taken(listOf(SLet(slot, XInt(0, TWord)), SLet(has, call)), XLocal(has), unword(XLocal(slot), inner))
+        }
         val call = x as? XRt ?: return null
         val inner = (call.ty.head() as? TNullable)?.inner ?: return null
         if (call.name !in INTO || unresolved(inner) || optKind(inner) != Opt.BOXED || inner.head() is TNullable) return null

@@ -318,9 +318,15 @@ LambdaExpr    <- '(' <_> <LambdaParams> <_> ')' <_> ('→' / '->') <_> <Expr>
 LambdaParams  <- <LambdaParam> (<_> ',' <_> <LambdaParam>)*
                /                                           # zero params: ()
 LambdaParam   <- <Ident> (<_> ':' <_> <Type>)?           # type annotation optional
+# Several names for a function of one tuple take the tuple apart: pairs.map((a, b) → a + b)
 
 # Pipeline operator |>  — left-associative
 PipelineExpr  <- <ImpliesExpr> (<_> '|>' <_> <ImpliesExpr>)*
+
+# Looser than a comparison, tighter than `¬` and `∧`: `a ?? b`, and `a ?|> f(_)`, which is f(a) or nil
+# when a is nil. After `??` may stand a jump instead of a value.
+NilExpr       <- <CompareExpr> (<_> '??' <_> (<Jump> / <CompareExpr>) / <_> '?|>' <_> <CompareExpr>)*
+Jump          <- ('→' / '->' / 'return') (<_> <Expr>)? / 'break' / 'continue' / 'throw' <_> <Expr>
 
 # Implication: right-associative, false only when the left holds and the right does not
 ImpliesExpr   <- <OrExpr> (<_> ('⇒' / '==>') <_> <ImpliesExpr>)?
@@ -435,10 +441,11 @@ RangeExpr     <- '[' <_> <Expr> <_> ',' <_> <Expr> <_> ']'   # closed  [a, b]
 
 # List comprehension: [expr for x in collection if pred]
 # Also accepts ∈ in place of 'in'
-ListComprehension <- '[' <_> <Expr>
-                     (<_> 'for' <_> <Binding> (<_> ('in' / '∈') <_>) <Expr>)+
-                     (<_> 'par')?                 # evaluate elements in parallel
-                     (<_> 'if' <_> <Expr>)?
+# With `key: value` in front it builds a map. Each `for` may have its own filter.
+ListComprehension <- '[' <_> <Expr> (<_> ':' <_> <Expr>)?
+                     (<_> 'for' <_> <Binding> (<_> ('in' / '∈') <_>) <Expr>
+                      (<_> 'par')?                # evaluate elements in parallel
+                      (<_> 'if' <_> <Expr>)?)+
                      <_> ']'
 
 Binding       <- '(' <_> <Ident> (<_> ',' <_> <Ident>)+ <_> ')'   # tuple destructuring
@@ -567,6 +574,7 @@ GuardLetBinding <- 'guard' <_> 'let' <_> <Ident> (<_> ':' <_> <Type>)? <_> '=' <
 # For loop with optional label
 ForStmt       <- ('@' <Ident> <_>)? 'for' <_> <ForBinding> <_> ('in' / '∈') <_> <Expr>
                  (<_> 'par')?                     # parallel loop
+                 (<_> 'if' <_> <Expr>)?           # only the elements for which it holds
                  <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
 
 ForBinding    <- '(' <_> <Ident> (<_> ',' <_> <Ident>)+ <_> ')'   # tuple destructuring

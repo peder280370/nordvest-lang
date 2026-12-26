@@ -1,0 +1,106 @@
+// A value that may be missing, handled where it is used, without a sentinel and without nesting.
+fn half(x: int) → int?
+    → if x % 2 == 0 then x ÷ 2 else nil
+
+fn digit(c: char) → int?
+    if c.isDigit()
+        → c.toInt() - 48
+    → nil
+
+fn label(n: int) → str
+    → "#{n}"
+
+fn square(n: int) → int
+    → n * n
+
+// `?? →` leaves when there is nothing: no `if x == nil` around the rest.
+fn quarter(x: int) → int?
+    let h = half(x) ?? → nil
+    → half(h)
+
+fn describe(x: int) → str
+    let h = half(x) ?? → "odd"
+    → "half is {h}"
+
+fn firstOdd(xs: [int]) → int
+    for x in xs
+        let h = half(x) ?? break
+        if h > 100
+            → -1
+    → 0
+
+fn sumOfHalves(xs: [int]) → int
+    var total = 0
+    for x in xs
+        total += half(x) ?? continue
+    → total
+
+fn mustHalve(x: int) throws str → int
+    → half(x) ?? throw "{x} is odd"
+
+fn check(x: int)
+    let h = half(x) ?? return
+    print("checked {h}")
+
+// The number a run of digits spells; nil if one of them is no digit.
+fn number(text: str) → int?
+    var n = 0
+    for c in text
+        n = n * 10 + (digit(c) ?? → nil)
+    → n
+
+fn kind(x: int?) → str
+    match x
+        nil: → "nothing"
+        0: → "zero"
+        n: → "number {n + 1}"
+
+fn main()
+    print("{quarter(12)} {quarter(6)} {quarter(5)}")
+    print("{describe(8)}, {describe(7)}")
+    print("{firstOdd([2, 4, 5, 400])} {sumOfHalves([2, 3, 4, 5, 6])}")
+    print("{mustHalve(10)} {mustHalve(3)}")
+    check(3)
+    check(4)
+    print("{number("1024")} {number("10x4")}")
+
+    // `?|>` passes nil by and hands a value on.
+    print("{half(8) ?|> square(_)} {half(7) ?|> square(_)}")
+    print("{half(8) ?|> half(_) ?|> half(_)} {half(8) ?|> label(_) ?? "none"}")
+    let words = ["a": "apple"]
+    print("{words["a"] ?|> _.toUpper() ?? "?"} {words["b"] ?|> _.toUpper() ?? "?"}")
+
+    // After a `nil:` arm the other arms have the value itself.
+    print("{kind(nil)} {kind(0)} {kind(41)}")
+    let maybe: int? = 5
+    match maybe
+        nil: print("none")
+        _: print("{maybe + 1}")
+
+    // An arm that gives nil beside one that gives a value: the match is a `T?`.
+    let r: Result<int> = Ok(3)
+    let v = match r
+        Ok(n): n
+        Err(e): nil
+    print("{v} {v ?? 0}")
+
+    // if let and guard let take the result apart the same way.
+    if let h = half(10)
+        print("{h}")
+    var count = 0
+    for i in [0, 1000[
+        if let h = half(i)
+            count += h
+    print("{count}")
+
+    // `??` on a Result leaves the same way, and a jump may stand in an `if` expression.
+    print("{orZero(Ok(4))} {orZero(Err("no"))} {pick(true)} {pick(false)}")
+
+fn orZero(r: Result<int>) → int
+    let v = r ?? → 0
+    → v * 2
+
+fn pick(first: bool) → str
+    let none: str? = nil
+    let s = if first then "first" else none ?? → "left"
+    → s

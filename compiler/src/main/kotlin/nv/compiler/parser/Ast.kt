@@ -326,6 +326,8 @@ data class InterpolatedStringExpr(override val span: SourceSpan, val parts: List
 data class IdentExpr(override val span: SourceSpan, val name: String) : Expr()
 data class WildcardExpr(override val span: SourceSpan) : Expr()
 data class ParenExpr(override val span: SourceSpan, val inner: Expr) : Expr()
+/** Leaving instead of giving a value, on the right of `??`: `x ?? → nil`, `?? return`, `?? break`, `?? continue`, `?? throw e`. */
+data class JumpExpr(override val span: SourceSpan, val stmt: Stmt) : Expr()
 
 // Lambda
 data class LambdaParam(val name: String, val type: TypeNode?, val span: SourceSpan)
@@ -346,6 +348,8 @@ enum class BinaryOp {
     /** `x ∈ xs` and `x ∉ xs` as conditions. */
     ELEM_OF, NOT_ELEM_OF,
     PIPELINE,
+    /** `a ?|> f(_)`: nil if `a` is nil, else `f` of the value in it. */
+    NIL_PIPELINE,
     NULL_COALESCE,
 }
 
@@ -389,12 +393,15 @@ enum class RangeKind { CLOSED, HALF_OPEN_LEFT, OPEN, HALF_OPEN_RIGHT }
 data class RangeExpr(override val span: SourceSpan, val kind: RangeKind, val start: Expr, val end: Expr) : Expr()
 
 // Comprehension
-data class ComprehensionGenerator(val binding: Binding, val iterable: Expr, val span: SourceSpan)
+/** One `for x in xs` of a comprehension; [guard] is an `if` that stands before the next `for`. */
+data class ComprehensionGenerator(val binding: Binding, val iterable: Expr, val span: SourceSpan, val guard: Expr? = null)
+/** `[body for … if guard]`, which builds an array, or with a [key], `[key: body for …]`, a map. */
 data class ListComprehensionExpr(
     override val span: SourceSpan,
     val body: Expr,
     val generators: List<ComprehensionGenerator>,
     val guard: Expr?,
+    val key: Expr? = null,
 ) : Expr()
 
 // Quantifiers
@@ -468,7 +475,12 @@ data class ForStmt(
     val body: List<Stmt>,
     /** `invariant` lines that open the body: they hold before each iteration and after the last. */
     val invariants: List<Contract> = emptyList(),
-) : Stmt()
+    /** `for x in xs if cond`: the body runs for the elements the condition holds for. */
+    val guard: Expr? = null,
+) : Stmt() {
+    /** The same loop with its filter written as an `if` around the body. */
+    fun plain(): ForStmt = if (guard == null) this else copy(guard = null, body = listOf(IfStmt(guard.span, null, guard, body, emptyList(), null)))
+}
 
 data class WhileStmt(
     override val span: SourceSpan,

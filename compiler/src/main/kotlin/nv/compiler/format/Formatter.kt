@@ -622,7 +622,7 @@ class Formatter(private val asciiMode: Boolean = false) {
             }
             is ForStmt -> {
                 val label = stmt.label?.let { "@$it " } ?: ""
-                appendIndented("${label}for ${formatBinding(stmt.binding)} in ${formatExpr(stmt.iterable)}")
+                appendIndented("${label}for ${formatBinding(stmt.binding)} in ${formatExpr(stmt.iterable)}${stmt.guard?.let { " if ${formatExpr(it)}" } ?: ""}")
                 indentLevel++
                 for (c in stmt.invariants) { comments(c.span.start.line); appendIndented("invariant ${formatExpr(c.condition)}") }
                 for (s in stmt.body) formatStmt(s)
@@ -873,6 +873,13 @@ class Formatter(private val asciiMode: Boolean = false) {
         is IdentExpr    -> expr.name
         is WildcardExpr -> "_"
         is ParenExpr    -> "(${formatExpr(expr.inner)})"
+        is JumpExpr     -> when (val j = expr.stmt) {
+            is ReturnStmt -> j.value?.let { "${sym(TokenKind.ARROW)} ${formatExpr(it)}" } ?: "return"
+            is BreakStmt -> "break" + (j.label?.let { " @$it" } ?: "")
+            is ContinueStmt -> "continue" + (j.label?.let { " @$it" } ?: "")
+            is ThrowStmt -> "throw ${formatExpr(j.expr)}"
+            else -> error("not a jump")
+        }
 
         is InterpolatedStringExpr -> {
             val parts = expr.parts.joinToString("") { part ->
@@ -953,11 +960,12 @@ class Formatter(private val asciiMode: Boolean = false) {
         }
 
         is ListComprehensionExpr -> {
-            val gens = expr.generators.joinToString(", ") { g ->
-                "${formatBinding(g.binding)} in ${formatExpr(g.iterable)}"
+            val gens = expr.generators.joinToString(" ") { g ->
+                "for ${formatBinding(g.binding)} in ${formatExpr(g.iterable)}${g.guard?.let { " if ${formatExpr(it)}" } ?: ""}"
             }
             val guard = expr.guard?.let { " if ${formatExpr(it)}" } ?: ""
-            "[${formatExpr(expr.body)} for ${gens}${guard}]"
+            val key = expr.key?.let { "${formatExpr(it)}: " } ?: ""
+            "[$key${formatExpr(expr.body)} ${gens}${guard}]"
         }
 
         is QuantifierExpr -> {
@@ -1036,7 +1044,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         BinaryOp.AND           -> 2
         BinaryOp.EQ, BinaryOp.NEQ, BinaryOp.LT, BinaryOp.GT,
         BinaryOp.LEQ, BinaryOp.GEQ, BinaryOp.ELEM_OF, BinaryOp.NOT_ELEM_OF -> 3
-        BinaryOp.NULL_COALESCE -> 4
+        BinaryOp.NULL_COALESCE, BinaryOp.NIL_PIPELINE -> 4
         BinaryOp.BIT_OR        -> 5
         BinaryOp.BIT_XOR       -> 6
         BinaryOp.BIT_AND       -> 7
@@ -1072,6 +1080,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         BinaryOp.LEQ      -> leq()
         BinaryOp.GEQ      -> geq()
         BinaryOp.PIPELINE -> "|>"
+        BinaryOp.NIL_PIPELINE -> "?|>"
         BinaryOp.NULL_COALESCE -> "??"
     }
 

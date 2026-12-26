@@ -101,13 +101,12 @@ Each is designed afresh as classes in the style of the existing library, with do
 
 ## Where the implementation departs from the plan
 
-Four decisions on record were not followed, each for a reason given in `PLAN.txt` section 3 or a decision record.
+Three decisions on record were not followed, each for a reason given in `PLAN.txt` section 3 or a decision record.
 
 | Planned | Built | Why |
 |---|---|---|
 | Reference counting ([ADR-001](decisions/ADR-001-memory-management.md)) | A tracing garbage collector ([ADR-004](decisions/ADR-004-garbage-collection.md)) | Counting meant retain and release around every expression and in about 250 runtime functions, where a mistake is a use-after-free. Cycles would still leak. |
 | Monomorphised generics | Erased generics with type descriptors | Simpler. Monomorphisation remains the way to make generic code fast. |
-| `yield` as a state machine | A generator runs on its own thread | Simpler. A state machine would be cheaper. |
 | Structs on the stack | Heap objects with copy-on-assignment | One representation per type. |
 
 ## What Nordvest is not aiming for

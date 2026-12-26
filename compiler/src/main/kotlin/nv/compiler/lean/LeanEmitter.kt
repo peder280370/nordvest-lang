@@ -459,7 +459,7 @@ internal class LeanEmitter(
                 }
             }
             BinaryOp.NULL_COALESCE -> Out("${atom(ex(e.left))}.getD ${atom(value(e.right))}", APP)
-            BinaryOp.PIPELINE -> no("'|>' has no model in Lean yet", e.span)
+            BinaryOp.PIPELINE, BinaryOp.NIL_PIPELINE -> no("'|>' has no model in Lean yet", e.span)
             else -> no("bit operations have no model in Lean yet", e.span)
         }
     }
@@ -1696,7 +1696,7 @@ internal class LeanEmitter(
                 o
             }
             is WhileStmt -> whileLoop(s, depth)
-            is ForStmt -> forLoop(s, depth)
+            is ForStmt -> forLoop(s.plain(), depth)
             else -> no("this statement has no model in Lean yet", s.span)
         }
     }

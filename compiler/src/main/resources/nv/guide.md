@@ -44,6 +44,9 @@ a different result.
 | `this` | `self`, and inside a class a bare field or method name is enough |
 | `try` / `catch` / `finally` | There is none. A function returns `Result<T>` (or is declared `throws E`); `match` handles both outcomes, `?` passes an error up, `defer` runs on the way out |
 | Calling a function and ignoring its error | A `Result` that is dropped is a compile error. `_ = f()` discards one on purpose |
+| `if (x == null) return d;` before using `x` | `let v = x ?? → d`: after `??` may stand `→ value`, `return`, `break`, `continue` or `throw e` |
+| `x.stream().filter(…).map(…)`, `iter()`, a generator | Arrays have `map`, `filter` and the rest, and build a new array at each step. `xs.lazy()` and a function that `yield`s give a `Sequence<T>`, with the same methods, that makes an element only when it is asked for |
+| `x.half` meaning the method's result | `x.half()`. Without the brackets it is the method as a value; shown in a string or printed, that is the error `method-not-called` |
 | `raise NotImplementedError`, `unimplemented!()`, `TODO()` | `todo()`: any type, panics if reached, listed by `nv check` |
 
 Every symbol has an ASCII spelling, and `nv fmt` turns it into the symbol:
@@ -211,6 +214,91 @@ true
 no {interpolation} here
 ```
 
+Collections are built and filled without a loop of statements where one
+expression says it:
+
+```nv
+fn main()
+    let words = ["pear", "fig", "apple", "kiwi"]
+    print([w: w.length for w in words if w.length > 3])     // a comprehension that builds a map
+    print([(a, b) for a in [1, 3] if a ≠ 2 for b in [a, 3] if b > a])
+    for (i, w) in words.enumerate() if w.length == 4        // a for with a filter
+        print("{i} {w}")
+    print(words.groupBy(w → w.length))
+    print(words.maxBy(w → w.length) ?? "none")
+    print([("a", 1), ("b", 2)].map((name, n) → "{name}{n}"))  // a lambda takes a tuple apart
+    print([1, 2, 3, 4, 5].chunked(2))
+
+    var all = [1, 2]
+    all.pushAll([3, 4])                                     // not `all = all + more`, which copies
+    let ages = ["Ada": 36]
+    let more = ages.copy()
+    more.setAll(["Bo": 41, "Ada": 37])
+    print("{all} {ages} {more.mapValues(a → a + 1)}")
+```
+
+```output
+["pear": 4, "apple": 5, "kiwi": 4]
+[(1, 2), (1, 3)]
+0 pear
+3 kiwi
+[4: ["pear", "kiwi"], 3: ["fig"], 5: ["apple"]]
+apple
+["a1", "b2"]
+[[1, 2], [3, 4], [5]]
+[1, 2, 3, 4] ["Ada": 36] ["Ada": 38, "Bo": 42]
+```
+
+## Sequences
+
+A `Sequence<T>` gives its elements one at a time, and each is made when it is
+asked for. A function that returns one and contains `yield` runs as far as the
+next `yield` for each element. `map`, `flatMap`, `filter`, `take`, `drop`,
+`takeWhile`, `dropWhile`, `zip`, `enumerate` and `chunked` give another
+sequence and do no work yet; `toArray`, `forEach`, `reduce`, `find`, `any`,
+`all`, `count`, `first`, `next` and a `for` loop ask for elements.
+
+```nv
+fn squares() → Sequence<int>
+    var n = 1
+    while true                      // endless: only what is asked for is made
+        yield n * n
+        n += 1
+
+fn main()
+    print(squares().take(5).toArray())
+    print(squares().filter(n → n % 2 == 0).map(n → n ÷ 2).take(3).toArray())
+    print(squares().takeWhile(n → n < 50).count())
+    print(squares().find(n → n > 200) ?? 0)
+    for (i, n) in squares().drop(10).take(2).enumerate()
+        print("{i}: {n}")
+
+    // An array as a sequence: the chain stops at the first match instead of mapping every element.
+    let words = ["fig", "apple", "kiwi", "banana"]
+    print(words.lazy().map(w → w.upper()).find(w → w.length > 3) ?? "none")
+
+    let rest = words.lazy()         // next() takes one element, nil when there are no more
+    print("{rest.next()} {rest.count()}")
+```
+
+```output
+[1, 4, 9, 16, 25]
+[2, 8, 18]
+7
+225
+0: 121
+1: 144
+APPLE
+fig 3
+```
+
+A sequence is used once: what has been taken is gone. A filter does not end
+an endless one (`for n in squares() if n < 50` never returns): `take` and
+`takeWhile` do. An element costs a call
+or two more than in a loop, so the innermost loop over numbers stays a `for`.
+The lines of a file come the same way: `for line in fileLines(path)`, or
+`file.lines()` and `file.chunks(size)` on an open `File` (`nv api io`).
+
 ## Mathematical notation
 
 ```nv
@@ -264,6 +352,48 @@ true
 A `T?` cannot be used as a `T`: the compiler requires `??`, `?.`, `if let`,
 `guard let` or a `match` with a `nil:` arm first. `x!` unwraps and panics on
 nil.
+
+What to do when there is no value can be said where the value is taken, which
+keeps the rest of the function out of an `if`:
+
+```nv
+fn port(text: str) → int
+    let n = text.toInt() ?? → 80            // leave the function when there is no value
+    → if n ∈ [1, 65535] then n else 80
+
+fn total(words: [str]) → int
+    var sum = 0
+    for w in words
+        sum += w.toInt() ?? continue        // or the loop: `break`, `continue`
+    → sum
+
+fn parse(text: str) throws str → int
+    → text.toInt() ?? throw "not a number: {text}"
+
+fn half(n: int) → int?
+    → if n % 2 == 0 then n ÷ 2 else nil
+
+fn main()
+    print("{port("8080")} {port("http")} {total(["1", "x", "3"])}")
+    print("{parse("12")} {parse("twelve")}")
+    // `?|>` passes a value on to the next step and a nil past it; `_` is the value.
+    print("{"10".toInt() ?|> half(_) ?|> _ + 1}")
+    print("{"7".toInt() ?|> half(_) ?|> _ + 1 ?? 0}")
+    let size = match parse("x")             // a value in one arm and nil in another: an int?
+        Ok(n): n
+        Err(e): nil
+    match size
+        nil: print("no size")
+        n: print(n + 1)                     // after the nil arm, n is an int
+```
+
+```output
+8080 80 4
+Ok(12) Err("not a number: twelve")
+6
+0
+no size
+```
 
 ## Errors are values
 

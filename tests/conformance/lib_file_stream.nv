@@ -1,0 +1,38 @@
+// A file read a line or a piece at a time, as a sequence.
+import std.io
+import std.fs
+import std.bytes
+
+fn main()
+    let path = "nv_conformance_stream.txt"
+    if let out = File.create(path)
+        for i in [1, 6]
+            out.writeln("line {i}")
+        out.close()
+
+    // Lines come when they are asked for, and the combinators of a sequence apply.
+    for line in fileLines(path).filter(l → l.endsWith("2") ∨ l.endsWith("5"))
+        print(line)
+    print("{fileLines(path).map(l → l.length).sum()} {fileLines(path).count()}")
+    print("{fileLines(path).drop(4).toArray()}")
+    print("{fileLines("{path}.missing").count()}")
+
+    if let f = File.open(path)
+        print("{f.lines().take(2).toArray()}")
+        // What was not asked for has not been read.
+        print("{f.readLine()}")
+        f.close()
+
+    // Bytes in pieces.
+    let bin = "{path}.bin"
+    if let out = File.create(bin)
+        print("{out.writeBytes(Bytes.of([i % 256 for i in [0, 1000[]))}")
+        out.close()
+    if let f = File.open(bin)
+        print("{f.readBytes(3)?.toArray()}")
+        let sizes = f.chunks(400).map(piece → piece.length).toArray()
+        print("{sizes}")
+        print("{f.readBytes(1)}")
+        f.close()
+    rm(path)
+    rm(bin)

@@ -49,6 +49,8 @@ object VsCode {
         fun bracket(open: String, close: String) = mapOf("begin" to open, "end" to """$close|(?=$)""", "patterns" to nested)
         // Directly in an interpolation, and not inside a bracket there, a colon starts a format: text up to the `}`.
         val format = mapOf("match" to """(:)([^}"]*)""", "captures" to mapOf("2" to named("string.unquoted.format")))
+        // Unless it is a quantifier's: from `∈` or the word `in` to the next colon is the range of one (`rangesBefore` in the lexer).
+        val range = mapOf("begin" to """∈|(?<= )in(?= )""", "end" to """:|(?=[}"]|$)""", "patterns" to nested)
         val constants = Symbols.all.filter { it.kind == TokenKind.CONST_PI || it.kind == TokenKind.CONST_INF }
         val quantifiers = Symbols.all.filter { it.kind in setOf(TokenKind.FORALL, TokenKind.EXISTS, TokenKind.SUM, TokenKind.PRODUCT) }
         val operators = Symbols.all.filter { it !in constants && it !in quantifiers }.map { it.text } + Symbols.operators.keys
@@ -93,7 +95,7 @@ object VsCode {
                                 "beginCaptures" to mapOf("0" to named("punctuation.definition.template-expression.begin")),
                                 "endCaptures" to interpolationEnd,
                                 "contentName" to scope("meta.embedded.line"),
-                                "patterns" to listOf(format) + nested,
+                                "patterns" to listOf(range, format) + nested,
                             ),
                         ),
                     ),

@@ -233,7 +233,7 @@ class Package(val root: File, val name: String, val version: String, val entry: 
          * arrays and `T?`, the runtime's functions, how symbols are named. A package says the
          * number it was built with and `nv` refuses another. Raise it with any such change.
          */
-        const val ABI = 1
+        const val ABI = 2
         /** The machine this compiler runs on, as a compiled package names the one it is for: `macos-arm64`. */
         /** The machines a package with code of its own for each is written for. */
         val TARGETS = listOf("macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64", "windows-arm64", "windows-x86_64")

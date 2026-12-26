@@ -90,7 +90,30 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
      * `]` for an interval opened on the left, as in `]a, b]`. Each entry counts the commas
      * seen directly inside it, which is how the closing `[` of `[a, b[` is recognised.
      */
-    private class Bracket(val kind: Char) { var commas = 0 }
+    private class Bracket(val kind: Char) { var commas = 0; var colons = 0 }
+
+    /**
+     * How many times `∈` or the word `in` stands directly inside the interpolation before the `:` at [colon].
+     * Each is the range of a quantifier, whose `:` is then its own and does not start a format specifier:
+     * `"{∑ x ∈ xs: x}"`, and with a format after it `"{∑ x ∈ xs: x:5}"`.
+     */
+    private fun rangesBefore(colon: Int): Int {
+        var depth = 0
+        var found = 0
+        var i = colon - 1
+        while (i >= 0) {
+            when (src[i]) {
+                ')', ']', '}' -> depth++
+                '(', '[' -> depth--                 // an interval may close with `[`, so the count can only say "not inside"
+                '{' -> if (depth <= 0) return found else depth--
+                '\n', '"' -> return found
+                '∈' -> if (depth <= 0) found++
+                'n' -> if (depth <= 0 && i >= 2 && src[i - 1] == 'i' && src[i - 2] == ' ' && i + 1 < len && src[i + 1] == ' ') found++
+            }
+            i--
+        }
+        return found
+    }
     private val brackets = ArrayDeque<Bracket>()
     private fun open(kind: Char) { bracketDepth++; brackets.addLast(Bracket(kind)) }
     private fun close() { bracketDepth--; if (brackets.isNotEmpty()) brackets.removeLast() }
@@ -810,7 +833,9 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
                 advance()
                 val colon = Token(TokenKind.COLON, ":", span(start))
                 // Directly inside an interpolation, `:` starts a format specifier: raw text up to `}`.
-                if (currentMode == LexMode.INTERP && brackets.lastOrNull()?.kind == 'I') {
+                val quantifiers = currentMode == LexMode.INTERP && brackets.lastOrNull()?.kind == 'I' && rangesBefore(pos - 1) > brackets.last().colons
+                if (quantifiers) brackets.last().colons++
+                if (currentMode == LexMode.INTERP && brackets.lastOrNull()?.kind == 'I' && !quantifiers) {
                     val specStart = location()
                     val sb = StringBuilder()
                     while (pos < len && src[pos] != '}' && src[pos] != '"' && src[pos] != '\n') { sb.append(src[pos]); advance() }
@@ -894,6 +919,7 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
             '?' -> when {
                 peek(1) == '.' -> { advance(); advance(); Token(TokenKind.DOT_QUEST, "?.", span(start)) }
                 peek(1) == '?' -> { advance(); advance(); Token(TokenKind.NULL_COALESCE, "??", span(start)) }
+                peek(1) == '|' && peek(2) == '>' -> { advance(); advance(); advance(); Token(TokenKind.NIL_PIPELINE, "?|>", span(start)) }
                 else -> { advance(); Token(TokenKind.QUEST, "?", span(start)) }
             }
 

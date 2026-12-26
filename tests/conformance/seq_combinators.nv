@@ -1,0 +1,60 @@
+// Sequences are lazy: nothing runs until a value is asked for, and no more than is asked for.
+fn naturals() → Sequence<int>
+    var i = 0
+    while true
+        yield i
+        i += 1
+
+fn fibonacci() → Sequence<int>
+    var a = 0
+    var b = 1
+    while true
+        yield a
+        let next = a + b
+        a = b
+        b = next
+
+fn loud(n: int) → Sequence<int>
+    for i in [0, n[
+        print("  made {i}")
+        yield i
+
+fn words() → Sequence<str>
+    yield "alpha"
+    yield "beta"
+    defer print("  words is done")
+    yield "gamma"
+
+fn main()
+    print("{fibonacci().take(10).toArray()}")
+    print("{naturals().filter(n → n % 2 == 0).map(n → n * n).take(5).toArray()}")
+    print("{naturals().drop(3).takeWhile(n → n < 7).toArray()}")
+    print("{naturals().dropWhile(n → n < 4).take(2).toArray()}")
+    print("{naturals().take(3).flatMap(n → [n, n * 10]).toArray()}")
+    print("{naturals().take(7).chunked(3).toArray()}")
+    print("{words().zip(naturals()).toArray()}")
+    for (i, w) in words().enumerate()
+        print("{i}: {w}")
+
+    // What gives one value stops as soon as it has it.
+    print("{naturals().find(n → n * n > 50)}")
+    print("{naturals().map(n → n * 3).first(n → n > 10)}")
+    print("{naturals().any(n → n == 4)} {naturals().take(5).all(n → n < 5)}")
+    print("{naturals().take(5).reduce(0, (a, b) → a + b)} {naturals().take(5).sum()} {naturals().take(4).count()}")
+    print("{words().map(w → w.toUpper()).join(", ")}")
+    print("{words().first()} {words().drop(9).first()}")
+
+    // Only what is used is made.
+    print("pipeline built")
+    let firstBig = loud(100).map(n → n * 2).filter(n → n > 2).first()
+    print("{firstBig}")
+
+    // An array as a sequence, and a sequence in a comprehension and a quantifier.
+    print("{[5, 6, 7, 8].lazy().filter(n → n > 5).first()}")
+    let sum = ∑ n ∈ naturals().take(4): n
+    print("{[n * 2 for n in naturals().take(4)]} {sum}")
+    naturals().take(2).forEach(n → print("each {n}"))
+    var total = 0
+    for n in naturals().take(100000)
+        total += n
+    print("{total}")

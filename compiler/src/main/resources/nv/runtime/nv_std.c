@@ -358,6 +358,41 @@ NvArray *nv_array_sorted_by(NvArray *a, void *key, const NvDesc *kd) {
     nv_free(idx); nv_free(tmp);
     return r;
 }
+void nv_array_push_all(NvArray *a, NvArray *b) {
+    int64_t n = b->len;                                       /* b may be a itself */
+    for (int64_t i = 0; i < n; i++) nv_array_push(a, b->data[i]);
+}
+NvArray *nv_array_chunked(NvArray *a, int64_t size) {
+    if (size < 1) nv_panic_c("chunked needs a size of at least 1");
+    NvArray *r = nv_array_new(a->len / size + 1, &nv_desc_ref);
+    for (int64_t i = 0; i < a->len; i += size) {
+        NvArray *c = nv_array_new(size, a->elem);
+        for (int64_t j = i; j < i + size && j < a->len; j++) nv_array_push(c, a->data[j]);
+        nv_array_push(r, NV_W(c));
+    }
+    return r;
+}
+/* The elements by the key f gives each, in the order the keys first appear and, under a key, the order of the array. */
+NvMap *nv_array_group_by(NvArray *a, void *f, const NvDesc *kd, const NvDesc *vd) {
+    NvMap *m = nv_map_make(kd, vd);
+    for (int64_t i = 0; i < a->len; i++) {
+        nv_word k = CALL1(f, a->data[i]), g;
+        if (!nv_map_find(m, k, &g)) { g = NV_W(nv_array_new(0, a->elem)); nv_map_set(m, k, g); }
+        nv_array_push(NV_P(g), a->data[i]);
+    }
+    return m;
+}
+/* The element whose key is smallest (sign -1) or largest (sign 1); the first of several. */
+void *nv_array_extreme_by(NvArray *a, void *f, const NvDesc *kd, int64_t sign) {
+    if (a->len == 0) return NULL;
+    int64_t at = 0;
+    nv_word best = CALL1(f, a->data[0]);
+    for (int64_t i = 1; i < a->len; i++) {
+        nv_word k = CALL1(f, a->data[i]);
+        if (nv_cmp(k, best, kd) * sign > 0) { best = k; at = i; }
+    }
+    return nv_some(a->data[at], a->elem);
+}
 NvArray *nv_array_distinct(NvArray *a) {
     NvArray *r = nv_array_new(0, a->elem);
     NvMap *seen = nv_map_make(a->elem, &nv_desc_bool);
@@ -392,6 +427,17 @@ nv_word nv_map_get_or(NvMap *m, nv_word k, nv_word d) { nv_word v; return nv_map
 NvArray *nv_map_entries(NvMap *m) {
     NvArray *ks = nv_map_keys(m), *vs = nv_map_values(m);
     return nv_array_zip(ks, vs);
+}
+void nv_map_set_all(NvMap *m, NvMap *other) {
+    NvArray *ks = nv_map_keys(other), *vs = nv_map_values(other);
+    for (int64_t i = 0; i < ks->len; i++) nv_map_set(m, ks->data[i], vs->data[i]);
+}
+NvMap *nv_map_copy(NvMap *m, const NvDesc *kd, const NvDesc *vd) { NvMap *r = nv_map_make(kd, vd); nv_map_set_all(r, m); return r; }
+NvMap *nv_map_map_values(NvMap *m, void *f, const NvDesc *kd, const NvDesc *vd) {
+    NvMap *r = nv_map_make(kd, vd);
+    NvArray *ks = nv_map_keys(m), *vs = nv_map_values(m);
+    for (int64_t i = 0; i < ks->len; i++) nv_map_set(r, ks->data[i], CALL1(f, vs->data[i]));
+    return r;
 }
 void nv_map_each(NvMap *m, void *f) {
     NvArray *ks = nv_map_keys(m), *vs = nv_map_values(m);

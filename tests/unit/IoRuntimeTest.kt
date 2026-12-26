@@ -74,4 +74,25 @@ class IoRuntimeTest : NvCompilerTestBase() {
         val out = runProgram(ir)
         assertEquals("hello from nordvest", out)
     }
+
+    @Test fun `lines and bytes of a file come as sequences`() {
+        val path = java.io.File.createTempFile("nv_io_stream", ".txt").also { it.deleteOnExit() }.absolutePath.replace("\\", "/")
+        val ir = compileOk("""
+            import std.io
+            import std.bytes
+            fn main()
+                let path = "$path"
+                if let out = File.create(path)
+                    out.writeBytes(Bytes.of("one\ntwo\nthree\n".bytes()))
+                    out.close()
+                print(fileLines(path).map(l → l.length).toArray())
+                print(fileLines(path).take(1).toArray())
+                if let f = File.open(path)
+                    print(f.chunks(5).map(piece → piece.length).toArray())
+                    print("{f.readBytes(4)}")
+                    f.close()
+                print(fileLines("{path}.none").count())
+        """.trimIndent())
+        assertEquals("[3, 3, 5]\n[\"one\"]\n[5, 5, 4]\nnil\n0", runProgram(ir, env = mapOf("NV_GC" to "stress")))
+    }
 }

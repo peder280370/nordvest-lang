@@ -1,0 +1,57 @@
+// Building and filling collections without a loop and an `if` around one statement.
+fn main()
+    let words = ["apple", "bob", "cherry", "date"]
+
+    // A comprehension that builds a map, in the shape of the map literal.
+    let lengths = [w: w.length for w in words]
+    print("{lengths}")
+    let squares: [int: int] = [n: n * n for n in [1, 5] if n % 2 == 1]
+    print("{squares}")
+    let swapped = [v: k for (k, v) in lengths]
+    print("{swapped[6] ?? "?"}")
+
+    // A filter after any `for` of a comprehension.
+    print("{[(a, b) for a in [1, 4] if a % 2 == 0 for b in [1, 3] if b ≠ a]}")
+
+    // A filter on a `for` statement.
+    for w in words if w.length > 4
+        print(w)
+    var n = 0
+    for i in [0, 100[ if i % 7 == 0
+        n += 1
+    print("{n}")
+
+    // A lambda that takes a tuple apart.
+    let pairs = [(1, "one"), (2, "two"), (3, "three")]
+    print("{pairs.map((n, name) → "{name}={n}")}")
+    print("{pairs.filter((n, name) → n > 1).map((n, name) → name)}")
+    print("{words.enumerate().filter((i, w) → i % 2 == 0).map((i, w) → w)}")
+    print("{words.zip([4, 3, 2, 1]).map((w, k) → w.length * k)}")
+
+    // Several places assigned at once: the right-hand side is worked out first.
+    var a = 1
+    var b = 2
+    (a, b) = (b, a + b)
+    print("{a} {b}")
+    var xs = [10, 20, 30]
+    (xs[0], xs[2]) = (xs[2], xs[0])
+    print("{xs}")
+
+    // One collection into another.
+    var out = [1, 2]
+    out.pushAll([3, 4])
+    out.pushAll(out)
+    print("{out}")
+    var ages = ["ann": 31, "bo": 25]
+    let more = ages.copy()
+    more.setAll(["bo": 26, "cy": 40])
+    print("{ages} {more}")
+    print("{ages.mapValues(v → v + 1)}")
+
+    // Pieces, groups and extremes.
+    print("{[1, 2, 3, 4, 5].chunked(2)}")
+    print("{[hi * 16 + lo for (hi, lo) in [4, 8, 6, 5].chunked(2)]}")
+    print("{words.groupBy(w → w.length)}")
+    print("{words.minBy(w → w.length)} {words.maxBy(w → w.length)}")
+    let none: [str] = []
+    print("{none.minBy(w → w.length)}")

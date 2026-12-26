@@ -6,11 +6,18 @@
  *
  *     read a whole file     readText(path)                 → str?
  *     write a whole file    writeText(path, text)          → bool
- *     read line by line     File.open(path) → File?, then f.readLine() or f.lines()
- *     write piece by piece  File.create(path) or File.append(path), then f.write(s)
+ *     read line by line     for line in fileLines(path) …, or File.open(path) → File?, then f.readLine() or f.lines()
+ *     read bytes in pieces  f.readBytes(count) → Bytes?, or for piece in f.chunks(65536) …
+ *     write piece by piece  File.create(path) or File.append(path), then f.write(s) or f.writeBytes(b)
  *     when done             f.close()
+ *
+ * `lines`, `chunks` and `fileLines` give a Sequence: a line or a piece is read
+ * when it is asked for, so a file larger than memory can be worked through, and
+ * `map`, `filter`, `take` and the rest apply to it as they do to an array.
  */
 module std.io
+
+import std.bytes
 
 // print, println, write, eprintln, readLine and readAll are built in.
 
@@ -61,6 +68,8 @@ sealed class IOError
 @extern(fn: "nv_file_read_line")   pub fn fileReadLine(file: str) → str?
 /** Read everything that is left. */
 @extern(fn: "nv_file_read_all")    pub fn fileReadAll(file: str) → str
+@extern(fn: "nv_file_read_bytes")  fn _fileReadBytes(file: str, count: int) → [int]?
+@extern(fn: "nv_file_write_bytes") fn _fileWriteBytes(file: str, values: [int]) → bool
 /** True if the path exists. */
 @extern(fn: "nv_file_exists")      pub fn fileExists(path: str) → bool
 
@@ -111,18 +120,46 @@ pub class File(handle: str, pub path: str)
         → fileReadAll(handle)
 
     /**
-     * The remaining lines, without their line endings.
+     * The remaining lines, without their line endings, each read when it is asked for.
+     * `f.lines().toArray()` reads them all at once.
      *
-     * aka: readLines, readlines
+     * aka: readLines, readlines, eachLine
      */
-    pub fn lines() → [str]
-        var out: [str] = []
+    pub fn lines() → Sequence<str>
         while true
-            if let line = fileReadLine(handle)
-                out.push(line)
-            else
-                break
-        → out
+            yield fileReadLine(handle) ?? break
+
+    /**
+     * The next bytes of the file, at most `count` of them; fewer only at its end.
+     *
+     * nil: nothing is left to read, or the file is closed.
+     * panics: `count` is less than 1.
+     * aka: read, readChunk
+     */
+    @since("0.2.0")
+    pub fn readBytes(count: int) → Bytes?
+        requires count ≥ 1
+        → _fileReadBytes(handle, count) ?|> Bytes.of(_)
+
+    /**
+     * The rest of the file in pieces of `size` bytes, the last one shorter, each read when it is asked for.
+     *
+     * panics: `size` is less than 1.
+     * aka: blocks, readChunks
+     */
+    @since("0.2.0")
+    pub fn chunks(size: int) → Sequence<Bytes>
+        requires size ≥ 1
+        → pieces(size)
+
+    fn pieces(size: int) → Sequence<Bytes>
+        while true
+            yield readBytes(size) ?? break
+
+    /** Write bytes. False if the file is closed or the write fails. */
+    @since("0.2.0")
+    pub fn writeBytes(bytes: Bytes) → bool
+        → _fileWriteBytes(handle, bytes.toArray())
 
     /** Write a string. Nothing is reported if the file is closed or the write fails. */
     pub fn write(s: str)
@@ -137,6 +174,23 @@ pub class File(handle: str, pub path: str)
         fileClose(handle)
 
 // ── Whole files ───────────────────────────────────────────────────────────────
+
+/**
+ * The lines of the file at `path`, without their line endings, each read when it is
+ * asked for. The file is closed when the last line has been taken; a sequence that
+ * is left before its end leaves the file open until the program ends.
+ *
+ * Gives no lines if the file does not exist or cannot be opened: use `File.open` to tell.
+ *
+ * aka: readLines, linesOf, eachLine
+ * see: File.lines, readText
+ */
+@since("0.2.0")
+pub fn fileLines(path: str) → Sequence<str>
+    let file = File.open(path) ?? return
+    defer file.close()
+    for line in file.lines()
+        yield line
 
 /**
  * The contents of a file.

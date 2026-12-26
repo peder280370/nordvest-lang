@@ -136,6 +136,33 @@ NvStr *nv_file_read_line(NvStr *h) {
     if (len && buf[len - 1] == '\r') len--;
     NvStr *s = nv_str_new(buf, (int64_t)len); free(buf); return s;
 }
+/* Up to n bytes from where the file is, each as an int; NULL at its end, or if it is closed. */
+NvArray *nv_file_read_bytes(NvStr *h, int64_t n) {
+    FILE *f = nv_handle_get(h);
+    if (!f || n < 1) return NULL;
+    NvArray *a = NULL;
+    unsigned char buf[4096];
+    while (n > 0) {
+        size_t got = fread(buf, 1, n < (int64_t)sizeof buf ? (size_t)n : sizeof buf, f);
+        if (got == 0) break;
+        if (!a) a = nv_array_new((int64_t)got, &nv_desc_int);
+        for (size_t i = 0; i < got; i++) nv_array_push(a, buf[i]);
+        n -= (int64_t)got;
+    }
+    return a;
+}
+/* Writes the low byte of each element. False if the file is closed or the write falls short. */
+bool nv_file_write_bytes(NvStr *h, NvArray *a) {
+    FILE *f = nv_handle_get(h);
+    if (!f) return false;
+    unsigned char buf[4096];
+    for (int64_t i = 0; i < a->len; ) {
+        size_t n = 0;
+        while (n < sizeof buf && i < a->len) buf[n++] = (unsigned char)a->data[i++];
+        if (fwrite(buf, 1, n, f) != n) return false;
+    }
+    return true;
+}
 void nv_file_write(NvStr *h, NvStr *s)   { FILE *f = nv_handle_get(h); if (f) fwrite(s->data, 1, (size_t)s->len, f); }
 void nv_file_writeln(NvStr *h, NvStr *s) { FILE *f = nv_handle_get(h); if (f) { fwrite(s->data, 1, (size_t)s->len, f); fputc('\n', f); } }
 

@@ -22,7 +22,11 @@ import std.bytes
 @extern(fn: "nv_fs_is_dir")      pub fn isDir(path: str) → bool
 /** Create a directory. 0 on success. */
 @extern(fn: "nv_fs_mkdir")       pub fn mkdir(path: str) → int
-/** Remove a file or an empty directory. 0 on success. */
+/**
+ * Remove a file or an empty directory. 0 on success.
+ *
+ * aka: remove, removeFile, deleteFile, delete, unlink
+ */
 @extern(fn: "nv_fs_rm")          pub fn rm(path: str) → int
 /** Rename or move. 0 on success. */
 @extern(fn: "nv_fs_rename")      pub fn rename(src: str, dst: str) → int

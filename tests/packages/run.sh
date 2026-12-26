@@ -132,7 +132,7 @@ else
     contains "nv pkg dist" "$DIST" $'nv pkg dist: kit 0.3.0 → '"$T"$'/dist/kit-0.3.0  (2 modules, contracts checked)\nnv pkg dist: numbers 0.1.0 → '"$T"$'/dist/numbers-0.1.0  (2 modules, contracts checked)\n  note: 1 public pure function without `ensures result == …`; `nv prove` on a program cannot reason about a call of square'
     contains "nv pkg dist, the zip" "$DIST" "nv pkg dist: $T/dist/kit-0.3.0.zip  (2 packages, sha256 "
     check "a compiled package has no source" "LICENSE code interface nv.pkg" "$(ls "$T/dist/kit-0.3.0" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
-    contains "its nv.pkg says how it was built" "$(cat "$T/dist/kit-0.3.0/nv.pkg")" $'[compiled]\nabi = "1"'
+    contains "its nv.pkg says how it was built" "$(cat "$T/dist/kit-0.3.0/nv.pkg")" $'[compiled]\nabi = "2"'
     contains "its interface has no bodies" "$(cat "$T/dist/kit-0.3.0/interface/kit.nvi")" $'pub fn ratio(n: int, d: int) → int\n    requires d != 0\n    ensures result * d <= n\n    todo()'
     contains "a field that is not public has no name" "$(cat "$T/dist/kit-0.3.0/interface/kit.nvi")" $'    let _p2: int\n    pub var step: int'
     cp "$T/dist/kit-0.3.0/code/any.ll" "$T/first.ll"
@@ -164,7 +164,7 @@ else
     printf 'import kit\n\nclass Mine(name: str) : Counter\n' > src/mine.nv
     contains "a class of a compiled package is not open to subclasses" "$("$NV" check src/mine.nv 2>&1)" "'Mine' cannot extend 'Counter': a class of a compiled package is not open to subclasses"
     rm src/mine.nv
-    sed -i.bak 's/^abi = "1"/abi = "0"/' "$T/dist/kit-0.3.0/nv.pkg"
+    sed -i.bak 's/^abi = "2"/abi = "0"/' "$T/dist/kit-0.3.0/nv.pkg"
     contains "a package built for another binary interface is refused" "$("$NV" check 2>&1)" "the compiled package 'kit' was built for the binary interface 0"
 
     # Built without its checks: the package checks nothing, and the program checks what it asks of the package.
