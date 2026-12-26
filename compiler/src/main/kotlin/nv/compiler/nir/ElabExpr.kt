@@ -385,7 +385,10 @@ private fun Elaborator.binaryExpr(e: BinaryExpr, expected: Ty?): X {
             return binary(e.op, l, r, e.span)
         }
         else -> {
-            val hint = expected?.head()?.takeIf { it == TFloat }
+            // A float is wanted of the whole, not of the operands of `& | ⊕ << >>`, which are whole numbers:
+            // `(seed >> 40) / 2.0` must not make a float of the 40.
+            val bits = e.op in setOf(BinaryOp.BIT_AND, BinaryOp.BIT_OR, BinaryOp.BIT_XOR, BinaryOp.LSHIFT, BinaryOp.RSHIFT)
+            val hint = expected?.head()?.takeIf { it == TFloat && !bits }
             val l = expr(e.left, hint)
             val lh = l.ty.head()
             val r = expr(e.right, if (lh == TFloat || lh == TInt && hint == TFloat) TFloat else if (lh is TEnum) lh else null)

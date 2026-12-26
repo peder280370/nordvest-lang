@@ -16,7 +16,11 @@ fn main()
 
 Nordvest is statically typed, indentation-based and compiled to native code through LLVM. `∀ ∃ ∑ ∏ ∈` and interval notation are grammar, contracts are part of a function's signature, and the same contracts can be checked at run time, tested on arbitrary values, or proved by Lean 4.
 
-> **Status.** An exploration of language design, not a product. All 147 feature programs in [`tests/conformance/`](tests/conformance/) pass on macOS arm64; 141 of them on Linux x86_64 (the six `gpu` programs have not been run there) and 136 on Linux arm64; nothing has been linked or run on Windows. On [19 benchmarks](tests/performance/) Nordvest takes 1.02 times as long as C (geometric mean). [`IMPL.txt`](docs/IMPL.txt) lists what runs, feature by feature.
+> **Status.** An exploration of language design, not a product. All 147 feature programs in [`tests/conformance/`](tests/conformance/) pass on macOS arm64 and Linux x86_64, and 136 of them on Linux arm64; nothing has been linked or run on Windows. On [19 benchmarks](tests/performance/) Nordvest takes 1.02 times as long as C (geometric mean). [`IMPL.txt`](docs/IMPL.txt) lists what runs, feature by feature.
+
+![166 spheres of glass, metal and chalk on a chequered floor](docs/images/spheres.png)
+
+*Rendered by a [path tracer](https://github.com/peder280370/nordvest-projects/tree/main/tracer) written in Nordvest, whose renderer is one expression that ends in the word `gpu`. This picture, 1024 paths of light through each point, took 10 seconds on the graphics processor of an Apple M2 Pro; a quarter of the paths take 2.5 seconds there and 32 seconds on its ten cores. [How](#on-the-graphics-processor).*
 
 ## Highlights
 
@@ -174,6 +178,21 @@ fn main()
 15 524
 ```
 
+### On the graphics processor
+
+`gpu` after a collection, where `par` may stand, runs the expression as a kernel: one thread of the graphics processor for each element. Nothing is annotated and nothing is copied: the functions the expression calls go with it, and a `Buffer` is memory the two processors share.
+
+The picture at the top of this page is from [`tracer`](https://github.com/peder280370/nordvest-projects/tree/main/tracer), a path tracer of under 900 lines of Nordvest. Its whole renderer is one expression, which follows `count` more paths of light through every point of the picture:
+
+```
+[sum[y * width + x] + (∑ s ∈ [0, count[: radiance(shapes, materials, view, x, y, width, height, first + s))
+ for y ∈ [0, height[ for x ∈ [0, width[ gpu]
+```
+
+`radiance` is an ordinary function: rays against spheres, planes and boxes, and what glass, metal and chalk do with them. At 960 by 540 with 256 paths a point (132 million paths) the picture takes 2.5 seconds on the graphics processor of an Apple M2 Pro and 32 seconds on its ten cores. The same program runs where there is no graphics processor, or with `NV_GPU=off`: the kernels then run on every core. It is Metal on macOS today, and the CPU on Linux.
+
+A graphics processor pays where there is much arithmetic for each element: a Mandelbrot picture is 22 times faster than C on ten cores, and a 64 by 64 grid 50 times slower, since starting a kernel costs a fifth of a millisecond ([measurements](tests/performance/README.md#on-the-graphics-processor), [design](docs/decisions/ADR-007-gpu-expressions.md)).
+
 ### Below the language
 
 ```
@@ -248,6 +267,8 @@ ide/nv-intellij/     The IntelliJ IDEA plugin
 ide/nv-vscode/       The Visual Studio Code extension
 docs/                How it works and why; the specification, plan and decision records
 ```
+
+Programs and libraries written in Nordvest outside this repository are in [nordvest-projects](https://github.com/peder280370/nordvest-projects): `flate` (deflate and inflate), `pdf` and `pdftext` (the text of PDF files) and `tracer` (the path tracer above).
 
 ## Documentation
 

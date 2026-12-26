@@ -1198,9 +1198,8 @@ F28 Apple's Metal compiler dies (its service is interrupted) on a loop of
     line on stderr. A loop of that kind inside a function that a kernel
     calls can still meet it; the program then runs, on the cores.
 F29 `gpu` has one back end, Metal. On Linux and Windows the kernels run
-    on the CPU, and the six gpu_ conformance programs have not been run
-    there at all: the twin is C11 with <math.h> and should compile, but
-    nothing has shown it.
+    on the CPU. The six gpu_ conformance programs pass on Linux x86_64
+    (CI, 2026-12-26); they have not been run on Linux arm64 or Windows.
 F30 The CPU twin of a kernel is slower than the same loop in C where
     Clang would vectorise the C (gpu_heat: 2.5 times): each read of a
     Buffer notes a bad index instead of branching, and a thread is
@@ -1210,6 +1209,32 @@ F31 A kernel that runs for seconds can be stopped by the system; the
 F32 A kernel in a compiled package (`nv pkg dist`) has not been tried:
     the kernel unit travels in the .ll of the program, and code/any.ll
     of a package would have to carry its own.
+
+Found 2026-12-26, writing ../nordvest-projects/tracer (a path tracer whose
+kernel is a `gpu` expression):
+
+F33 `if let (w, h) = pair()` is a syntax error ("expected a name"): a
+    nullable tuple cannot be taken apart where it is tested.
+F34 A function gives one value, and a kernel has no tuples or structs, so
+    "which shape, and how far" is two functions and the nearer one is
+    worked out twice. Small structs of numbers in a kernel would mend it.
+F35 A SIMD vector cannot be an element of an array, so a function cannot
+    give `[f64x4]`: what fills a Buffer<f32x4> writes into it instead.
+F36 `int` in a kernel has 64 bits, which a graphics processor computes
+    slowly; a generator of random numbers is all 64-bit multiplies. An
+    `i32` to compute with, not only to store, would be faster there.
+F37 `sin`, `cos` and `pow` differ in the last digit between Metal and the
+    C library, so a chaotic computation (a path tracer) gives pictures
+    that look alike but are not the same bytes on the device and with
+    NV_GPU=off. The arithmetic itself is the same on both.
+F38 std.hash has `crc32(s: str)` and nothing for bytes: tracer's PNG
+    writer has a CRC-32 of its own. `assertTrue` takes no message.
+F40 A `match` whose arms are on lines of their own cannot be an
+    argument: inside brackets the lines are not a block, and the error
+    is "unexpected `0`; expected the end of the line" at each arm. It
+    could say to give the match a name or a function.
+F39 A kernel cannot capture a vector (`f64x4`) of the enclosing function;
+    tracer passes its camera as a Buffer of eight rows.
 
 Fixed on 2026-12-26 and listed in IMPL.txt: F2 (`pushAll`), F3 (a value and
 `nil` as arms join to `T?`), F15 (a quantifier in an interpolation), F19

@@ -6,7 +6,7 @@ Guidance for Claude Code (claude.ai/code) when working in this repository.
 
 Nordvest is a statically typed, compiled, indentation-sensitive language with mathematical notation in the grammar. This repository holds the compiler (Kotlin, emits textual LLVM IR, links with Clang), its C runtime, the standard library (Nordvest source), the `nv` CLI, an IntelliJ plugin, and the design documents.
 
-**Status:** `docs/PLAN.txt` milestones M1 to M8 are implemented: 147 of 147 programs in `tests/conformance/` and 29 of 29 examples pass on macOS arm64, and the conformance programs on Linux arm64 and x86_64, except that the six `gpu_` programs have run on macOS only (F29) and that the five added on 2026-12-26 and `yield` as a coroutine have run on Linux x86_64 (CI) and not on Linux arm64 (`docs/PLAN.txt` F22). Memory is reclaimed by a collector in the runtime. The gaps are listed at the top of `docs/IMPL.txt`; the large one is that nothing has been linked or run on Windows. The Kotlin compiler is the permanent implementation; self-hosting is not a goal. Portability to macOS, Linux and Windows is a goal (`docs/PLAN.txt` section 4).
+**Status:** `docs/PLAN.txt` milestones M1 to M8 are implemented: 147 of 147 programs in `tests/conformance/` and 29 of 29 examples pass on macOS arm64, and the conformance programs on Linux arm64 and x86_64, except that the six `gpu_` programs have not run on Linux arm64 (F29) and that the five added on 2026-12-26 and `yield` as a coroutine have run on Linux x86_64 (CI) and not on Linux arm64 (`docs/PLAN.txt` F22). Memory is reclaimed by a collector in the runtime. The gaps are listed at the top of `docs/IMPL.txt`; the large one is that nothing has been linked or run on Windows. The Kotlin compiler is the permanent implementation; self-hosting is not a goal. Portability to macOS, Linux and Windows is a goal (`docs/PLAN.txt` section 4).
 
 | Document | Use it for |
 |---|---|
@@ -124,7 +124,7 @@ Things that are not obvious from the file list:
 
 ## Tests
 
-All compiler tests are in `tests/unit/`, one flat folder that Gradle is pointed at in `tests/build.gradle.kts`; the package is still `nv.tests` (JUnit 5; 1284 tests, all passing, in December 2026). Extend `NvCompilerTestBase` and use `compileOk(src)` to get IR, `compileErrors(src)` to get messages, and `runProgramOrSkip(ir)` to link with Clang and capture stdout. Test behaviour, not the text of the IR; `runtimeDefines(name)` checks that the C runtime has a function.
+All compiler tests are in `tests/unit/`, one flat folder that Gradle is pointed at in `tests/build.gradle.kts`; the package is still `nv.tests` (JUnit 5; 1286 tests, all passing, in December 2026). Extend `NvCompilerTestBase` and use `compileOk(src)` to get IR, `compileErrors(src)` to get messages, and `runProgramOrSkip(ir)` to link with Clang and capture stdout. Test behaviour, not the text of the IR; `runtimeDefines(name)` checks that the C runtime has a function.
 
 - `tests/conformance/<area>_<feature>.nv` with `.expected`: one small program per feature, run by `tests/conformance/run.sh` (a script, also run in CI; all pass). `examples/run.sh` does the same for the examples that have an `.expected` file. This is the measure of progress. `CompileErrorTest` holds the programs that must be rejected. Add the conformance program before implementing or fixing a feature.
 

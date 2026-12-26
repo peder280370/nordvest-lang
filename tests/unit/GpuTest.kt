@@ -117,6 +117,20 @@ class GpuTest : NvCompilerTestBase() {
         """))
     }
 
+    @Test fun `bits of whole numbers in a kernel, and in an expression that is a float`() {
+        // `(seed >> 40) / 2.0`: the float wanted of the quotient is not wanted of the 40.
+        assertEquals("0.5\n[5, 12, 13]\n0.75", both("""
+            fn half(seed: int) → float
+                → ((seed >> 4) & 255) / 16.0
+
+            fn main()
+                println(half(128))
+                println([(i << 2) ⊕ (i & 1) | 4 for i in [1, 3] gpu])
+                let b = [half(i * 64) for i in [3, 3] gpu]
+                println(b[0])
+        """))
+    }
+
     @Test fun `a float in a kernel has 32 bits`() {
         // 16777217 is the first whole number that a float of 32 bits cannot hold.
         assertEquals("16777216.0\n16777217.0", both("""

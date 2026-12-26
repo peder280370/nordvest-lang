@@ -84,7 +84,8 @@ an expression over a few thousand cheap elements loses by a factor of fifty.
 - No Xcode is needed: Metal compiles source at run time, about 100 ms for the first kernel of a
   program and a few milliseconds after the system has cached it.
 - A program with a `gpu` expression links Metal on macOS; one without links nothing more.
-- Linux and Windows get no speed from `gpu` beyond what `par` gives. A second back end (Vulkan,
+- Linux and Windows get no speed from `gpu` beyond what `par` gives (the conformance programs
+  pass on Linux x86_64 with their kernels on the CPU). A second back end (Vulkan,
   WebGPU) would be a new function behind `NvKernel.backend` and a second printer of the same
   translation, with no change to the language.
 - `--checked` does not reach into kernels: `+ - *` on `int` wrap there.

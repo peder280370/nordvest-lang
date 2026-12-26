@@ -6,13 +6,12 @@ What runs today, measured. The roadmap is in PLAN.txt.
 Last measured: 2026-12-26, macOS arm64, Apple Clang 21.
 
   Conformance programs    147 of 147 pass     tests/conformance/run.sh
-  Unit tests              1284 pass     ./gradlew build
+  Unit tests              1286 pass     ./gradlew build
   Examples                29 of 29 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
-and compared with its expected output. The 141 programs of the morning of
-2026-12-26 pass on Linux x86_64 (CI, Ubuntu); the six gpu_ programs added later
-that day have run on macOS only (PLAN.txt, F29). On Linux arm64 the 136 programs of 2026-12-21 pass (see
+and compared with its expected output. All 147 pass on Linux x86_64 (CI, Ubuntu,
+2026-12-26), the six gpu_ programs with their kernels on the CPU. On Linux arm64 the 136 programs of 2026-12-21 pass (see
 PLATFORMS); the five added on 2026-12-26 (seq_combinators, coll_building,
 opt_flow, str_interp_quantifier, lib_file_stream) and the new form of
 `yield` have not been run there (PLAN.txt, F22).
@@ -385,6 +384,7 @@ On a graphics processor (ADR-007)
   ok     A kernel reading Buffers at any index          gpu_stencil
   ok     Buffer<f32x4>, vectors and ∑ inside a kernel   gpu_vectors
   ok     Index, division, i32 and assert as panics      gpu_checks
+  ok     & | ⊕ << >> in a kernel                        unit test only
          Each program prints the same on the device and with NV_GPU=off,
          which runs the kernels on all cores, as they run where there is
          no Metal. A `float` in a kernel has 32 bits. A kernel may call
@@ -396,7 +396,8 @@ On a graphics processor (ADR-007)
          (gpu_mandelbrot), 6 times (gpu_nbody), 1.4 times (gpu_heat), and
          50 times slower on a 64 x 64 grid (gpu_small): starting a kernel
          costs 0.2 ms. @gpu on a function is an error with a fix.
-         Not run on Linux or Windows; not tried in a compiled package.
+         On Linux the kernels run on the CPU (CI, x86_64). Not tried in a
+         compiled package.
          A SIMD vector cannot be stored in an array, a field or a captured
          variable.
          A @c block takes int, float, bool, char, str, ptr<T>, [int] and

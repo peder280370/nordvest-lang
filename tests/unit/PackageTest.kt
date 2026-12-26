@@ -420,4 +420,13 @@ class PackageTest : NvCompilerTestBase() {
         assertEquals(git, nv.compiler.Lock.parse(nv.compiler.Lock.text(listOf(git)))["geo"])
         assertTrue("commit = \"ab12\"" in git.line())
     }
+
+    @Test fun `an entry file written after nv_pkg mends the package without nv_pkg changing`() = inDir(mapOf("nv.pkg" to pkg("late", "entry = \"main.nv\""))) { dir ->
+        // An editor asks while the package is being written: the answer must not outlive what it was about.
+        assertTrue(Packages.load(dir).problems.single().message.contains("does not exist"))
+        File(dir, "src").mkdirs()
+        File(dir, "src/main.nv").writeText("fn main()\n    println(1)\n")
+        assertTrue(Packages.load(dir).problems.isEmpty())
+        assertTrue(Packages.load(dir).graph.problems.isEmpty())
+    }
 }

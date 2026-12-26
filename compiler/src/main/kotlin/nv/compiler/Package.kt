@@ -124,7 +124,10 @@ class Package(val root: File, val name: String, val version: String, val entry: 
         // Good for as long as the lock and the nv.pkg of every package in it are what they were when it was resolved.
         fun stamp(files: List<File>) = files.map { Triple(it.path, it.lastModified(), it.length()) }
         graphs?.let { (seen, g) -> if (seen == stamp(seen.map { File(it.first) })) return g }
-        return resolve().also { g -> graphs = stamp(listOf(File(root, Lock.FILE)) + g.packages.values.map { it.file }) to g }
+        return resolve().also { g ->
+            // Kept only when nothing is wrong: a problem may be mended in a file that is not watched here.
+            if (g.problems.isEmpty() && g.packages.values.all { it.problems.isEmpty() }) graphs = stamp(listOf(File(root, Lock.FILE)) + g.packages.values.map { it.file }) to g
+        }
     }
     @Volatile private var graphs: Pair<List<Triple<String, Long, Long>>, Graph>? = null
 
@@ -277,7 +280,8 @@ object Packages {
         cache[key]?.let { if (it.stamp == file.lastModified() && it.size == file.length()) return it.pkg }
         val stamp = file.lastModified(); val size = file.length()
         val pkg = parse(root, runCatching { file.readText() }.getOrDefault(""))
-        cache[key] = Read(stamp, size, pkg)
+        // A problem may be about another file (an entry that is not there yet): one with problems is read again each time.
+        if (pkg.problems.isEmpty()) cache[key] = Read(stamp, size, pkg) else cache.remove(key)
         return pkg
     }
 
