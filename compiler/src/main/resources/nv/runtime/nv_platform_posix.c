@@ -52,11 +52,11 @@ struct NvCond   { pthread_cond_t c; };
 
 enum { T_STARTING, T_RUNNING, T_DONE };
 struct NvThread {
-    pthread_t created, self;
+    pthread_t self;
+    pthread_mutex_t ending; pthread_cond_t ended;   /* for the thread that waits for this one */
     void (*fn)(void *); void *arg;          /* arg is a root while the thread lives */
     void *stack_base;
     void *volatile stack_top;               /* set by the handler */
-    _Atomic long acked;                     /* the stop this thread has answered */
     int state; bool detached, signalled;
     struct NvThread *next, *prev;
 };
@@ -83,6 +83,20 @@ static void unlink_thread(NvThread *t) {
     if (t->next) t->next->prev = t->prev;
 }
 
+/* A stopped thread says so by a byte into g_acks, which the collector reads one of for each thread it
+   stopped, and then sleeps until the stop it answered is over: the collector changes g_stopped and sends
+   it SIGUSR1, which is let in only while it sleeps (sigsuspend), so the news cannot slip past between the
+   look and the sleep. Nothing wakes only to look. (Threads that looked, every 50 µs, took the processor
+   from the collector they waited for: with a collection at every allocation and the machine busy, a
+   program was a hundred times slower.) A SIGUSR1 that comes late, for a stop already over, wakes a
+   thread that looks again and sleeps on. */
+static int g_acks[2] = { -1, -1 };
+static int g_signalled;                                         /* how many threads the stop in force stopped */
+
+static void release(NvThread *t) { pthread_mutex_destroy(&t->ending); pthread_cond_destroy(&t->ended); free(t); }
+
+static void on_resume(int sig) { (void)sig; }
+
 static void on_suspend(int sig) {
     (void)sig;
     int saved = errno;
@@ -90,9 +104,12 @@ static void on_suspend(int sig) {
     if (me) {
         volatile uintptr_t here = 0;
         long stop = atomic_load(&g_stopped);
+        char b = 0;
+        sigset_t wake;
+        sigfillset(&wake); sigdelset(&wake, SIGUSR1);
         me->stack_top = (void *)&here;
-        atomic_store(&me->acked, stop);
-        while (stop != 0 && atomic_load(&g_stopped) == stop) { struct timespec ts = { 0, 50000 }; nanosleep(&ts, NULL); }
+        while (write(g_acks[1], &b, 1) < 0 && errno == EINTR) { }
+        while (stop != 0 && atomic_load(&g_stopped) == stop) sigsuspend(&wake);
     }
     errno = saved;
 }
@@ -103,7 +120,11 @@ void nv_plat_world_init(void) {
     sa.sa_handler = on_suspend;
     sa.sa_flags = SA_RESTART;
     sigfillset(&sa.sa_mask);
+    if (g_acks[0] < 0 && pipe(g_acks) != 0) { perror("nordvest: no pipe for the collector"); abort(); }
+    for (int i = 0; i < 2; i++) fcntl(g_acks[i], F_SETFD, FD_CLOEXEC);
     sigaction(SIGUSR2, &sa, NULL);
+    sa.sa_handler = on_resume;
+    sigaction(SIGUSR1, &sa, NULL);
     pthread_mutex_lock(&g_world);
     if (!t_self) {
         NvThread *t = &g_main_thread;
@@ -117,16 +138,15 @@ void *nv_plat_stack_base(void) { return t_self ? t_self->stack_base : NULL; }
 
 void nv_plat_world_stop(void) {
     pthread_mutex_lock(&g_world);
-    long stop = atomic_fetch_add(&g_stop_count, 1) + 1;
-    atomic_store(&g_stopped, stop);
+    atomic_store(&g_stopped, atomic_fetch_add(&g_stop_count, 1) + 1);
     NvThread *me = t_self;
+    g_signalled = 0;
     for (NvThread *t = g_threads; t; t = t->next) {
         t->signalled = t != me && t->state == T_RUNNING && pthread_kill(t->self, SIGUSR2) == 0;
+        if (t->signalled) g_signalled++;
     }
-    for (NvThread *t = g_threads; t; t = t->next) {
-        if (!t->signalled) continue;
-        while (atomic_load(&t->acked) != stop) { struct timespec ts = { 0, 20000 }; nanosleep(&ts, NULL); }
-    }
+    /* Each stopped thread has set its stack_top before its byte. */
+    for (int i = 0; i < g_signalled; i++) { char b; while (read(g_acks[0], &b, 1) < 0 && errno == EINTR) { } }
 }
 void nv_plat_world_roots(void (*visit)(void *lo, void *hi)) {
     for (NvThread *t = g_threads; t; t = t->next) {
@@ -136,7 +156,22 @@ void nv_plat_world_roots(void (*visit)(void *lo, void *hi)) {
 }
 void nv_plat_world_resume(void) {
     atomic_store(&g_stopped, 0);
+    for (NvThread *t = g_threads; t; t = t->next) if (t->signalled) pthread_kill(t->self, SIGUSR1);
+    g_signalled = 0;
     pthread_mutex_unlock(&g_world);
+}
+
+/* The collector's signal is kept out of the system's own thread functions. A thread stopped inside
+   pthread_create, pthread_detach or its own exit holds the lock of the system's list of threads, and
+   the collector, which needs that lock for pthread_kill, would wait for it for ever. So a thread is
+   made with the signal blocked (and starts with it blocked, until it is in g_threads as running),
+   is out of g_threads, where the collector finds whom to stop, before it ends, and is never joined
+   or detached by the system: every thread is made detached,
+   and nv_plat_thread_join waits on a condition that the thread signals as the last thing it does. */
+static void stops(int how) {
+    sigset_t s;
+    sigemptyset(&s); sigaddset(&s, SIGUSR2);
+    pthread_sigmask(how, &s, NULL);
 }
 
 static void *tramp(void *p) {
@@ -146,42 +181,60 @@ static void *tramp(void *p) {
     pthread_mutex_lock(&g_world);
     t->self = pthread_self(); t->stack_base = base; t->state = T_RUNNING;
     pthread_mutex_unlock(&g_world);
+    stops(SIG_UNBLOCK);
     t->fn(t->arg);
     nv_thread_exiting();
-    pthread_mutex_lock(&g_world);
+    pthread_mutex_lock(&g_world);           /* a stop in force is answered here; none comes after */
     unlink_thread(t);
-    t->state = T_DONE;
-    bool detached = t->detached;
     pthread_mutex_unlock(&g_world);
     t_self = NULL;
-    if (detached) free(t);
+    pthread_mutex_lock(&t->ending);
+    t->state = T_DONE;
+    bool detached = t->detached;
+    pthread_cond_broadcast(&t->ended);
+    pthread_mutex_unlock(&t->ending);       /* a thread that waited may free t from here on */
+    if (detached) release(t);
     return NULL;
 }
 NvThread *nv_plat_thread_start(void (*fn)(void *), void *arg) {
     NvThread *t = calloc(1, sizeof *t);
     if (!t) return NULL;
     t->fn = fn; t->arg = arg; t->state = T_STARTING;
+    pthread_mutex_init(&t->ending, NULL); pthread_cond_init(&t->ended, NULL);
     pthread_mutex_lock(&g_world);
     link_thread(t);
     pthread_mutex_unlock(&g_world);
-    if (pthread_create(&t->created, NULL, tramp, t) != 0) {
+    pthread_attr_t detached;
+    pthread_t made;
+    pthread_attr_init(&detached);
+    pthread_attr_setdetachstate(&detached, PTHREAD_CREATE_DETACHED);
+    stops(SIG_BLOCK);
+    int failed = pthread_create(&made, &detached, tramp, t);
+    stops(SIG_UNBLOCK);
+    pthread_attr_destroy(&detached);
+    if (failed) {
         pthread_mutex_lock(&g_world);
         unlink_thread(t);
         pthread_mutex_unlock(&g_world);
-        free(t);
+        release(t);
         return NULL;
     }
     return t;
 }
-void nv_plat_thread_join(NvThread *t)   { if (t) { pthread_join(t->created, NULL); free(t); } }
+void nv_plat_thread_join(NvThread *t) {
+    if (!t) return;
+    pthread_mutex_lock(&t->ending);
+    while (t->state != T_DONE) pthread_cond_wait(&t->ended, &t->ending);
+    pthread_mutex_unlock(&t->ending);
+    release(t);
+}
 void nv_plat_thread_detach(NvThread *t) {
     if (!t) return;
-    pthread_detach(t->created);
-    pthread_mutex_lock(&g_world);
+    pthread_mutex_lock(&t->ending);
     bool done = t->state == T_DONE;
     t->detached = true;
-    pthread_mutex_unlock(&g_world);
-    if (done) free(t);
+    pthread_mutex_unlock(&t->ending);
+    if (done) release(t);
 }
 int  nv_plat_cpu_count(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (int)n : 1; }
 void nv_plat_mutex_free(NvMutex *m) { if (m) { pthread_mutex_destroy(&m->m); free(m); } }

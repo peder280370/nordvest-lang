@@ -24,6 +24,10 @@ object CodePictures {
     private const val MIN_WIDTH = 830.0       // the width of a README's column on GitHub
     private const val SYMBOLS = "→∑∏∈∉∀∃∧∨¬⇒≥≤≠÷π∞⊕▷×√"
     private const val LARGE = "∑∏"
+    /** Drawn smaller: a triangle of the mathematical font fills its whole height, and would stand above the brackets. */
+    private const val SMALL = "▷"
+    /** Drawn with the code font where it has them, so that `≤` is the size of the `<` beside it. */
+    private const val AS_CODE = "≤≥≠"
 
     // GitHub's colours for code on a dark page.
     private const val GROUND = "#151b23"
@@ -59,8 +63,14 @@ object CodePictures {
     fun picture(source: String, path: String, codeFont: Font, mathsFont: Font): String {
         val code = codeFont.deriveFont(SIZE)
         val symbol = mathsFont.deriveFont(SIZE * 1.3f)
-        val large = mathsFont.deriveFont(SIZE * 1.25f)
+        val large = mathsFont.deriveFont(SIZE * 1.1f)
+        val small = mathsFont.deriveFont(SIZE * 0.8f)
         val other = mathsFont.deriveFont(SIZE)
+        /** How far down a small symbol goes to have its middle where the middle of the code font's `+` is. */
+        fun onAxis(c: Char): Double {
+            val axis = code.createGlyphVector(context, "+").visualBounds.centerY
+            return axis - small.createGlyphVector(context, c.toString()).visualBounds.centerY
+        }
         val cell = code.getStringBounds("m", context).width
 
         // Each shape is written once and used wherever its character stands.
@@ -112,7 +122,9 @@ object CodePictures {
                 val id = when {
                     // In the middle of its cell and larger than the letters. A sum or a product is
                     // followed by a space, and leans into it.
-                    !prose && c in LARGE -> { x += cell / 2 + 2.5; y = 2.0; shape(large, c, true) }
+                    !prose && c in LARGE -> { x += cell / 2 + 2.0; y = 1.5; shape(large, c, true) }
+                    c in AS_CODE && code.canDisplay(c) -> shape(code, c, false)
+                    !prose && c in SMALL -> { x += cell / 2; y = onAxis(c); shape(small, c, true) }
                     !prose && c in SYMBOLS -> { x += cell / 2; y = 1.0; shape(symbol, c, true) }
                     code.canDisplay(c) -> shape(code, c, false)
                     else -> { x += cell / 2; shape(other, c, true) }
