@@ -478,10 +478,15 @@ static uint64_t splitmix(uint64_t *x) { uint64_t z = (*x += 0x9E3779B97F4A7C15ul
 void nv_rand_seed(int64_t s) { uint64_t x = (uint64_t)s; for (int i = 0; i < 4; i++) g_rng[i] = splitmix(&x); g_rng_ready = true; }
 void nv_rand_init(void) { nv_rand_seed((int64_t)nv_plat_entropy()); }
 static uint64_t rotl(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
+/* One generator for every task: a turn at it is a few instructions, taken under a flag, so that two
+   tasks never leave its four words half changed. */
+static atomic_flag g_rng_busy = ATOMIC_FLAG_INIT;
 static uint64_t rng_next(void) {
+    while (atomic_flag_test_and_set(&g_rng_busy)) { }
     if (!g_rng_ready) nv_rand_init();
     uint64_t r = rotl(g_rng[1] * 5, 7) * 9, t = g_rng[1] << 17;
     g_rng[2] ^= g_rng[0]; g_rng[3] ^= g_rng[1]; g_rng[1] ^= g_rng[2]; g_rng[0] ^= g_rng[3]; g_rng[2] ^= t; g_rng[3] = rotl(g_rng[3], 45);
+    atomic_flag_clear(&g_rng_busy);
     return r;
 }
 int64_t nv_rand_next(void) { return (int64_t)(rng_next() >> 1); }

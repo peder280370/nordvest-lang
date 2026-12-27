@@ -34,6 +34,28 @@ class HttpServerTest : NvCompilerTestBase() {
         assertEquals("6\ntrue", out.trim())
     }
 
+    @Test fun `a router that has answered takes no more routes`() {
+        val out = runProgramOrSkip(compileOk("""
+            import std.http
+            import std.test
+
+            fn main()
+                let app = Router()
+                let api = app.group("/api")
+                app.get("/", req → Response.text("here"))
+                api.get("/one", req → Response.text("one"))
+                println(app.handle(Request.of("GET", "/api/one")).text)
+                println(panicMessage(() → app.get("/late", req → Response.text("late"))) ?? "no panic")
+                println(panicMessage(() → api.post("/two", req → Response.text("two"))) ?? "no panic")
+                println(panicMessage(() → api.use(logged)) ?? "no panic")
+                println(panicMessage(() → app.notFound(req → Response.text("gone"))) ?? "no panic")
+                println(app.handle(Request.of("GET", "/late")).status, app.handle(Request.of("GET", "/")).text)
+        """.trimIndent()))
+        val after = " after the router has begun to answer; the routes and what stands around them are set before the first request"
+        assertEquals(listOf("one", "http: a route was added (GET /late)$after", "http: a route was added (POST /api/two)$after",
+            "http: middleware was added$after", "http: the answer for what is not found was set$after", "404 here").joinToString("\n"), out.trim())
+    }
+
     @Test fun `a silent connection is closed, and connections beyond the limit are turned away`() {
         val out = runProgramOrSkip(compileOk("""
             import std.http

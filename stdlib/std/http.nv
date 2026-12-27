@@ -18,6 +18,9 @@
  *
  * A handler is a function from a `Request` to a `Response`, and middleware a function from a handler
  * to a handler. In a route, `:name` stands for one piece of the path and `*name` for all the rest.
+ * A router is put together first and answers afterwards: a route or middleware added after its first
+ * request is a panic, since requests are answered by many tasks at once. What handlers share and
+ * change is theirs to keep with a `Mutex` of `std.concurrent`.
  *
  * The server speaks HTTP/1.1, each connection in a task of its own, and a handler that panics is the
  * answer 500 and not the end of the program. The client reads `https:` addresses too, and a server
@@ -628,9 +631,19 @@ pub class Router
     var prefix: [str] = []
     var parent: Router? = nil
     var missing: Handler? = nil
+    var answering: bool = false
 
     fn root() → Router
         → parent ?▷ _.root() ?? self
+
+    /**
+     * A router is put together first and answers afterwards: requests are answered by many tasks at
+     * once, and a table that one of them changed while the others read it would be read wrongly. So a
+     * change after the first request is a mistake in the program, and is said at once.
+     */
+    fn settle(what: str)
+        if root().answering
+            panic("http: {what} after the router has begun to answer; the routes and what stands around them are set before the first request")
 
     /**
      * Adds a route for a method, such as "GET", in any case.
@@ -639,6 +652,7 @@ pub class Router
      */
     pub fn route(method: str, pattern: str, handler: Handler)
         let pieces = prefix + [piece for piece in pattern.split("/") if piece ≠ ""]
+        settle("a route was added ({method.upper()} /{pieces.join("/")})")
         root().routes.push(Route(method.upper(), pieces, handler, self))
 
     /** Adds a route for GET, which HEAD takes too. */
@@ -669,6 +683,7 @@ pub class Router
      * aka: middleware, wrap, filter, before
      */
     pub fn use(middleware: Middleware)
+        settle("middleware was added")
         around.push(middleware)
 
     /**
@@ -696,6 +711,7 @@ pub class Router
 
     /** Says what to answer where no route fits, in place of the plain 404. */
     pub fn notFound(handler: Handler)
+        settle("the answer for what is not found was set")
         root().missing = handler
 
     fn wrapped(handler: Handler) → Handler
@@ -736,6 +752,8 @@ pub class Router
      */
     pub fn handle(request: Request) → Response
         let all = root()
+        if ¬all.answering
+            all.answering = true
         let inner: Handler = r → all.dispatch(r)
         → all.wrapped(inner)(request)
 
