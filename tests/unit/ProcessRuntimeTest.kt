@@ -64,4 +64,16 @@ class ProcessRuntimeTest : NvCompilerTestBase() {
         val out = runProgram(ir)
         assertEquals("positive pid", out)
     }
+
+    @Test fun `a program knows the file it was started from`() {
+        assertTrue(runtimeDefines("nv_process_exe_path"), "nv_process_exe_path missing")
+        val out = runProgramOrSkip(compileOk("""
+            import std.process
+            import std.fs
+            fn main()
+                let path = executablePath() ?? → println("the system does not say")
+                println(isFile(path), isDir(parentDir(path)), path == joinPath(parentDir(path), fileName(path)))
+        """.trimIndent()))
+        assertEquals("true true true", out.trim())
+    }
 }

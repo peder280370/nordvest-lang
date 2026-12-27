@@ -1,0 +1,12 @@
+name → Ada
+born → 1815
+lang-code → blå; bær
+expected key = value at line 2, column 3
+the quote at line 1, column 6 is not closed
+π true π 2
+false true true
+3.14 3.14
+ <!-- note  | none
+ |  end
+end true true end
+end 1 24

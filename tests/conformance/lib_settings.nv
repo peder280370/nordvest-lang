@@ -1,0 +1,63 @@
+// Settings (std.toml): the options of a program. A TOML text gives each a
+// default, a kind and a description; a file, the environment and the command
+// line are laid over it, and what does not fit is an error that says why.
+
+import std.toml
+import std.process
+
+let DEFAULTS = r"""
+# Port to listen on
+port = 8080
+# Say what is being done
+verbose = false
+# Where the pages are written
+out = "site"
+# Kinds of file to copy as they are
+copy = ["png", "css"]
+# Seconds before a page is built again
+wait = 1.5
+
+[server]
+# Name to answer to
+host = "localhost"
+max-size = 1024
+"""
+
+fn show(s: Settings) → str
+    → "port {s.int("port")}, verbose {s.flag("verbose")}, out {s.text("out")}, copy {s.strings("copy")}, wait {s.float("wait")}, host {s.text("server.host")}, max {s.int("server.max-size")}"
+
+fn main()
+    let s = Settings.of(DEFAULTS)!
+    s.short("v", "verbose")
+    s.short("o", "out")
+    println(s.options())
+    println(show(s))
+
+    // A configuration file over the defaults.
+    println(s.toml("port = 9000\nwait = 2\n[server]\nhost = \"example.com\"\n", "site.toml"))
+    println(show(s))
+    println(s.file("/no/such/file.toml"))
+
+    // The environment over that.
+    Env.put("SITE_SERVER_MAX_SIZE", "4096")
+    Env.put("SITE_COPY", "jpg, gif")
+    Env.put("SITE_VERBOSE", "yes")
+    println(s.env("SITE"))
+    println(show(s))
+
+    // The command line over that; what is no option is given back.
+    println(s.args(["build", "--port=80", "--no-verbose", "-o", "public", "--server.host", "0.0.0.0", "--copy", "[\"svg\"]", "pages", "--", "-x"]))
+    println(show(s), s.helpAsked)
+    println(s.args(["-vopublic2", "--help", "-7"]), s.flag("verbose"), s.text("out"), s.helpAsked)
+    print(s.usage())
+
+    // What does not fit is refused, and nothing is changed by it.
+    let wrong = [["--prot=1"], ["--port=eighty"], ["--port"], ["--server=x"], ["-x"], ["--verbose=maybe"], ["--wait=soon"], ["--server.host.name=a"]]
+    for line in wrong
+        println(s.args(line).error() ?? "accepted")
+    println(s.toml("[server]\nhots = \"a\"", "site.toml").error() ?? "accepted")
+    println(s.toml("copy = \"png\"", "site.toml").error() ?? "accepted")
+    println(s.toml("port = ", "site.toml").error() ?? "accepted")
+    Env.put("SITE_PORT", "http")
+    println(s.env("SITE").error() ?? "accepted")
+    println(show(s))

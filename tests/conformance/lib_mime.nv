@@ -1,0 +1,33 @@
+// std.mime: media types by file name, by content and as a Content-Type header.
+
+import std.mime
+
+fn main()
+    for path in ["index.html", "photo.JPG", "archive.tar.gz", "paper.pdf", "data.json", "font.woff2", "Makefile", ".bashrc"]
+        println(path, "→", Mime.ofPath(path) ?? "unknown")
+    println(Mime.extension("image/jpeg") ?? "?", Mime.extensions("text/html"), Mime.extension("application/x-unheard-of") == nil)
+
+    // By content: the signature of the first bytes, or how markup begins.
+    println(Mime.sniff([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) ?? "?")
+    println(Mime.sniff("PK".bytes() + [3, 4, 20, 0]) ?? "?")
+    println(Mime.sniff("\n<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>".bytes()) ?? "?")
+    println(Mime.sniff("<HTML><body>".bytes()) ?? "?", Mime.sniff("hello".bytes()) ?? "no signature")
+
+    // By both: content first, the name for containers and for text.
+    println(Mime.detect("picture.dat", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+    println(Mime.detect("book.epub", "PK".bytes() + [3, 4]))
+    println(Mime.detect("README", "Read me first.\n".bytes()), Mime.detect("core", [0, 255, 3]), Mime.detect("x.md", []))
+
+    match MediaType.parse("Application/Problem+JSON; Charset=UTF-8; title=\"a \\\"b\\\"\"")
+        Ok(t):
+            println(t.family, t.subtype, t.essence, t.suffix ?? "-", t.charset ?? "-", t.param("TITLE") ?? "-")
+            println(t.isText(), t.matches("application/*"), t.matches("text/*"), t.matches("*/*"))
+            println(t)
+        Err(m): println(m)
+    for bad in ["text", "/html", "text/html; charset", "text/html; a=\"b", "text/html extra"]
+        println(MediaType.parse(bad).error() ?? "ok")
+
+    let offered = ["application/json", "text/html", "text/plain"]
+    println(Mime.negotiate("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", offered) ?? "none")
+    println(Mime.negotiate("application/*;q=0.2, text/plain;q=0.5", offered) ?? "none")
+    println(Mime.negotiate("image/png", offered) ?? "none", Mime.negotiate("*/*", offered) ?? "none")

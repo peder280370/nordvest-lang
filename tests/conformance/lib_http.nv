@@ -1,0 +1,151 @@
+// std.http: a router, a server on this machine, and the client asking it.
+
+import std.http
+import std.net
+import std.url
+import std.value
+import std.fs
+
+fn showUser(req: Request) → Response
+    let id = req.param("id") ?▷ _.toInt() ?? → Response.error(400, "an id is a number")
+    → Response.json(Map(["id": Int(id), "full": Bool(req.query.has("full"))]))
+
+fn createUser(req: Request) → Response
+    let user = req.json() ?? → Response.error(422, "the body is not JSON")
+    let name = user.strAt("name") ?? → Response.error(422, "a user has a name")
+    → Response.json(Map(["created": Str(name)]), 201).with("Location", "/users/8")
+
+fn signIn(req: Request) → Response
+    let name = req.form()["name"] ?? → Response.error(400)
+    → Response.redirect("/whoami").cookie(Cookie("user", name, maxAge: 3600))
+
+fn whoAmI(req: Request) → Response
+    → Response.text("you are {req.cookie("user") ?? "nobody"}")
+
+fn upload(req: Request) → Response
+    let part = req.file("document") ?? → Response.error(400, "send a file as `document`")
+    let note = req.file("note") ?▷ _.content ?? "-"
+    → Response.text("{part.filename ?? "?"} {part.contentType ?? "?"} {part.bytes.toArray()} note={note}")
+
+fn broken(req: Request) → Response
+    let xs = [1, 2, 3]
+    → Response.text("{xs[req.path.length]}")
+
+// Middleware: a header on every answer, and a door in front of a group.
+fn stamped(next: Handler) → Handler
+    → req → next(req).with("X-Served-By", "nordvest")
+
+fn guarded(next: Handler) → Handler
+    → req → if req.header("Authorization") == "Bearer s3cret" then next(req) else Response.error(401)
+
+fn application(directory: str) → Router
+    let app = Router()
+    app.use(stamped)
+    app.get("/", req → Response.html("<h1>Hello</h1>"))
+    app.get("/users/new", req → Response.text("a form"))
+    app.get("/users/:id", showUser)
+    app.post("/users", createUser)
+    app.post("/signin", signIn)
+    app.get("/whoami", whoAmI)
+    app.post("/upload", upload)
+    app.get("/broken", broken)
+    app.get("/old", req → Response.redirect("/users/new", 301))
+    app.get("/echo/*rest", req → Response.text("{req.param("rest") ?? ""} | {req.query.toString()} | {req.header("x-ask") ?? "-"}"))
+    app.files("/static", directory)
+    let api = app.group("/api")
+    api.use(guarded)
+    api.get("/secret", req → Response.text("42"))
+    api.delete("/things/:id", req → Response(204))
+    → app
+
+fn show(label: str, result: Result<Response>)
+    match result
+        Ok(r): println(label, r.status, r.header("Content-Type") ?? "-", r.text.trim())
+        Err(m): println(label, "failed:", m)
+
+// The mark a served file carries, which a browser sends back to ask whether the file changed.
+fn markOf(result: Result<Response>) → str
+    let r = result ?? → "none"
+    → r.header("ETag") ?? "none"
+
+// What a browser sends for a form with a text field and a file.
+fn multipart(boundary: str) → str
+    let note = "--{boundary}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhello\r\n"
+    let head = "--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+    → note + head + "\0\r\n--\r\n--{boundary}--\r\n"
+
+// A request written by hand, to say what a client of ours would not.
+fn raw(port: int, text: str) → str
+    let c = Connection.connect("127.0.0.1", port) ?? → "no connection"
+    defer c.close()
+    _ = c.write(text)
+    c.finish()
+    let answer = c.readAllText() ?? → "no answer"
+    → answer.lines().filter(line → ¬line.startsWith("Date:")).join(" / ")
+
+fn main()
+    let directory = "nv_lib_http_files"
+    mkdir(directory)
+    writeText(joinPath(directory, "site.css"), "body \{ margin: 0 }\n")
+    writeText(joinPath(directory, "index.html"), "<p>index</p>\n")
+    let app = application(directory)
+
+    // The router by itself: no server is needed to try a handler.
+    let direct = app.handle(Request.of("GET", "/users/7?full"))
+    println(direct.status, direct.body, direct.header("x-served-by") ?? "-")
+    println(app.handle(Request.of("PUT", "/users/7")).header("Allow") ?? "-", app.handle(Request.of("GET", "/nowhere")).status)
+
+    let server = Server(app.handle)
+    server.maxBody = 1000
+    let port = server.start("127.0.0.1", 0) ?? → println("cannot listen")
+    let site = "http://127.0.0.1:{port}"
+
+    show("page", Http.get(site + "/"))
+    show("literal", Http.get(site + "/users/new"))
+    show("param", Http.get(site + "/users/12"))
+    show("bad", Http.get(site + "/users/twelve"))
+    show("created", Http.post(site + "/users", "\{\"name\": \"Ada\"}", "application/json"))
+    show("invalid", Http.post(site + "/users", "name=Ada", "application/json"))
+    show("rest", Http.get(site + "/echo/a/b%20c/d?x=1&y=two+words", headers: ["X-Ask": "yes"]))
+    show("missing", Http.get(site + "/nowhere"))
+    show("method", Http.send("DELETE", site + "/users/12"))
+    show("moved", Http.get(site + "/old"))
+    show("unfollowed", Http.send("GET", site + "/old", redirects: 0))
+    show("panic", Http.get(site + "/broken"))
+    show("still up", Http.get(site + "/whoami"))
+    show("css", Http.get(site + "/static/site.css"))
+    show("index", Http.get(site + "/static/"))
+    let mark = markOf(Http.get(site + "/static/site.css"))
+    show("css again", Http.get(site + "/static/site.css", ["If-None-Match": mark]))
+    show("css changed", Http.get(site + "/static/site.css", ["If-None-Match": "\"another\""]))
+    show("outside", Http.get(site + "/static/%2e%2e/lib_http.nv"))
+    show("closed door", Http.get(site + "/api/secret"))
+    show("open door", Http.get(site + "/api/secret", headers: ["Authorization": "Bearer s3cret"]))
+    show("no content", Http.send("DELETE", site + "/api/things/3", headers: ["Authorization": "Bearer s3cret"]))
+    show("head", Http.send("HEAD", site + "/"))
+    show("too large", Http.post(site + "/users", "x".repeat(2000), "application/json"))
+    show("upload", Http.post(site + "/upload", multipart("xYz"), "multipart/form-data; boundary=xYz"))
+    show("ftp", Http.get("ftp://example.com/"))
+    show("not a url", Http.get("127.0.0.1/"))
+
+    // Signing in: the form is taken, a cookie is set, and the cookie is sent back.
+    let signed = Http.send("POST", site + "/signin", "name=Ada+L", ["Content-Type": "application/x-www-form-urlencoded"], redirects: 0)
+    match signed
+        Ok(r): println(r.status, r.header("Location") ?? "-", r.header("Set-Cookie") ?? "-")
+        Err(m): println(m)
+    match Http.send("GET", site + "/old", redirects: 1)
+        Ok(r): println(r.status, r.text)
+        Err(m): println("{m}".replace("{port}", "PORT"))
+    show("cookie", Http.get(site + "/whoami", headers: ["Cookie": "user=Ada%20L; other=1"]))
+
+    // Two requests on one connection, the second in chunks; then what is not HTTP.
+    println(raw(port, "GET /whoami HTTP/1.1\r\nHost: x\r\n\r\nPOST /users HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n9\r\n\{\"name\": \r\n6;ext=1\r\n\"Bo\"}\r\n0\r\n\r\n"))
+    println(raw(port, "GET / HTTP/1.0\r\n\r\n"))
+    println(raw(port, "hello\r\n\r\n"))
+    println(raw(port, "GET / HTTP/2.0\r\n\r\n"))
+    println(raw(port, "GET / HTTP/1.1\r\nno colon here\r\n\r\n"))
+
+    server.stop()
+    server.wait()
+    println(Http.get(site + "/").isErr(), server.port == nil)
+    _ = rm(joinPath(directory, "site.css")) + rm(joinPath(directory, "index.html")) + rm(directory)

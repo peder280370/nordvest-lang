@@ -69,4 +69,82 @@ class CryptoRuntimeTest : NvCompilerTestBase() {
         val out = runProgramOrSkip(compileOk("module test\nimport std.hash\nfn main()\n" + texts.joinToString("\n") { "    print(sha512(\"$it\"))" } + "\n"))
         assertEquals(texts.joinToString("\n") { t -> MessageDigest.getInstance("SHA-512").digest(t.toByteArray()).joinToString("") { "%02x".format(it) } }, out.trim())
     }
+
+    private fun url(b: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
+    private fun letters(random: java.util.Random, n: Int) = String(ByteArray(n) { ('a' + random.nextInt(26)).code.toByte() })
+
+    @Test fun `the runtime has the keyed hash, the secrets and the RSA check`() {
+        for (name in listOf("nv_crypto_hmac_sha256", "nv_crypto_hmac_sha256_url", "nv_crypto_same", "nv_crypto_random_bytes",
+            "nv_crypto_random_token", "nv_crypto_random_hex", "nv_crypto_rsa_verify_sha256", "nv_plat_random")) assertTrue(runtimeDefines(name), name)
+    }
+
+    @Test fun `sha256 and HMAC-SHA256 are the JDK's`() {
+        assumeTrue(clangAvailable())
+        val random = java.util.Random(11); val lines = StringBuilder(); val expected = StringBuilder()
+        // Lengths around the block of SHA-256, for the message and for the key (one longer than a block is hashed first).
+        for (n in listOf(0, 1, 54, 55, 56, 57, 63, 64, 65, 119, 120, 128, 500)) {
+            val text = letters(random, n); val key = letters(random, listOf(0, 1, 32, 63, 64, 65, 200)[n % 7])
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply { init(javax.crypto.spec.SecretKeySpec(if (key.isEmpty()) ByteArray(1) else key.toByteArray(), "HmacSHA256")) }
+            // The JDK takes no empty key; a key is filled with zeros to the block, so one zero byte is the same key.
+            val want = mac.doFinal(text.toByteArray())
+            lines.appendLine("    println(sha256(\"$text\"))"); expected.appendLine(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) })
+            lines.appendLine("    println(Hmac.sha256(\"$key\", \"$text\"))"); expected.appendLine(want.joinToString("") { "%02x".format(it) })
+            lines.appendLine("    println(Hmac.sha256Url(\"$key\", \"$text\"))"); expected.appendLine(url(want))
+            lines.appendLine("    println(Hmac.verify(\"$key\", \"$text\", \"${url(want)}\"), Hmac.verify(\"${key}x\", \"$text\", \"${url(want)}\"))"); expected.appendLine("true false")
+        }
+        val out = runProgramOrSkip(compileOk("module test\nimport std.crypto\nimport std.hash\nfn main()\n$lines"))
+        assertEquals(expected.toString().trim(), out.trim())
+    }
+
+    @Test fun `RS256 signatures made by the JDK verify, and nothing else does`() {
+        assumeTrue(clangAvailable())
+        val random = java.util.Random(5); val lines = StringBuilder(); val expected = StringBuilder()
+        fun sign(algorithm: String, key: java.security.PrivateKey, text: String) = Signature.getInstance(algorithm).apply { initSign(key); update(text.toByteArray()) }.sign()
+        fun number(n: java.math.BigInteger) = url(n.toByteArray().dropWhile { it == 0.toByte() }.toByteArray())
+        for ((bits, exponent) in listOf(2048 to 65537L, 2048 to 3L, 3072 to 65537L, 4096 to 65537L, 2048 to 4294967297L)) {
+            val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(java.security.spec.RSAKeyGenParameterSpec(bits, java.math.BigInteger.valueOf(exponent))) }.generateKeyPair()
+            val public = pair.public as java.security.interfaces.RSAPublicKey
+            val n = number(public.modulus); val e = number(public.publicExponent); val text = letters(random, 40 + bits / 100)
+            val sig = sign("SHA256withRSA", pair.private, text)
+            val changed = sig.clone().also { it[sig.size - 1] = (it[sig.size - 1].toInt() xor 1).toByte() }
+            fun check(n: String, e: String, text: String, sig: String, want: Boolean) {
+                lines.appendLine("    println(Rsa.verifySha256(\"$n\", \"$e\", \"$text\", \"$sig\"))"); expected.appendLine(want)
+            }
+            check(n, e, text, url(sig), true)
+            check(n, e, text, b64(sig), true)                                          // the other alphabet, with its padding
+            check(n, e, text + "x", url(sig), false)
+            check(n, e, text, url(changed), false)
+            check(n, e, text, url(sig.copyOf(sig.size - 1)), false)                    // shorter than the key
+            check(n, e, text, url(ByteArray(1) + sig), false)                          // longer than the key
+            check(n, e, text, url(sign("SHA1withRSA", pair.private, text)), false)     // another hash
+            check(n, e, text, url(sign("SHA512withRSA", pair.private, text)), false)
+            check(n, e, text, url(sign("SHA384withRSA", pair.private, text)), false)
+            check(n, e, text, url(public.modulus.toByteArray().takeLast(sig.size).toByteArray()), false)   // the modulus itself: not below it
+            check(n, e, text, url(ByteArray(sig.size)), false)                         // zero
+            check(n, e, text, url(ByteArray(sig.size - 1) + 1), false)                 // one
+        }
+        // A key of 1024 bits signs rightly and is refused all the same.
+        val small = KeyPairGenerator.getInstance("RSA").apply { initialize(1024) }.generateKeyPair()
+        val smallKey = small.public as java.security.interfaces.RSAPublicKey
+        lines.appendLine("    println(Rsa.verifySha256(\"${number(smallKey.modulus)}\", \"AQAB\", \"m\", \"${url(sign("SHA256withRSA", small.private, "m"))}\"))"); expected.appendLine(false)
+        val out = runProgramOrSkip(compileOk("module test\nimport std.crypto\nfn main()\n$lines"))
+        assertEquals(expected.toString().trim(), out.trim())
+    }
+
+    @Test fun `secrets are of the length asked for and never the same twice`() {
+        assumeTrue(clangAvailable())
+        val out = runProgramOrSkip(compileOk("""
+            module test
+            import std.crypto
+            fn main()
+                let tokens = [Secret.token() for i in [0, 200[]
+                println(tokens.unique().length, ∀ t ∈ tokens: t.length == 43)
+                println(Secret.token(0) == "", Secret.token(1).length, Secret.token(2).length, Secret.token(48).length, Secret.hex(20).length)
+                let many = Secret.bytes(20000)
+                let mean = (∑ b ∈ many: b) / 20000
+                println(many.length, ∀ b ∈ many: 0 ≤ b ∧ b ≤ 255, mean > 120.0 ∧ mean < 135.0, many.unique().length)
+                println(Secret.same("a", "a"), Secret.same("a", "b"), Secret.same("a", "ab"), Secret.same("ab", "a"), Secret.same("", ""))
+        """.trimIndent()))
+        assertEquals("200 true\ntrue 2 3 64 40\n20000 true true 256\ntrue false false false true", out.trim())
+    }
 }

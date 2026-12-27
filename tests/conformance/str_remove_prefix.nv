@@ -1,0 +1,8 @@
+fn main()
+    let etag = "W/\"abc\""
+    println(etag.removePrefix("W/"))
+    println("report.pdf".removeSuffix(".pdf"), "report.pdf".removeSuffix(".txt"))
+    println("aaab".removePrefix("a"), "baaa".removeSuffix("a"))          // once, not as often as it fits
+    println("abc".removePrefix("abc") == "", "abc".removePrefix("abcd"), "abc".removePrefix(""))
+    println("blåbær".removePrefix("blå"), "blåbær".removeSuffix("bær"))
+    println("/static/site.css".trimPrefix("/static").stripSuffix(".css"))  // the names other languages use

@@ -124,6 +124,8 @@ internal class Builtins(private val e: Elaborator) {
         s("contains,includes", "nv_str_contains", TBool, text)
         s("startsWith,hasPrefix", "nv_str_starts_with", TBool, text)
         s("endsWith,hasSuffix", "nv_str_ends_with", TBool, text)
+        s("removePrefix,trimPrefix,stripPrefix,withoutPrefix,removeprefix", "nv_str_remove_prefix", TStr, text)
+        s("removeSuffix,trimSuffix,stripSuffix,withoutSuffix,removesuffix", "nv_str_remove_suffix", TStr, text)
         s("indexOf", "nv_str_index_of", TInt, text)
         s("lastIndexOf", "nv_str_last_index_of", TInt, text)
         s("split", "nv_str_split", TArray(TStr), text)

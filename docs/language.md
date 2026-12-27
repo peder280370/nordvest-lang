@@ -610,6 +610,17 @@ var label: str       // mutable; must be assigned before use
 
 Type inference is bidirectional: the type can be inferred from the initialiser, or the declared type can constrain the initialiser.
 
+A `let` or `var` at the top level of a file is set before `main` runs. Where it is written does not decide when: each is set after the ones its initialiser reads, whether the initialiser names them or calls a function that does, as package variables are in Go. Among those that are ready, the one written first is set first. Two that each need the other first, or one whose initialiser reads itself, have no such order and are the error `initialisation-cycle`.
+
+```
+let total = prices.length * rate()      // set last: it reads prices, and rate() reads factor
+let prices = [3, 5, 8]
+let factor = 2
+
+fn rate() → int
+    → factor
+```
+
 `weak var` and `unowned let` are accepted and are ordinary references (§7.4).
 
 ### 5.2 Assignment

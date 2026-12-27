@@ -3,6 +3,8 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include "nv_platform.h"
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
 #include <direct.h>
@@ -203,6 +205,11 @@ char *nv_plat_getenv(const char *n) {
 }
 int nv_plat_setenv(const char *n, const char *v) { wchar_t *wn = wide(n), *wv = wide(v); BOOL ok = SetEnvironmentVariableW(wn, wv); free(wn); free(wv); return ok ? 0 : -1; }
 int64_t nv_plat_pid(void) { return (int64_t)GetCurrentProcessId(); }
+char *nv_plat_exe_path(void) {
+    char raw[4096];
+    DWORD n = GetModuleFileNameA(NULL, raw, sizeof raw);
+    return n > 0 && n < sizeof raw ? _strdup(raw) : NULL;
+}
 char *nv_plat_capture(const char *cmd, int *exit_code) {
     FILE *f = _popen(cmd, "r");
     if (!f) { if (exit_code) *exit_code = -1; return NULL; }
@@ -212,6 +219,148 @@ char *nv_plat_capture(const char *cmd, int *exit_code) {
     int st = _pclose(f);
     if (exit_code) *exit_code = st;
     return buf;
+}
+
+/* ── sockets (Winsock; link with ws2_32) ────────────────────────────────────
+ * As in the POSIX file: every socket is non-blocking and every wait is a poll. */
+
+static _Thread_local char t_net_reason[160];
+static int64_t net_fail(int e) {
+    snprintf(t_net_reason, sizeof t_net_reason, "Winsock error %d", e);
+    switch (e) {
+        case WSAETIMEDOUT: return NV_NET_TIMEOUT;
+        case WSAECONNREFUSED: return NV_NET_REFUSED;
+        case WSAEADDRINUSE: return NV_NET_IN_USE;
+        case WSAECONNRESET: case WSAECONNABORTED: case WSAENOTCONN: case WSAESHUTDOWN: case WSAENOTSOCK: return NV_NET_CLOSED;
+        default: return NV_NET_OTHER;
+    }
+}
+const char *nv_plat_net_reason(void) { return t_net_reason; }
+static bool net_start(void) {
+    static volatile LONG started;
+    if (!started) { WSADATA d; if (WSAStartup(MAKEWORD(2, 2), &d) != 0) return false; InterlockedExchange(&started, 1); }
+    return true;
+}
+/* 1 when the socket can be read (or written), 0 when the time is up, -1 with WSAGetLastError. */
+static int net_wait(SOCKET s, short events, int64_t timeout_ms) {
+    WSAPOLLFD p = { s, events, 0 };
+    int r = WSAPoll(&p, 1, timeout_ms < 0 ? -1 : timeout_ms > 2000000000 ? 2000000000 : (int)timeout_ms);
+    return r > 0 ? 1 : r;
+}
+static void net_prepare(SOCKET s) { u_long on = 1; ioctlsocket(s, FIONBIO, &on); }
+static void net_no_delay(SOCKET s) { BOOL on = TRUE; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on); }
+static struct addrinfo *net_resolve(const char *host, int port, bool passive) {
+    struct addrinfo hints, *found = NULL; char service[16];
+    if (!net_start()) { snprintf(t_net_reason, sizeof t_net_reason, "Winsock did not start"); return NULL; }
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM; hints.ai_flags = passive ? AI_PASSIVE : 0;
+    snprintf(service, sizeof service, "%d", port);
+    int r = getaddrinfo(host && *host ? host : NULL, service, &hints, &found);
+    if (r != 0) { snprintf(t_net_reason, sizeof t_net_reason, "Winsock error %d", r); return NULL; }
+    return found;
+}
+
+int64_t nv_plat_net_connect(const char *host, int port, int64_t timeout_ms) {
+    struct addrinfo *found = net_resolve(host, port, false);
+    if (!found) return NV_NET_UNKNOWN_HOST;
+    int64_t result = NV_NET_OTHER;
+    for (struct addrinfo *a = found; a; a = a->ai_next) {
+        SOCKET s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (s == INVALID_SOCKET) { result = net_fail(WSAGetLastError()); continue; }
+        net_prepare(s);
+        int e = connect(s, a->ai_addr, (int)a->ai_addrlen) == 0 ? 0 : WSAGetLastError();
+        if (e == WSAEWOULDBLOCK) {
+            int w = net_wait(s, POLLWRNORM, timeout_ms);
+            int n = sizeof e;
+            if (w == 0) e = WSAETIMEDOUT;
+            else if (w < 0) e = WSAGetLastError();
+            else if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&e, &n) != 0) e = WSAGetLastError();
+        }
+        if (e == 0) { net_no_delay(s); freeaddrinfo(found); return (int64_t)s; }
+        closesocket(s);
+        result = net_fail(e);
+    }
+    freeaddrinfo(found);
+    return result;
+}
+int64_t nv_plat_net_listen(const char *host, int port, int backlog) {
+    struct addrinfo *found = net_resolve(host, port, true);
+    if (!found) return NV_NET_UNKNOWN_HOST;
+    int64_t result = NV_NET_OTHER;
+    for (struct addrinfo *a = found; a; a = a->ai_next) {
+        SOCKET s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (s == INVALID_SOCKET) { result = net_fail(WSAGetLastError()); continue; }
+        net_prepare(s);
+        if (bind(s, a->ai_addr, (int)a->ai_addrlen) == 0 && listen(s, backlog > 0 ? backlog : 128) == 0) { freeaddrinfo(found); return (int64_t)s; }
+        result = net_fail(WSAGetLastError());
+        closesocket(s);
+    }
+    freeaddrinfo(found);
+    return result;
+}
+int64_t nv_plat_net_accept(int64_t listener, int64_t timeout_ms) {
+    for (;;) {
+        int w = net_wait((SOCKET)listener, POLLRDNORM, timeout_ms);
+        if (w == 0) return net_fail(WSAETIMEDOUT);
+        if (w < 0) return net_fail(WSAGetLastError());
+        SOCKET s = accept((SOCKET)listener, NULL, NULL);
+        if (s != INVALID_SOCKET) { net_prepare(s); net_no_delay(s); return (int64_t)s; }
+        int e = WSAGetLastError();
+        if (e != WSAEWOULDBLOCK && e != WSAECONNRESET) return net_fail(e);
+    }
+}
+int64_t nv_plat_net_read(int64_t s, void *buf, int64_t n, int64_t timeout_ms) {
+    for (;;) {
+        int got = recv((SOCKET)s, (char *)buf, n > 1 << 30 ? 1 << 30 : (int)n, 0);
+        if (got >= 0) return got;
+        int e = WSAGetLastError();
+        if (e != WSAEWOULDBLOCK) return net_fail(e);
+        int w = net_wait((SOCKET)s, POLLRDNORM, timeout_ms);
+        if (w == 0) return net_fail(WSAETIMEDOUT);
+        if (w < 0) return net_fail(WSAGetLastError());
+    }
+}
+int64_t nv_plat_net_write(int64_t s, const void *buf, int64_t n, int64_t timeout_ms) {
+    for (int64_t done = 0; done < n; ) {
+        int64_t rest = n - done;
+        int put = send((SOCKET)s, (const char *)buf + done, rest > 1 << 30 ? 1 << 30 : (int)rest, 0);
+        if (put >= 0) { done += put; continue; }
+        int e = WSAGetLastError();
+        if (e != WSAEWOULDBLOCK) return net_fail(e);
+        int w = net_wait((SOCKET)s, POLLWRNORM, timeout_ms);
+        if (w == 0) return net_fail(WSAETIMEDOUT);
+        if (w < 0) return net_fail(WSAGetLastError());
+    }
+    return n;
+}
+void nv_plat_net_finish(int64_t s) { shutdown((SOCKET)s, SD_SEND); }
+void nv_plat_net_close(int64_t s)  { closesocket((SOCKET)s); }
+static bool net_name(int64_t s, bool remote, struct sockaddr_storage *a) {
+    int n = sizeof *a;
+    return (remote ? getpeername((SOCKET)s, (struct sockaddr *)a, &n) : getsockname((SOCKET)s, (struct sockaddr *)a, &n)) == 0;
+}
+int nv_plat_net_port(int64_t s) {
+    struct sockaddr_storage a;
+    if (!net_name(s, false, &a)) return -1;
+    return a.ss_family == AF_INET6 ? ntohs(((struct sockaddr_in6 *)&a)->sin6_port) : ntohs(((struct sockaddr_in *)&a)->sin_port);
+}
+char *nv_plat_net_address(int64_t s, bool remote) {
+    struct sockaddr_storage a; char host[64], out[96];
+    if (!net_name(s, remote, &a)) return NULL;
+    if (a.ss_family == AF_INET6) {
+        struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&a;
+        if (!inet_ntop(AF_INET6, &v6->sin6_addr, host, sizeof host)) return NULL;
+        snprintf(out, sizeof out, "[%s]:%d", host, ntohs(v6->sin6_port));
+    } else {
+        struct sockaddr_in *v4 = (struct sockaddr_in *)&a;
+        if (!inet_ntop(AF_INET, &v4->sin_addr, host, sizeof host)) return NULL;
+        snprintf(out, sizeof out, "%s:%d", host, ntohs(v4->sin_port));
+    }
+    return _strdup(out);
+}
+
+bool nv_plat_random(void *buffer, int64_t count) {
+    return BCryptGenRandom(NULL, (PUCHAR)buffer, (ULONG)count, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
 }
 
 uint64_t nv_plat_entropy(void) {

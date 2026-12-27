@@ -176,4 +176,24 @@ class StringRuntimeTest : NvCompilerTestBase() {
         val out = runProgram(ir)
         assertEquals("ababab", out)
     }
+
+    @Test fun `toInt gives nil for what an int cannot hold and for what is no integer`() {
+        val ir = compileOk("""
+            fn main()
+                let texts = ["12", " -7 ", "+3", "0x1F", "-0b101", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "18446744073709551616", "--5", "+-5", "1x", "", "0x", "-"]
+                println(texts.map(t → t.toInt()))
+        """.trimIndent())
+        assertEquals("[12, -7, 3, 31, -5, 9223372036854775807, -9223372036854775808, nil, nil, nil, nil, nil, nil, nil, nil]", runProgram(ir))
+    }
+
+    @Test fun `a string among strings is found whatever else the array holds`() {
+        val ir = compileOk("""
+            fn main()
+                let names = ["", "a", "ab", "abc", "b"]
+                let found = [w for w in ["ab", "", "abd", "c", "abc", "A"] if w ∈ names]
+                let mixed: [str?] = ["x", nil, "y"]
+                println(found, names.indexOf("abc"), names.indexOf("zz"), "y" ∈ mixed, "z" ∈ mixed)
+        """.trimIndent())
+        assertEquals("[\"ab\", \"\", \"abc\"] 3 -1 true false", runProgram(ir))
+    }
 }

@@ -14,6 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 
 typedef int64_t nv_word;
@@ -225,6 +226,30 @@ static inline double  nv_to_f(nv_word w)  { union { double d; nv_word w; } u; u.
 #define NV_P(w) ((void *)(intptr_t)(w))
 
 /* Data attached to an object by identity (file handles, compiled patterns). */
+/* A connection of std.net, as nv_lib.c and nv_tls.c share it. One that is encrypted has `tls` and the
+   functions that read and write through it; they answer as nv_plat_net_read and _write do, and have said
+   why with nv_net_fail when the answer is below 0. nv_lib.c names nothing of nv_tls.c, so a program that
+   never encrypts links none of it. */
+enum { NV_NET_BUF = 16384 };
+typedef struct NvTlsOps {
+    int64_t (*read)(void *tls, void *buf, int64_t n);
+    int64_t (*write)(void *tls, const void *buf, int64_t n);
+    void    (*finish)(void *tls);                  /* nothing more will be written: says goodbye to the other side */
+    void    (*free)(void *tls);                    /* frees tls, and sends nothing */
+} NvTlsOps;
+/* `fd` is -1 from the moment the connection is closed. The socket itself is closed, and `tls` freed, only
+   when no task is inside a call on it (`users`, `ending`): were it closed under a task that waits on it,
+   the system could give its number to the next socket, and that task would read another's connection. */
+typedef struct NvNetSock {
+    int64_t fd, timeout_ms; int64_t pos, len; void *tls; const NvTlsOps *ops;
+    _Atomic int64_t users, ending;                 /* tasks inside a call; the socket still to close, or -1 */
+    unsigned char buf[NV_NET_BUF];
+} NvNetSock;
+NvNetSock *nv_net_sock(NvStr *handle);             /* NULL, with the failure said, if it is closed */
+bool       nv_net_hold(NvNetSock *s);              /* before a call that uses s->fd; false, and not held, if it is closed */
+void       nv_net_release(NvNetSock *s);           /* after it */
+void      *nv_net_fail(int64_t code, const char *text);   /* says why a call failed (text NULL: the system's words); gives NULL */
+
 void  nv_handle_put(void *key, void *value);
 void *nv_handle_get(void *key);
 void *nv_handle_take(void *key);

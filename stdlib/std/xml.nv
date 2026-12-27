@@ -1,0 +1,1412 @@
+/**
+ * XML: a document as a tree, as a run of events, and written out.
+ *
+ *     read into a tree      let root = Xml.parse(text)?                → Node, the root element
+ *     walk                  root.name(), root.attr("id"), root.elements(), root.child("title"), root.all("item")
+ *     text                  root.text()                                 all the text inside, in order
+ *     find                  root.query("item[kind=book] > title"), root.first("#main")     CSS selectors
+ *     change                node.set("id", "x"), node.add(Element("p", [:], [Text("hi")]))
+ *     write                 root.toXml(), root.toXml(indent: 2), Xml.declaration() + root.toXml()
+ *     build                 let w = XmlWriter(indent: 2); w.start("a", ["href": u]); w.text("x"); w.end(); w.toString()
+ *     event by event        let r = XmlReader(text); while r.next()? … r.kind, r.name, r.attr("id"), r.content
+ *     a file                Xml.read(path)?, XmlReader.open(path)?      read a part at a time
+ *     namespaces            e.namespace(), e.localName(), e.named(uri, "rect"), e.attrNs(uri, "href"), root.query("s|rect", ["s": uri])
+ *
+ * A `Node` is an `Element` (a name, attributes, children), a `Text`, a `CData`, a
+ * `Comment`, an `Instruction` (`<?target data?>`) or a `Doctype`; take one apart
+ * with `match`. `XmlReader` gives a large document a piece at a time without
+ * building the tree, and the tree is built with it.
+ *
+ * What is read must be well formed: one root, every element closed in order, every
+ * attribute in quotes and written once. The five entities of XML (`&lt;` `&gt;`
+ * `&amp;` `&quot;` `&apos;`), character references, and the entities that the
+ * document declares in its `<!DOCTYPE` are read. Such an entity stands for text:
+ * one that holds markup is an error, what they expand to in all is bounded, and
+ * one kept in a file outside the document is not fetched. The other declarations
+ * of a doctype are passed by: a document is not checked against them. An error
+ * names the line and column.
+ *
+ * Namespaces: a name is kept as it is written (`svg:rect`), and `namespace()` gives
+ * the URI that its prefix, or the default namespace, was declared as (`xmlns:svg`,
+ * `xmlns`); `named(uri, "rect")`, `childNs`, `allNs` and `attrNs` ask by namespace
+ * and name, whatever the prefix. A prefix that is not declared is an error. In a
+ * selector `title` is that name in any namespace, and `a|title` in the namespace
+ * given for `a`: `root.query("a|entry > a|title", ["a": "http://www.w3.org/2005/Atom"])`.
+ * A tree built in the program declares a namespace with the attribute, and
+ * `scoped()` works out the namespaces of what is inside.
+ *
+ * `XmlReader.open(path)` and `Xml.read(path)` read a file a part at a time.
+ * A file is UTF-8 unless its byte order mark or its declaration says otherwise: UTF-16 and
+ * windows-1252 (ISO 8859-1, ASCII) are read as well, such a file whole, and any other encoding is an `Err`.
+ *
+ * `Xml.parse` leaves out the white space that only lays a document out: the text
+ * between the elements of an element that holds nothing else. `keepSpace: true`
+ * keeps every character.
+ */
+module std.xml
+
+import std.string
+import std.io
+import std.fs
+import std.bytes
+import std.encoding
+
+/** The byte order mark, which a text that was UTF-8 with one begins with. */
+let MARK = 0xFEFF.toChar().toString()
+
+/**
+ * The encoding that the first bytes of a document say it is in: by its byte order mark, by how `<?` is spelt
+ * where there is none, or by the `encoding` of its declaration. "utf-8" where nothing says.
+ */
+fn encodingOf(first: [int]) → str
+    if let mark = Charset.marked(first)
+        → mark
+    if len(first) ≥ 4 ∧ first[0] + first[2] == 0 ∧ first[1] == 60
+        → "utf-16be"
+    if len(first) ≥ 4 ∧ first[1] + first[3] == 0 ∧ first[0] == 60
+        → "utf-16le"
+    // The declaration is ASCII in every encoding that has come this far.
+    let t = Scanner("".join([b.toChar().toString() for b in first if b < 128]))
+    if ¬t.take("<?xml")
+        → "utf-8"
+    let declaration = Scanner(t.upTo(">"))
+    if declaration.until("encoding") == nil
+        → "utf-8"
+    _ = declaration.take("encoding")
+    declaration.skip(" \t\r\n=")
+    let quote = declaration.next().toString()
+    → declaration.until(quote) ?? "utf-8"
+
+/** The namespace that the prefix `xml` always means (`xml:lang`, `xml:space`). */
+let XML_NS = "http://www.w3.org/XML/1998/namespace"
+/** The namespace of the declarations themselves, which no prefix may be given. */
+let XMLNS_NS = "http://www.w3.org/2000/xmlns/"
+/** How much of a file an `XmlReader` reads at a time, in bytes. */
+let PIECE = 65536
+
+/** The prefix of a name: `svg` for `svg:rect`, "" for a name without one. */
+fn prefixOf(name: str) → str
+    let at = name.indexOf(":")
+    → if at < 0 then "" else name.slice(0, at)
+
+/** A name without its prefix. */
+fn localOf(name: str) → str
+    let at = name.indexOf(":")
+    → if at < 0 then name else name.slice(at + 1)
+
+/** The attribute that declares a prefix: `xmlns:svg`, or `xmlns` for the default namespace, whose prefix is "". */
+fn declarationOf(prefix: str) → str
+    → if prefix == "" then "xmlns" else "xmlns:" + prefix
+
+/** A map with the entries of `over` laid over those of `under`; `under` itself where there are none. */
+fn joined(under: [str: str], over: [str: str]) → [str: str]
+    if len(over) == 0
+        → under
+    let both = under.copy()
+    both.setAll(over)
+    → both
+
+/** What a prefix means at an element: by a declaration written on the element itself, else by what is in scope around it. */
+fn meaning(prefix: str, attributes: [str: str], scope: [str: str]) → str?
+    if prefix == "xml"
+        → XML_NS
+    → attributes[declarationOf(prefix)] ?? scope[prefix]
+
+/**
+ * A piece of a document.
+ *
+ * aka: XmlNode, Element, ElementTree, DOM, Tag
+ */
+@since("0.2.0")
+pub sealed class Node
+    Element(tag: str, attributes: [str: str], children: [Node], scope: [str: str] = [:])
+    Text(content: str)
+    CData(content: str)
+    Comment(content: str)
+    Instruction(target: str, content: str)
+    Doctype(content: str)
+
+/**
+ * What an `XmlReader` has just read.
+ *
+ * aka: XmlEvent, TokenType, EventType
+ */
+@since("0.2.0")
+pub enum XmlKind
+    Start, End, Text, CData, Comment, Instruction, Doctype
+
+/** The text of a character reference such as `#x41` or `#65` without its `&` and `;`; nil if it names no character. */
+fn referenced(body: str) → str?
+    let hex = body.startsWith("#x") ∨ body.startsWith("#X")
+    let digits = body.slice(if hex then 2 else 1)
+    if digits == "" ∨ digits.length > 7
+        → nil
+    var n = 0
+    for c in digits.chars()
+        let d = match c
+            ['0', '9']: c.toInt() - '0'.toInt()
+            ['a', 'f']: c.toInt() - 'a'.toInt() + 10
+            ['A', 'F']: c.toInt() - 'A'.toInt() + 10
+            _: 99
+        if d ≥ (if hex then 16 else 10)
+            → nil
+        n = n * (if hex then 16 else 10) + d
+    → if n == 0 ∨ n > 0x10FFFF ∨ n ∈ [0xD800, 0xDFFF] then nil else n.toChar().toString()
+
+/** A text with `&`, `<` and `>` written as XML writes them in text. */
+fn escapedText(text: str) → str
+    let s = Scanner(text)
+    let first = s.upTo("&<>")
+    if s.atEnd()
+        → text
+    var out: [str] = [first]
+    while ¬s.atEnd()
+        let c = s.next()
+        out.push(if c == '&' then "&amp;" else if c == '<' then "&lt;" else "&gt;")
+        out.push(s.upTo("&<>"))
+    → out.join("")
+
+/** A text as the value of an attribute in double quotes: `&`, `<`, `"` and the white space that reading would turn into a space are written as references. */
+fn escapedValue(text: str) → str
+    let s = Scanner(text)
+    let first = s.upTo("&<\"\n\r\t")
+    if s.atEnd()
+        → text
+    var out: [str] = [first]
+    while ¬s.atEnd()
+        let entity = match s.next()
+            '&': "&amp;"
+            '<': "&lt;"
+            '"': "&quot;"
+            '\n': "&#10;"
+            '\r': "&#13;"
+            _: "&#9;"
+        out.push(entity)
+        out.push(s.upTo("&<\"\n\r\t"))
+    → out.join("")
+
+/**
+ * Reads a document one piece at a time: `next` moves to the next piece, and `kind`, `name`, `content`
+ * and `attributes` say what it is. An element is a `Start` and, after what it holds, an `End`;
+ * `<a/>` is both, one after the other. White space outside the root element is passed by.
+ *
+ * aka: StAX, XmlPullParser, SAX, Decoder, tokenizer
+ */
+@since("0.2.0")
+pub class XmlReader(source: str)
+    var s: Scanner = Scanner(source)
+
+    init
+        _ = s.take(MARK)
+
+    /** What was read last. */
+    pub var kind: XmlKind = XmlKind.Text
+    /** The name of the element of a `Start` or an `End`, or the target of an `Instruction`. */
+    pub var name: str = ""
+    /** The text of a `Text` (references resolved), a `CData`, a `Comment`, a `Doctype`, or the data of an `Instruction`. */
+    pub var content: str = ""
+    /** The attributes of a `Start`, in the order they were written, references resolved. A declaration of a namespace (`xmlns`, `xmlns:p`) is one of them. */
+    pub var attributes: [str: str] = [:]
+    /** The namespace of the element of a `Start` or an `End`: the URI that its prefix, or the default namespace, was declared as. "" if it is in none. */
+    pub var namespace: str = ""
+    /** The namespaces in scope at the element of a `Start` or an `End`, by prefix; the default namespace is under "". */
+    pub var scope: [str: str] = [:]
+
+    var stack: [str] = []
+    var openedOn: [int] = []
+    var spaces: [str] = []
+    var scopes: [[str: str]] = []
+    var closing: bool = false
+    var rooted: bool = false
+    // Whether the start tag being read declares a namespace, and whether an attribute of it has a prefix.
+    var declares: bool = false
+    var prefixed: bool = false
+    // The entities that the doctype declared, with their text as written; those it only points to; and how much has come of expanding them.
+    var entities: [str: str] = [:]
+    var outside: [str: bool] = [:]
+    var spent: int = 0
+
+    // A reader over a file holds a part of it: what is read is dropped, and more is read when a piece runs into the end.
+    var file: File? = nil
+    var size: int = source.byteLength
+    /** True when what was being read ran into the end of the part that is held. */
+    var starved: bool = false
+    // The lines, and the characters of the line it begins in, that lie before the part held.
+    var linesBefore: int = 0
+    var columnsBefore: int = 0
+
+    /**
+     * A reader over a file, which is read a part at a time as the reader goes: a document larger than memory can be gone through.
+     * The file is closed when the document ends or an error is met; `close` closes it sooner.
+     *
+     * Err: the file cannot be opened, or it is in an encoding that is not read (`Xml.decode`).
+     */
+    pub static fn open(path: str) → Result<XmlReader>
+        let probe = File.open(path) ?? throw "xml: cannot read {path}"
+        let first = probe.readBytes(256) ?? Bytes()
+        probe.close()
+        // A document that is not UTF-8 is read whole, and made UTF-8.
+        if Charset.named(encodingOf(first.toArray())) ≠ "utf-8"
+            → Ok(XmlReader(Xml.decode(readBytes(path) ?? throw "xml: cannot read {path}")?))
+        let f = File.open(path) ?? throw "xml: cannot read {path}"
+        let r = XmlReader(f.read(PIECE) ?? "")
+        r.file = f
+        → Ok(r)
+
+    /** Closes the file of a reader made by `open`, when the rest of the document is not wanted. */
+    pub fn close()
+        if let f = file
+            f.close()
+        file = nil
+
+    /** The name of the element of a `Start` or an `End` without its prefix. */
+    pub fn localName() → str
+        → localOf(name)
+
+    /** The prefix of the name of the element of a `Start` or an `End`; "" if it has none. */
+    pub fn prefix() → str
+        → prefixOf(name)
+
+    /**
+     * An attribute of the `Start` read last, by its namespace and its name without a prefix. An attribute written without a prefix is in no namespace: its `uri` is "".
+     *
+     * nil: the element has no such attribute, or what was read last is not a `Start`.
+     */
+    pub fn attrNs(uri: str, local: str) → str?
+        if kind ≠ XmlKind.Start
+            → nil
+        if uri == ""
+            → attributes[local]
+        for (key, value) in attributes if key.endsWith(":" + local) ∧ ¬key.startsWith("xmlns:")
+            if meaning(prefixOf(key), attributes, scope) == uri
+                → value
+        → nil
+
+    /** How many elements are open around what was read last; the root's `Start` and `End` are at 0. */
+    pub fn depth() → int
+        → if kind == XmlKind.Start then len(stack) - 1 else len(stack)
+
+    /** The line that the reader has come to, counted from 1. */
+    pub fn line() → int
+        → linesBefore + s.line()
+
+    /**
+     * An attribute of the `Start` read last.
+     *
+     * nil: the element has no such attribute, or what was read last is not a `Start`.
+     */
+    pub fn attr(key: str) → str?
+        → if kind == XmlKind.Start then attributes[key] else nil
+
+    fn fail(message: str) → str
+        let column = s.column() + (if s.line() == 1 then columnsBefore else 0)
+        → "xml: line {line()}, column {column}: {message}"
+
+    /** The text up to a mark, and the mark taken with it; nil, and `starved`, if the part held does not have the mark. */
+    fn through(mark: str) → str?
+        let found = s.through(mark)
+        starved = starved ∨ found == nil
+        → found
+
+    /** Drops what lies before `from` and reads on in the file. False, with the file closed, if it has no more. */
+    fn more(from: int) → bool
+        s.at = from
+        let f = file ?? → false
+        let rest = size - from
+        let read = f.read(if rest > PIECE then rest else PIECE)
+        if read == nil
+            close()
+            → false
+        columnsBefore = s.column() - 1 + (if s.line() == 1 then columnsBefore else 0)
+        linesBefore += s.line() - 1
+        s = Scanner(s.rest() + read)
+        size = s.text.byteLength
+        → true
+
+    /**
+     * Moves to the next piece. Ok(false) when the document has ended.
+     *
+     * Err: the document is not well formed here: a tag that is not closed or closes another element, an attribute without quotes or written twice, a stray `<` or `&`, an entity of the document's own, text outside the root, no root or a second one. The message starts with `xml: line N, column M:`.
+     * aka: read, nextEvent, token
+     */
+    pub fn next() → Result<bool>
+        example
+            let r = XmlReader("<a x=\"1\"><b/>t &amp; u</a>")
+            r.next() == Ok(true) ∧ r.kind == XmlKind.Start ∧ r.name == "a" ∧ r.attr("x") == "1" ∧ r.next() == Ok(true) ∧ r.name == "b" ∧ r.next() == Ok(true) ∧ r.kind == XmlKind.End ∧ r.next() == Ok(true) ∧ r.content == "t & u" ∧ r.next() == Ok(true) ∧ r.next() == Ok(false)
+        example XmlReader("<a><b></a>").next().isOk()
+        example
+            let r = XmlReader("<a:b xmlns:a=\"urn:x\" a:k=\"v\"/>")
+            r.next() == Ok(true) ∧ r.namespace == "urn:x" ∧ r.localName() == "b" ∧ r.attrNs("urn:x", "k") == "v"
+        example XmlReader("<a:b/>").next().isErr()
+        if closing
+            closing = false
+            kind = XmlKind.End
+            leave()
+            → Ok(true)
+        while true
+            // A piece is read from a part that holds the start of it at least; one that runs into the end of the part is read again from a longer one.
+            while file ≠ nil ∧ size - s.at < 16 ∧ more(s.at)
+                continue
+            let from = s.at
+            starved = false
+            let step = piece()
+            if file == nil ∨ ¬(starved ∨ (step.isErr() ∧ size - s.at < 16))
+                if step.isErr() ∨ step == Ok(false)
+                    close()
+                → step
+            _ = more(from)
+        → Ok(false)
+
+    /** Leaves the element that is open: an `End` is about it. */
+    fn leave()
+        name = stack.pop()
+        _ = openedOn.pop()
+        namespace = spaces.pop()
+        scope = scopes.pop()
+
+    /** Reads the next piece from the part that is held. */
+    fn piece() → Result<bool>
+        if len(stack) == 0
+            s.skipSpace()
+        if s.atEnd()
+            starved = true
+            → finished()
+        if ¬s.has("<")
+            → chars()
+        if s.take("<!--")
+            → marked(XmlKind.Comment, "-->", "a comment")
+        if s.take("<![CDATA[")
+            → if len(stack) == 0 then Err(fail("a CDATA section stands outside the root element")) else marked(XmlKind.CData, "]]>", "a CDATA section")
+        if s.take("<?")
+            → instruction()
+        if s.take("<!DOCTYPE")
+            → doctype()
+        → if s.take("</") then endTag() else startTag()
+
+    fn finished() → Result<bool>
+        if len(stack) > 0
+            throw fail("<{stack.last() ?? ""}>, opened on line {openedOn.last() ?? 0}, is not closed")
+        if ¬rooted
+            throw fail("the document has no element")
+        → Ok(false)
+
+    /** Text up to the next tag. */
+    fn chars() → Result<bool>
+        if len(stack) == 0
+            throw fail(if rooted then "text follows the root element" else "text stands before the root element")
+        kind = XmlKind.Text
+        let raw = s.upTo("<")
+        starved = starved ∨ s.atEnd()
+        content = resolved(raw, false)?
+        → Ok(true)
+
+    /** A piece that runs to a mark: a comment or a CDATA section. */
+    fn marked(what: XmlKind, mark: str, called: str) → Result<bool>
+        kind = what
+        content = through(mark) ?? throw fail("{called} is not closed with {mark}")
+        → Ok(true)
+
+    fn instruction() → Result<bool>
+        kind = XmlKind.Instruction
+        name = named("a processing instruction")?
+        content = (through("?>") ?? throw fail("<?{name} is not closed with ?>")).trim()
+        → Ok(true)
+
+    fn doctype() → Result<bool>
+        if rooted
+            throw fail("<!DOCTYPE stands after the root element")
+        kind = XmlKind.Doctype
+        let from = s.at
+        _ = s.upTo("[>")
+        if s.take("[")
+            declarations()?
+        content = s.slice(from, s.at).trim()
+        → if s.take(">") then Ok(true) else Err(fail("<!DOCTYPE is not closed"))
+
+    /** The declarations of a doctype, from after their `[` through their `]`. The entities are kept; the rest says what a document may hold, which is not checked. */
+    fn declarations() throws str
+        while true
+            s.skipSpace()
+            if s.take("]")
+                s.skipSpace()
+                return
+            if s.take("<!--")
+                _ = through("-->") ?? throw fail("a comment is not closed with -->")
+            else if s.take("<!ENTITY")
+                entity()?
+            else if s.take("<!") ∨ s.take("<?")
+                declarationEnd()?
+            else if s.take("%")
+                _ = through(";") ?? throw fail("`%` in the declarations of <!DOCTYPE does not start a reference")
+            else
+                throw fail("the declarations of <!DOCTYPE are not closed with ]")
+
+    /** Passes by the rest of a declaration, through its `>`: one inside quotes does not end it. */
+    fn declarationEnd() throws str
+        while true
+            _ = s.upTo("\"'>")
+            if s.take(">")
+                return
+            if s.atEnd()
+                throw fail("a declaration of <!DOCTYPE is not closed")
+            let quote = s.next().toString()
+            _ = through(quote) ?? throw fail("a value in a declaration of <!DOCTYPE is not closed")
+
+    /** `<!ENTITY name "text">`, from after `<!ENTITY`. The first declaration of a name is the one that counts. */
+    fn entity() throws str
+        s.skipSpace()
+        // An entity of the declarations themselves (`%name;`) is used only in a file of declarations, which is not read.
+        let parameter = s.take("%")
+        s.skipSpace()
+        let called = named("an entity")?
+        s.skipSpace()
+        let quote = s.peek().toString()
+        if quote ≠ "\"" ∧ quote ≠ "'"
+            outside[called] = true
+            → declarationEnd()
+        _ = s.next()
+        let text = through(quote) ?? throw fail("the text of the entity {called} is not closed")
+        if ¬parameter ∧ ¬entities.contains(called)
+            entities[called] = text
+        → declarationEnd()
+
+    /** A name: letters, digits and `_ - . :`, beginning with a letter, `_` or `:`. */
+    fn named(what: str) → Result<str>
+        let first = s.peek()
+        let word = s.word(":_-.")
+        if word == "" ∨ first.isDigit() ∨ first == '-' ∨ first == '.'
+            throw fail("expected the name of {what}" + (if s.atEnd() then "" else ", found '{first}'"))
+        → Ok(word)
+
+    fn startTag() → Result<bool>
+        if len(stack) == 0 ∧ rooted
+            throw fail("a second root element")
+        let on = line()
+        _ = s.take("<")
+        let began = s.at
+        kind = XmlKind.Start
+        name = named("an element")?
+        attributes = [:]
+        declares = false
+        prefixed = false
+        while true
+            let spaced = s.peek().isWhitespace()
+            s.skipSpace()
+            if s.take(">")
+                break
+            if s.take("/>")
+                closing = true
+                break
+            if s.atEnd() ∨ ¬spaced
+                throw fail(if s.atEnd() then "<{name} is not closed" else "expected a space, `>` or `/>` in <{name}, found '{s.peek()}'")
+            attribute()?
+        // What is wrong with a namespace is said at the name of the element.
+        let after = s.at
+        s.at = began
+        bind()?
+        s.at = after
+        rooted = true
+        stack.push(name)
+        openedOn.push(on)
+        spaces.push(namespace)
+        scopes.push(scope)
+        → Ok(true)
+
+    /** Works out the namespaces of the start tag just read: what it declares, and what its name and the names of its attributes then mean. */
+    fn bind() throws str
+        var here = scopes.last() ?? [:]
+        if declares
+            here = here.copy()
+            for (key, uri) in attributes if key == "xmlns" ∨ key.startsWith("xmlns:")
+                let prefix = declared(key, uri)?
+                here[prefix] = uri
+        scope = here
+        namespace = spaceOf(name, true)?
+        if ¬prefixed
+            return
+        // Two attributes are one if their namespaces and their names are, whatever their prefixes.
+        var seen: [str] = []
+        for key in attributes.keys() if key.contains(":") ∧ ¬key.startsWith("xmlns:")
+            let full = spaceOf(key, false)? + " " + localOf(key)
+            if full ∈ seen
+                throw fail("the attribute {key} is written twice: another prefix of <{name}> means the same namespace")
+            seen.push(full)
+
+    /** The prefix that a declaration gives a meaning, "" for the default namespace. */
+    fn declared(key: str, uri: str) → Result<str>
+        let prefix = if key == "xmlns" then "" else key.slice(6)
+        if prefix == "xmlns" ∨ uri == XMLNS_NS
+            throw fail("the prefix xmlns and its namespace are the language's own, and are not declared")
+        if (prefix == "xml") ≠ (uri == XML_NS)
+            throw fail("the prefix xml means {XML_NS}, and no other prefix does")
+        if prefix ≠ "" ∧ uri == ""
+            throw fail("xmlns:{prefix}=\"\" declares nothing: a prefix cannot be taken back")
+        → Ok(prefix)
+
+    /** The namespace of a name of the start tag being read. An attribute without a prefix is in none; an element without one is in the default namespace. */
+    fn spaceOf(qualified: str, element: bool) → Result<str>
+        let prefix = prefixOf(qualified)
+        let local = localOf(qualified)
+        if ¬qualified.contains(":")
+            → Ok(if element then scope[""] ?? "" else "")
+        if prefix == "" ∨ local == "" ∨ local.contains(":")
+            throw fail("'{qualified}' is not a name: a colon stands once, between a prefix and a name")
+        if prefix == "xmlns"
+            throw fail("an element is not named with the prefix xmlns")
+        → Ok(meaning(prefix, [:], scope) ?? throw fail("the prefix '{prefix}' of {qualified} is not declared: write xmlns:{prefix}=\"…\" on the element or on one around it"))
+
+    fn attribute() throws str
+        let key = named("an attribute")?
+        s.skipSpace()
+        if ¬s.take("=")
+            throw fail("the attribute {key} has no value: write {key}=\"…\"")
+        s.skipSpace()
+        let quote = s.peek().toString()
+        if quote ≠ "\"" ∧ quote ≠ "'"
+            throw fail("the value of {key} is not in quotes")
+        _ = s.next()
+        let raw = through(quote) ?? throw fail("the value of {key} is not closed")
+        if raw.contains("<")
+            throw fail("`<` in the value of {key}: write &lt;")
+        if attributes.contains(key)
+            throw fail("the attribute {key} is written twice")
+        declares = declares ∨ key == "xmlns" ∨ key.startsWith("xmlns:")
+        prefixed = prefixed ∨ (key.contains(":") ∧ ¬key.startsWith("xmlns:"))
+        attributes[key] = resolved(raw, true)?
+
+    fn endTag() → Result<bool>
+        let from = s.at - 2
+        kind = XmlKind.End
+        name = named("an element")?
+        s.skipSpace()
+        if ¬s.take(">")
+            throw fail("</{name} is not closed")
+        let expected = stack.last() ?? throw fail("</{name}> closes nothing")
+        if expected ≠ name
+            s.at = from
+            throw fail("</{name}> closes <{expected}>, opened on line {openedOn.last() ?? 0}")
+        leave()
+        → Ok(true)
+
+    /** A text with its references resolved; in an attribute's value a line break or a tab is a space. */
+    fn resolved(raw: str, value: bool) → Result<str>
+        let text = if value then raw.replace("\r\n", " ").replace("\n", " ").replace("\t", " ").replace("\r", " ") else raw
+        → expanded(text, 0)
+
+    /** A text with each reference in it as what it stands for. `depth` is how many entities it is inside. */
+    fn expanded(text: str, depth: int) → Result<str>
+        if ¬text.contains("&")
+            → Ok(text)
+        let t = Scanner(text)
+        var out: [str] = []
+        while true
+            out.push(t.upTo("&"))
+            if ¬t.take("&")
+                → Ok(out.join(""))
+            let body = t.through(";") ?? throw fail("`&` does not start a reference: write &amp;")
+            let known = match body
+                "lt": "<"
+                "gt": ">"
+                "amp": "&"
+                "quot": "\""
+                "apos": "'"
+                _: if body.startsWith("#") then referenced(body) ?? throw fail("&{body}; is not a character") else own(body, depth)?
+            out.push(known)
+        → Ok(out.join(""))
+
+    /** What an entity that the document declared stands for, with the references in its text expanded in turn. */
+    fn own(called: str, depth: int) → Result<str>
+        if outside.contains(called)
+            throw fail("&{called}; is kept in a file outside the document, and a reader does not fetch what a document tells it to")
+        let text = entities[called] ?? throw fail("&{called}; is not declared: lt, gt, amp, quot and apos are XML's own, and a document declares others in its <!DOCTYPE")
+        if depth ≥ 16
+            throw fail("&{called}; is declared in terms of itself")
+        if text.contains("<")
+            throw fail("&{called}; holds markup, and an entity is expanded as text")
+        let value = expanded(text, depth + 1)?
+        // A few short entities that name each other can stand for gigabytes, so what they come to is counted.
+        spent += value.byteLength
+        if spent > 16000000
+            throw fail("the entities of the document expand to more than 16 MB")
+        → Ok(value)
+
+/** The children as a tree keeps them: without the white space that only laid the document out. */
+fn tidied(children: [Node], keepSpace: bool) → [Node]
+    if keepSpace ∨ ¬(∃ c ∈ children: c.isElement()) ∨ (∃ c ∈ children: c.isText() ∧ c.text().trim() ≠ "")
+        → children
+    → children.filter(c → ¬c.isText())
+
+/** Reads every node up to the end of the document: the root, and the comments, instructions and doctype around it. */
+fn nodes(r: XmlReader, keepSpace: bool) → Result<[Node]>
+    var levels: [[Node]] = [[]]
+    var names: [str] = []
+    var attrs: [[str: str]] = []
+    var scopes: [[str: str]] = []
+    while r.next()?
+        let here = levels[len(levels) - 1]
+        match r.kind
+            XmlKind.Start:
+                names.push(r.name)
+                attrs.push(r.attributes)
+                scopes.push(r.scope)
+                levels.push([])
+            XmlKind.End:
+                let children = tidied(levels.pop(), keepSpace)
+                levels[len(levels) - 1].push(Element(names.pop(), attrs.pop(), children, scopes.pop()))
+            XmlKind.Text: here.push(Text(r.content))
+            XmlKind.CData: here.push(CData(r.content))
+            XmlKind.Comment: here.push(Comment(r.content))
+            XmlKind.Instruction: here.push(Instruction(r.name, r.content))
+            XmlKind.Doctype: here.push(Doctype(r.content))
+    → Ok(levels[0])
+
+/** Reading XML into a tree. */
+@since("0.2.0")
+pub class Xml
+    /** The line that an XML document begins with: version 1.0, in UTF-8, with a line break after it. */
+    pub static fn declaration() → str
+        → "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+
+    /**
+     * Reads a document and gives its root element. Comments and instructions outside the root are left out; `parseAll` keeps them.
+     * White space that only lays the document out is left out unless `keepSpace` is true.
+     *
+     * Err: the document is not well formed; the message starts with `xml: line N, column M:`.
+     * aka: fromString, loads, parseString, read, decode, unmarshal
+     */
+    pub static fn parse(text: str, keepSpace: bool = false) → Result<Node>
+        example Xml.parse("<a id=\"1\"><b>x</b> <b>y &lt; z</b></a>")!.all("b").map(b → b.text()) == ["x", "y < z"]
+        example Xml.parse("<?xml version=\"1.0\"?>\n<!-- c -->\n<r/>\n")!.name() == "r"
+        example Xml.parse("<a><b></a>").error() == "xml: line 1, column 7: </a> closes <b>, opened on line 1"
+        example Xml.parse("plain").isErr()
+        example Xml.parse("<f xmlns=\"urn:feed\" xmlns:x=\"urn:x\"><x:e/><e/></f>")!.elements().map(e → e.namespace()) == ["urn:x", "urn:feed"]
+        example Xml.parse("<x:e/>").error() == "xml: line 1, column 2: the prefix 'x' of x:e is not declared: write xmlns:x=\"…\" on the element or on one around it"
+        let all = nodes(XmlReader(text), keepSpace)?
+        → Ok(all.find(n → n.isElement()) ?? throw "xml: the document has no element")
+
+    /**
+     * The text of a document from its bytes, in the encoding that its byte order mark or its declaration says, and UTF-8 if nothing does.
+     *
+     * Err: the encoding is not UTF-8, UTF-16 or windows-1252 (ISO 8859-1, ASCII), or the bytes are not text in it.
+     * aka: charset, detectEncoding
+     */
+    pub static fn decode(bytes: Bytes) → Result<str>
+        example Xml.decode(Bytes.ofStr("<a>é</a>")) == Ok("<a>é</a>")
+        example Xml.decode(Bytes.of([0xFF, 0xFE, 60, 0, 97, 0, 47, 0, 62, 0])) == Ok("<a/>")
+        example Xml.decode(Bytes.of([60, 0, 97, 0, 47, 0, 62, 0])) == Ok("<a/>")
+        example Xml.decode(Bytes.ofStr("<?xml version='1.0' encoding='ISO-8859-1'?><a>").slice(0, 46)).isOk()
+        example Xml.decode(Bytes.of("<?xml version='1.0' encoding='latin1'?><a>".bytes() + [233] + "</a>".bytes())) == Ok("<?xml version='1.0' encoding='latin1'?><a>é</a>")
+        example Xml.decode(Bytes.ofStr("<?xml version=\"1.0\" encoding=\"EUC-JP\"?><a/>")).isErr()
+        let said = encodingOf(bytes.slice(0, 256).toArray())
+        let name = Charset.named(said) ?? throw "xml: the document is in {said}, an encoding that is not read"
+        → if name == "utf-8" ∧ Charset.marked(bytes.slice(0, 4).toArray()) == nil then bytes.toStr() else Charset.decode(bytes.toArray(), name)
+
+    /**
+     * Reads a document from a file and gives its root element, as `parse` does for a text. The file is read a part at a time, so only the tree is held; one that is not in UTF-8 is read whole first (`decode`).
+     *
+     * Err: the file cannot be opened, or the document is not well formed.
+     * aka: load, parseFile, readFile
+     */
+    pub static fn read(path: str, keepSpace: bool = false) → Result<Node>
+        let all = nodes(XmlReader.open(path)?, keepSpace)?
+        → Ok(all.find(n → n.isElement()) ?? throw "xml: the document has no element")
+
+    /**
+     * Reads a document and gives everything at its top: the declaration and other instructions, the doctype, comments, and the root element.
+     *
+     * Err: the document is not well formed; the message starts with `xml: line N, column M:`.
+     */
+    pub static fn parseAll(text: str, keepSpace: bool = false) → Result<[Node]>
+        example Xml.parseAll("<?xml version=\"1.0\"?><!--c--><r/>")!.map(n → n.kind()) == ["instruction", "comment", "element"]
+        → nodes(XmlReader(text), keepSpace)
+
+    /**
+     * The character that the body of a character reference names: `#233` or `#xE9`, without the `&` and the `;`.
+     *
+     * nil: the body is not a reference to a character that a text may hold.
+     */
+    pub static fn character(reference: str) → str?
+        example Xml.character("#xE9") == "é" ∧ Xml.character("#233") == "é"
+        example Xml.character("#0") == nil ∧ Xml.character("amp") == nil
+        → if reference.startsWith("#") then referenced(reference) else nil
+
+    /** A text with `&`, `<` and `>` written as references, as it stands between tags. */
+    pub static fn escape(text: str) → str
+        example Xml.escape("a < b & c") == "a &lt; b &amp; c"
+        → escapedText(text)
+
+extend Node
+    /** Which variant this is: `element`, `text`, `cdata`, `comment`, `instruction` or `doctype`. */
+    pub fn kind() → str
+        match self
+            Element(tag, attributes, children, scope): → "element"
+            Text(content): → "text"
+            CData(content): → "cdata"
+            Comment(content): → "comment"
+            Instruction(target, content): → "instruction"
+            Doctype(content): → "doctype"
+
+    /** True for an `Element`. */
+    pub fn isElement() → bool
+        → kind() == "element"
+
+    /** True for a `Text` or a `CData`: what a reader of the document sees as text. */
+    pub fn isText() → bool
+        → kind() == "text" ∨ kind() == "cdata"
+
+    /** The name of an element as it was written, prefix included; "" for any other node. */
+    pub fn name() → str
+        example Element("svg:rect", [:], []).name() == "svg:rect"
+        match self
+            Element(tag, attributes, children, scope): → tag
+            _: → ""
+
+    /** The name of an element without its prefix: `rect` for `svg:rect`. */
+    pub fn localName() → str
+        example Element("svg:rect", [:], []).localName() == "rect"
+        → localOf(name())
+
+    /** The prefix of the name of an element: `svg` for `svg:rect`, "" if it has none. */
+    pub fn prefix() → str
+        → prefixOf(name())
+
+    /**
+     * The namespace of an element: the URI that its prefix, or with no prefix the default namespace, is declared as on the element or around it. "" if it is in none.
+     * A tree that was read knows this of every element. One built in the program knows the declarations written on each element itself; `scoped` gives it those of the elements around.
+     *
+     * aka: namespaceURI, namespaceUri, space
+     */
+    pub fn namespace() → str
+        example Xml.parse("<a xmlns=\"urn:a\"><b/></a>")!.child("b")?.namespace() == "urn:a"
+        example Element("s:r", ["xmlns:s": "urn:s"], []).namespace() == "urn:s"
+        match self
+            Element(tag, attributes, children, scope): → meaning(prefixOf(tag), attributes, scope) ?? ""
+            _: → ""
+
+    /** The namespaces in scope at an element, by prefix, with the default namespace under "": what is declared on it and around it. */
+    pub fn namespaces() → [str: str]
+        match self
+            Element(tag, attributes, children, scope):
+                let own = [(if key == "xmlns" then "" else key.slice(6)): uri for (key, uri) in attributes if key == "xmlns" ∨ key.startsWith("xmlns:")]
+                → joined(scope, own)
+            _: → [:]
+
+    /** True for an element of this namespace and this name without a prefix, whatever prefix it is written with. */
+    pub fn named(uri: str, local: str) → bool
+        example Xml.parse("<a:x xmlns:a=\"urn:a\"/>")!.named("urn:a", "x")
+        → isElement() ∧ localName() == local ∧ namespace() == uri
+
+    /**
+     * An attribute of an element by its namespace and its name without a prefix. An attribute written without a prefix is in no namespace: its `uri` is "".
+     *
+     * nil: the element has no such attribute, or this is not an element.
+     * aka: getAttributeNS
+     */
+    pub fn attrNs(uri: str, local: str) → str?
+        example Xml.parse("<a xmlns:x=\"urn:x\" x:href=\"u\" href=\"v\"/>")!.attrNs("urn:x", "href") == "u"
+        example Xml.parse("<a xml:lang=\"da\"/>")!.attrNs("http://www.w3.org/XML/1998/namespace", "lang") == "da"
+        match self
+            Element(tag, attributes, children, scope):
+                if uri == ""
+                    → attributes[local]
+                let key = attributes.keys().find(k → k.endsWith(":" + local) ∧ ¬k.startsWith("xmlns:") ∧ meaning(prefixOf(k), attributes, scope) == uri) ?? → nil
+                → attributes[key]
+            _: → nil
+
+    /**
+     * The first child element of a namespace and a name without a prefix.
+     *
+     * nil: there is none.
+     */
+    pub fn childNs(uri: str, local: str) → Node?
+        → children().find(c → c.named(uri, local))
+
+    /** Every child element of a namespace and a name without a prefix. */
+    pub fn allNs(uri: str, local: str) → [Node]
+        example Xml.parse("<f xmlns:a=\"urn:a\" xmlns:b=\"urn:a\"><a:e/><b:e/><e/></f>")!.allNs("urn:a", "e").length == 2
+        → children().filter(c → c.named(uri, local))
+
+    /**
+     * The tree with the namespaces of every element worked out from the declarations (`xmlns`, `xmlns:p`) written on the elements: what a tree built in the program needs before `namespace`, `attrNs` and a selector with namespaces are asked of the elements inside it. A tree that was read has them already.
+     */
+    pub fn scoped() → Node
+        example Element("r", ["xmlns:p": "urn:p"], [Element("p:c", [:], [])]).scoped().child("p:c")?.namespace() == "urn:p"
+        → scopedIn(self, [:])
+
+    /**
+     * An attribute of an element.
+     *
+     * nil: the element has no such attribute, or this is not an element.
+     * aka: get, getAttribute, attribute
+     */
+    pub fn attr(key: str) → str?
+        example Element("a", ["href": "/x"], []).attr("href") == "/x"
+        example Text("t").attr("href") == nil
+        match self
+            Element(tag, attributes, children, scope): → attributes[key]
+            _: → nil
+
+    /** The attributes of an element: the map itself, in the order they were written. Empty for any other node. */
+    pub fn attrs() → [str: str]
+        match self
+            Element(tag, attributes, children, scope): → attributes
+            _: → [:]
+
+    /** Sets an attribute of an element. On any other node it does nothing. */
+    pub fn set(key: str, value: str)
+        example
+            let e = Element("a", [:], [])
+            e.set("id", "x")
+            e.attr("id") == "x"
+        match self
+            Element(tag, attributes, children, scope): attributes[key] = value
+            _: return
+
+    /** What an element holds, in order: the array itself, so what is pushed onto it is in the element. Empty for any other node. */
+    pub fn children() → [Node]
+        match self
+            Element(tag, attributes, children, scope): → children
+            _: → []
+
+    /** Adds a node at the end of an element. On any other node it does nothing. */
+    pub fn add(child: Node)
+        children().push(child)
+
+    /** The elements among the children. */
+    pub fn elements() → [Node]
+        example Xml.parse("<a>t<b/><!--c--><c/></a>")!.elements().map(e → e.name()) == ["b", "c"]
+        → children().filter(c → c.isElement())
+
+    /**
+     * The first child element of a name.
+     *
+     * nil: there is none.
+     * aka: find, getChild, firstChild
+     */
+    pub fn child(tag: str) → Node?
+        example Xml.parse("<a><b>1</b><b>2</b></a>")!.child("b")?.text() == "1"
+        → children().find(c → c.name() == tag)
+
+    /**
+     * Every child element of a name.
+     *
+     * aka: findall, getChildren, childrenNamed
+     */
+    pub fn all(tag: str) → [Node]
+        → children().filter(c → c.name() == tag)
+
+    /** Every element inside this one, however deep, in the order of the document. */
+    pub fn descendants() → [Node]
+        example Xml.parse("<a><b><c/></b><d/></a>")!.descendants().map(e → e.name()) == ["b", "c", "d"]
+        var out: [Node] = []
+        for c in elements()
+            out.push(c)
+            out.pushAll(c.descendants())
+        → out
+
+    /**
+     * The text inside: of a `Text` or `CData` its content, of an element the text of everything in it, in order. "" for a comment, an instruction and a doctype.
+     *
+     * aka: textContent, innerText, itertext, string
+     */
+    pub fn text() → str
+        example Xml.parse("<p>a <b>bold</b> <![CDATA[<c>]]></p>")!.text() == "a bold <c>"
+        match self
+            Element(tag, attributes, children, scope): → children.map(c → c.text()).join("")
+            Text(content): → content
+            CData(content): → content
+            _: → ""
+
+    /**
+     * The elements that a CSS selector picks, this one and those inside it, in the order of the document.
+     * A name in the selector is the name without its prefix, in any namespace; `p|name` is a name in the namespace that `namespaces` gives the prefix `p`.
+     *
+     * panics: the selector is malformed; `Selector.parse` reads one that may be.
+     * aka: select, querySelectorAll, findAll, xpath, css
+     */
+    pub fn query(selector: str, namespaces: [str: str] = [:]) → [Node]
+        requires Selector.parse(selector, namespaces).isOk()
+        example Xml.parse("<f xmlns=\"urn:atom\"><entry><title>t</title></entry></f>")!.query("a|entry > a|title", ["a": "urn:atom"]).length == 1
+        example Xml.parse("<r><i k=\"a\"><t>1</t></i><i k=\"b\"><t>2</t></i></r>")!.query("i[k=b] > t").map(t → t.text()) == ["2"]
+        → Selector.parse(selector, namespaces)!.query(self)
+
+    /**
+     * The first element that a CSS selector picks.
+     *
+     * nil: it picks none.
+     * panics: the selector is malformed.
+     * aka: querySelector, find, selectFirst
+     */
+    pub fn first(selector: str, namespaces: [str: str] = [:]) → Node?
+        requires Selector.parse(selector, namespaces).isOk()
+        → Selector.parse(selector, namespaces)!.query(self).first()
+
+    /**
+     * The node as XML text. With an `indent` above 0, an element that holds only elements has each on a line of its own, that many spaces in; an element that holds text is written as it is.
+     *
+     * aka: tostring, serialize, outerXml, dump, marshal
+     */
+    pub fn toXml(indent: int = 0) → str
+        example Element("a", ["k": "\"v\""], [Text("x < y"), Element("b", [:], [])]).toXml() == "<a k=\"&quot;v&quot;\">x &lt; y<b/></a>"
+        example Xml.parse("<a><b><c>t</c></b></a>")!.toXml(indent: 2) == "<a>\n  <b>\n    <c>t</c>\n  </b>\n</a>"
+        example Xml.parse("<f xmlns:a=\"urn:a\"><a:e/></f>")!.child("a:e")?.toXml() == "<a:e xmlns:a=\"urn:a\"/>"
+        var out: [str] = []
+        written(self, indent, "\n", out, carried(self))
+        → out.join("")
+
+/** The tree under `node` with each element's scope: what is in scope around it and what it declares itself. */
+fn scopedIn(node: Node, around: [str: str]) → Node
+    match node
+        Element(tag, attributes, children, scope):
+            let here = Element(tag, attributes, [], around).namespaces()
+            → Element(tag, attributes, [scopedIn(c, here) for c in children], here)
+        _: → node
+
+/** Notes the prefixes that the names in a node and in what it holds are written with; "" for an element without one. */
+fn prefixesIn(node: Node, into: [str: bool])
+    match node
+        Element(tag, attributes, children, scope):
+            into[prefixOf(tag)] = true
+            for key in attributes.keys() if key.contains(":")
+                into[prefixOf(key)] = true
+            for c in children
+                prefixesIn(c, into)
+        _: return
+
+/** The declarations that a node written by itself must carry: of the namespaces in scope around it that its names use, and that it does not declare. */
+fn carried(node: Node) → [str: str]
+    match node
+        Element(tag, attributes, children, scope):
+            var used: [str: bool] = [:]
+            prefixesIn(node, used)
+            → [declarationOf(prefix): uri for (prefix, uri) in scope if used.contains(prefix) ∧ uri ≠ "" ∧ ¬attributes.contains(declarationOf(prefix))]
+        _: → [:]
+
+/** Writes a node. `line` is a line break and the indentation of the line the node starts on; `declarations` are added to an element's own. */
+fn written(node: Node, indent: int, line: str, out: [str], declarations: [str: str])
+    match node
+        Text(content): out.push(escapedText(content))
+        CData(content): out.push("<![CDATA[" + content + "]]>")
+        Comment(content): out.push("<!--" + content + "-->")
+        Instruction(target, content): out.push("<?" + target + (if content == "" then "" else " " + content) + "?>")
+        Doctype(content): out.push("<!DOCTYPE " + content + ">")
+        Element(tag, attributes, children, scope):
+            out.push("<" + tag)
+            for (key, value) in joined(attributes, declarations)
+                out.push(" " + key + "=\"" + escapedValue(value) + "\"")
+            if len(children) == 0
+                out.push("/>")
+                return
+            out.push(">")
+            // Lines and indentation are added only where they change no text: between the elements of an element that holds no text.
+            let laidOut = indent > 0 ∧ ¬(∃ c ∈ children: c.isText())
+            let inner = line + " ".repeat(indent)
+            for c in children
+                out.push(if laidOut then inner else "")
+                written(c, indent, inner, out, [:])
+            out.push((if laidOut then line else "") + "</" + tag + ">")
+
+/**
+ * Builds XML text piece by piece, without a tree: `start` opens an element, `end` closes the one opened last.
+ * Text and the values of attributes are escaped as they are written.
+ *
+ * aka: XMLStreamWriter, Encoder, XmlBuilder
+ */
+@since("0.2.0")
+pub class XmlWriter(indent: int = 0)
+    var out: [str] = []
+    var open: [str] = []
+    /** For each open element, whether text has been written into it: such an element is kept on its line. */
+    var mixed: [bool] = []
+    /** True while the start tag written last can still become `<a/>`. */
+    var bare: bool = false
+    /** The namespaces declared on each open element and around it, by prefix. */
+    var scopes: [[str: str]] = []
+
+    /** True if every prefix in the name of an element and in the names of its attributes is declared: by the attributes themselves or on an element that is open. */
+    pub fn declares(name: str, attributes: [str: str] = [:]) → bool
+        let around = scopes.last() ?? [:]
+        let names = [name] + attributes.keys().filter(key → ¬key.startsWith("xmlns:"))
+        → ∀ n ∈ names: ¬n.contains(":") ∨ meaning(prefixOf(n), attributes, around) ≠ nil
+
+    /** How many elements are open. */
+    pub fn depth() → int
+        → len(open)
+
+    fn fresh()
+        bare = false
+        if indent > 0 ∧ len(out) > 0 ∧ ¬(mixed.last() ?? false)
+            out.push("\n" + " ".repeat(indent * len(open)))
+
+    /** Writes the declaration that a document begins with: version 1.0, UTF-8. */
+    pub fn declaration()
+        requires depth() == 0
+        out.push("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+
+    /**
+     * Opens an element, with its attributes. A namespace is declared as an attribute, `xmlns` or `xmlns:p`, and a prefix is used on that element and inside it.
+     *
+     * panics: a prefix in the name, or in the name of an attribute, is declared neither here nor on an open element.
+     */
+    pub fn start(name: str, attributes: [str: str] = [:])
+        requires declares(name, attributes)
+        example
+            let w = XmlWriter()
+            w.start("feed", ["xmlns": "urn:atom", "xmlns:m": "urn:media"])
+            w.element("m:thumb", "", ["m:url": "t.png"])
+            w.end()
+            w.toString() == "<feed xmlns=\"urn:atom\" xmlns:m=\"urn:media\"><m:thumb m:url=\"t.png\"/></feed>"
+        example
+            let w = XmlWriter()
+            w.start("a", ["href": "?x=1&y=2"])
+            w.text("1 < 2")
+            w.end()
+            w.element("br")
+            w.toString() == "<a href=\"?x=1&amp;y=2\">1 &lt; 2</a><br/>"
+        fresh()
+        out.push("<" + name + [" " + key + "=\"" + escapedValue(value) + "\"" for (key, value) in attributes].join("") + ">")
+        open.push(name)
+        mixed.push(false)
+        scopes.push(Element(name, attributes, [], scopes.last() ?? [:]).namespaces())
+        bare = true
+
+    /** Closes the element opened last. One that holds nothing is written `<a/>`. */
+    pub fn end()
+        requires depth() > 0
+        let name = open.pop()
+        let inline = mixed.pop()
+        _ = scopes.pop()
+        if bare
+            out[len(out) - 1] = out[len(out) - 1].slice(0, -1) + "/>"
+        else
+            if indent > 0 ∧ ¬inline
+                out.push("\n" + " ".repeat(indent * len(open)))
+            out.push("</" + name + ">")
+        bare = false
+
+    /** Writes text into the open element, escaped. */
+    pub fn text(content: str)
+        requires depth() > 0
+        bare = false
+        mixed[len(mixed) - 1] = true
+        out.push(escapedText(content))
+
+    /**
+     * Writes a whole element that holds text, or nothing when `content` is "".
+     *
+     * panics: a prefix is not declared, as for `start`.
+     */
+    pub fn element(name: str, content: str = "", attributes: [str: str] = [:])
+        requires declares(name, attributes)
+        start(name, attributes)
+        if content ≠ ""
+            text(content)
+        end()
+
+    /** Writes a comment. */
+    pub fn comment(content: str)
+        requires ¬content.contains("--")
+        fresh()
+        out.push("<!--" + content + "-->")
+
+    /** Writes text as a CDATA section, where `<` and `&` stand as they are. */
+    pub fn cdata(content: str)
+        requires depth() > 0
+        requires ¬content.contains("]]>")
+        bare = false
+        mixed[len(mixed) - 1] = true
+        out.push("<![CDATA[" + content + "]]>")
+
+    /** Everything written so far. */
+    pub fn toString() → str
+        example
+            let w = XmlWriter(indent: 2)
+            w.start("list")
+            w.element("item", "a", ["n": "1"])
+            w.element("item")
+            w.end()
+            w.toString() == "<list>\n  <item n=\"1\">a</item>\n  <item/>\n</list>"
+        → out.join("")
+
+// ── Selectors ─────────────────────────────────────────────────────────────────
+
+/** One condition on an element: `kind` says which, and `name`, `value` and `inner` are what it needs. */
+record Test(kind: str, name: str, value: str, inner: [Test])
+
+/** The conditions on one element, and how it stands to the element of the step before: ` ` inside, `>` child of, `+` next after, `~` after. */
+record Step(combinator: str, tests: [Test])
+
+let NAME_EXTRA = "_-"
+
+/** Reads a selector. */
+class SelectorReader(text: str, namespaces: [str: str])
+    let s: Scanner = Scanner(text)
+
+    fn fail(message: str) → str
+        → "selector '{text}': {message}"
+
+    /** Selectors separated by commas, each a chain of steps. */
+    fn groups() → Result<[[Step]]>
+        var out: [[Step]] = []
+        while true
+            out.push(chain()?)
+            s.skipSpace()
+            if ¬s.take(",")
+                break
+        if ¬s.atEnd()
+            throw fail("'{s.rest()}' is not part of a selector")
+        → Ok(out)
+
+    fn chain() → Result<[Step]>
+        var steps: [Step] = []
+        var combinator = " "
+        while true
+            s.skipSpace()
+            steps.push(Step(combinator, compound()?))
+            let spaced = s.peek().isWhitespace()
+            s.skipSpace()
+            let c = s.peek()
+            if c == '>' ∨ c == '+' ∨ c == '~'
+                combinator = s.next().toString()
+            else if spaced ∧ ¬s.atEnd() ∧ c ≠ ','
+                combinator = " "
+            else
+                → Ok(steps)
+        → Ok(steps)
+
+    /** The conditions written together without space: `a.b[c]:first-child`. */
+    fn compound() → Result<[Test]>
+        var tests: [Test] = []
+        var tag = if s.take("*") then "*" else s.word(NAME_EXTRA)
+        // A colon starts `:first-child` and the like, so a name as it is written with its prefix has it as `\\:`.
+        let written = s.has("\\:")
+        while s.take("\\:")
+            tag += ":" + s.word(NAME_EXTRA)
+        if s.peek() == '|' ∧ ¬s.has("|=")
+            _ = s.next()
+            let local = if s.take("*") then "*" else s.word(NAME_EXTRA)
+            tests.pushAll(spaced(tag, local)?)
+        else if written
+            tests.push(Test("written", tag, "", []))
+        else if tag ≠ ""
+            tests.push(Test(if tag == "*" then "any" else "tag", tag, "", []))
+        while true
+            if s.take("#")
+                tests.push(Test("=", "id", s.word(NAME_EXTRA), []))
+            else if s.take(".")
+                tests.push(Test("~=", "class", s.word(NAME_EXTRA), []))
+            else if s.take("[")
+                tests.push(attribute()?)
+            else if s.take(":")
+                tests.push(pseudo()?)
+            else
+                break
+        if len(tests) == 0
+            throw fail(if s.atEnd() then "a selector is missing" else "'{s.peek()}' does not start a selector")
+        → Ok(tests)
+
+    /** The namespace that a prefix of the selector stands for: "" for no prefix, which is no namespace. */
+    fn space(prefix: str) → Result<str>
+        if prefix == ""
+            → Ok("")
+        → Ok(namespaces[prefix] ?? throw fail("the prefix '{prefix}' is not among the namespaces given with the selector"))
+
+    /** The tests of `prefix|local`: the namespace, unless the prefix is `*`, and the name, unless it is. */
+    fn spaced(prefix: str, local: str) → Result<[Test]>
+        if local == ""
+            throw fail("`|` is followed by a name or `*`")
+        var tests: [Test] = []
+        if prefix ≠ "*"
+            tests.push(Test("space", "", space(prefix)?, []))
+        if local ≠ "*"
+            tests.push(Test("tag", local, "", []))
+        → Ok(if len(tests) == 0 then [Test("any", "", "", [])] else tests)
+
+    /** `[name]`, `[name=value]` and the other comparisons, from after the `[`. */
+    fn attribute() → Result<Test>
+        s.skipSpace()
+        var name = s.word(NAME_EXTRA)
+        // `[p|name]` is an attribute in a namespace, kept as the namespace in braces and the name.
+        if s.peek() == '|' ∧ ¬s.has("|=")
+            _ = s.next()
+            name = "\{" + space(name)? + "}" + s.word(NAME_EXTRA)
+        s.skipSpace()
+        if name == "" ∨ name.endsWith("}")
+            throw fail("`[` is followed by the name of an attribute")
+        if s.take("]")
+            → Ok(Test("has", name, "", []))
+        let op = s.span("~^$*|=")
+        if op ∉ ["=", "~=", "^=", "$=", "*=", "|="]
+            throw fail("an attribute is compared with = ~= ^= $= *= or |=")
+        s.skipSpace()
+        let quote = s.peek()
+        let value = if quote == '"' ∨ quote == '\'' then quoted()? else s.upTo("]").trim()
+        s.skipSpace()
+        → if s.take("]") then Ok(Test(op, name, value, [])) else Err(fail("`[{name}` is not closed"))
+
+    fn quoted() → Result<str>
+        let quote = s.next().toString()
+        → Ok(s.through(quote) ?? throw fail("a value in quotes is not closed"))
+
+    /** `:first-child` and the others, from after the `:`. */
+    fn pseudo() → Result<Test>
+        let name = s.word("-")
+        if name ∈ ["first-child", "last-child", "only-child", "first-of-type", "last-of-type", "empty", "root"]
+            → Ok(Test(name, "", "", []))
+        if name ∉ ["nth-child", "not", "contains"] ∨ ¬s.take("(")
+            throw fail("':{name}' is not known: first-child, last-child, only-child, nth-child(n), first-of-type, last-of-type, empty, root, not(…) and contains(\"…\") are")
+        s.skipSpace()
+        if name == "not"
+            let inner = compound()?
+            s.skipSpace()
+            → if s.take(")") then Ok(Test("not", "", "", inner)) else Err(fail("`:not(` is not closed"))
+        let quote = s.peek()
+        let argument = if quote == '"' ∨ quote == '\'' then quoted()? else s.upTo(")").trim()
+        s.skipSpace()
+        if ¬s.take(")")
+            throw fail("`:{name}(` is not closed")
+        if name == "nth-child" ∧ nth(argument) == nil
+            throw fail("':nth-child({argument})' takes a number, odd, even, or a form such as 2n+1")
+        → Ok(Test(name, "", argument, []))
+
+/** The a and b of `an+b`, for `odd`, `even`, `3`, `2n`, `2n+1`, `-n+3`. nil if the text is none of these. */
+fn nth(text: str) → (int, int)?
+    let t = text.replace(" ", "").lower()
+    if t == "odd"
+        → (2, 1)
+    if t == "even"
+        → (2, 0)
+    let at = t.indexOf("n")
+    if at < 0
+        let b = t.toInt() ?? → nil
+        → (0, b)
+    let front = t.slice(0, at)
+    let back = t.slice(at + 1)
+    let a = if front == "" ∨ front == "+" then 1 else if front == "-" then -1 else front.toInt() ?? → nil
+    let b = if back == "" then 0 else back.toInt() ?? → nil
+    → (a, b)
+
+/**
+ * A CSS selector, read once and used on many elements.
+ *
+ * Read: a name or `*`; `#id`; `.class`; `[attr]`, `[attr=v]`, `[attr~=v]` (a word of it), `[attr^=v]`, `[attr$=v]`,
+ * `[attr*=v]`, `[attr|=v]`; `a b` (inside), `a > b` (child), `a + b` (next after), `a ~ b` (after); `a, b` (either);
+ * `:first-child`, `:last-child`, `:only-child`, `:nth-child(2n+1)`, `:first-of-type`, `:last-of-type`, `:empty`,
+ * `:root`, `:not(…)`, and `:contains("text")`, which holds for an element whose text has those words.
+ * A name is the name of an element without its prefix, in whatever namespace, and its case counts. `p|name` is a name in
+ * the namespace that the prefix `p` was given as when the selector was read (`Selector.parse(text, ["p": uri])`): the
+ * prefixes of the selector are its own, and need not be those of the document. `p|*` is any element of that namespace,
+ * `|name` one in no namespace, `[p|attr]` an attribute in a namespace. `svg\:rect` is the name as the document writes it.
+ *
+ * aka: CssSelector, XPath, query, jsoup, cssselect
+ */
+@since("0.2.0")
+pub class Selector(groups: [[Step]])
+    // Where the search stands: the element at each depth, its place among the elements beside it, and those elements.
+    var kids: [[Node]] = []
+    var places: [int] = []
+
+    /**
+     * Reads a selector.
+     *
+     * Err: the text is not a selector this class reads; the message says what is wrong.
+     * aka: compile
+     */
+    pub static fn parse(text: str, namespaces: [str: str] = [:]) → Result<Selector>
+        example Selector.parse("a|entry[x|href]", ["a": "urn:atom", "x": "urn:x"]).isOk()
+        example Selector.parse("a|entry").error() == "selector 'a|entry': the prefix 'a' is not among the namespaces given with the selector"
+        example Selector.parse("ul > li.item:nth-child(odd), a[href^=\"http\"]").isOk()
+        example Selector.parse("a >").error() == "selector 'a >': a selector is missing"
+        example Selector.parse("a:hover").isErr()
+        → Ok(Selector(SelectorReader(text, namespaces).groups()?))
+
+    /** The elements that the selector picks: `root` if it is one of them, and those inside it, in the order of the document. */
+    pub fn query(root: Node) → [Node]
+        example Selector.parse("b + c")!.query(Xml.parse("<a><b/><c/><c/></a>")!).length == 1
+        var out: [Node] = []
+        if root.isElement()
+            kids = [[root]]
+            places = [0]
+            visit(out)
+        → out
+
+    /** True if the selector picks `node` taken by itself, as the root of its own tree. */
+    pub fn matches(node: Node) → bool
+        example Selector.parse("a[href]")!.matches(Element("a", ["href": "/"], []))
+        → node.isElement() ∧ picked(node, 0)
+
+    /** Tests the element the search stands on, then goes through the elements inside it. */
+    fn visit(out: [Node])
+        let depth = len(places) - 1
+        let here = kids[depth][places[depth]]
+        if ∃ chain ∈ groups: holds(chain, len(chain) - 1, depth, places[depth])
+            out.push(here)
+        let inside = here.elements()
+        kids.push(inside)
+        places.push(0)
+        for k in [0, len(inside)[
+            places[depth + 1] = k
+            visit(out)
+        _ = kids.pop()
+        _ = places.pop()
+
+    fn picked(node: Node, depth: int) → bool
+        kids = [[node]]
+        places = [0]
+        let found = ∃ chain ∈ groups: holds(chain, len(chain) - 1, 0, 0)
+        kids = []
+        places = []
+        → found
+
+    /** True if the element at `place` of depth `depth` meets step `k` of a chain, and the steps before it are met by the elements it must stand in relation to. */
+    fn holds(chain: [Step], k: int, depth: int, place: int) → bool
+        if ¬(∀ t ∈ chain[k].tests: meets(t, depth, place))
+            → false
+        if k == 0
+            → true
+        match chain[k].combinator
+            ">": → depth > 0 ∧ holds(chain, k - 1, depth - 1, places[depth - 1])
+            "+": → place > 0 ∧ holds(chain, k - 1, depth, place - 1)
+            "~": → ∃ j ∈ [0, place[: holds(chain, k - 1, depth, j)
+            _: → ∃ d ∈ [0, depth[: holds(chain, k - 1, d, places[d])
+
+    fn meets(t: Test, depth: int, place: int) → bool
+        let beside = kids[depth]
+        let e = beside[place]
+        match t.kind
+            "any": → true
+            "tag": → e.localName() == t.name
+            "written": → e.name() == t.name
+            "space": → e.namespace() == t.value
+            "has": → valueOf(e, t.name) ≠ nil
+            "first-child": → place == 0
+            "last-child": → place == len(beside) - 1
+            "only-child": → len(beside) == 1
+            "first-of-type": → ¬(∃ j ∈ [0, place[: beside[j].name() == e.name())
+            "last-of-type": → ¬(∃ j ∈ ]place, len(beside)[: beside[j].name() == e.name())
+            "empty": → len(e.children()) == 0
+            "root": → depth == 0
+            "contains": → e.text().contains(t.value)
+            "not": → ¬(∀ inner ∈ t.inner: meets(inner, depth, place))
+            "nth-child":
+                let (a, b) = nth(t.value) ?? (0, 0)
+                let n = place + 1 - b
+                → if a == 0 then n == 0 else n % a == 0 ∧ n ÷ a ≥ 0
+            _: → compares(t.kind, valueOf(e, t.name) ?? → false, t.value)
+
+    /** The attribute that a test names: by its name as written, or by namespace and name where the selector said `[p|name]`. */
+    fn valueOf(e: Node, name: str) → str?
+        if ¬name.startsWith("\{")
+            → e.attr(name)
+        let close = name.indexOf("}")
+        → e.attrNs(name.slice(1, close), name.slice(close + 1))
+
+    /** An attribute's value against the value of a test. */
+    fn compares(op: str, actual: str, wanted: str) → bool
+        match op
+            "=": → actual == wanted
+            "~=": → wanted ∈ actual.split(" ")
+            "^=": → wanted ≠ "" ∧ actual.startsWith(wanted)
+            "$=": → wanted ≠ "" ∧ actual.endsWith(wanted)
+            "*=": → wanted ≠ "" ∧ actual.contains(wanted)
+            _: → actual == wanted ∨ actual.startsWith(wanted + "-")

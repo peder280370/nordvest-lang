@@ -1,31 +1,100 @@
-module examples.http
+// app_http — a small web application, and a client that asks it.
+//
+// Demonstrates: std.http (Router, handlers, middleware, a group, Server, Http),
+// std.template for the page, std.value for JSON, and `par` to fetch several
+// addresses at once. The server listens on a free port of this machine, is
+// asked, and is stopped.
+//
+//   nv run examples/app_http.nv
+//
+// To keep it running instead and open it in a browser, end `main` with
+// `app.serve("127.0.0.1", 8080)`.
 
-/** Fetches several pages at once.
- *
- * std.net is not implemented yet, so `httpGet` builds its response instead of
- * opening a socket. The shape of the program is the point: each request is a
- * task, and the results are collected in the order the requests were made.
- */
+import std.http
+import std.template
+import std.value
 
-fn httpGet(host: str, path: str) → str
-    let body = "Hello from {host}{path}"
-    → "HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n{body}"
+let PAGE = r"""<h1>{{ title }}</h1>
+<ul>
+{{ for note in notes }}
+  <li>{{ note.id }}: {{ note.text }}</li>
+{{ else }}
+  <li>nothing yet</li>
+{{ end }}
+</ul>
+"""
 
-fn statusOf(response: str) → int
-    → parseInt(response[9, 11])
+/** The notes of the site. Connections are answered at the same time, so a site with more than one writer would keep these behind a `Mutex`. */
+class Notes
+    var texts: [str] = []
 
-fn bodyOf(response: str) → str
-    let at = response.indexOf("\r\n\r\n")
-    → if at < 0 then "" else response[at + 4, len(response) - 1]
+    fn add(text: str) → int
+        texts.push(text)
+        → texts.length
+
+    fn all() → Value
+        → List([Map(["id": Int(i + 1), "text": Str(t)]) for (i, t) in texts.enumerate()])
+
+    // The handlers. Each is a function from a Request to a Response.
+
+    fn index(req: Request) → Response
+        let page = Template.html(PAGE) ?? → Response.error(500, "the page does not parse")
+        let html = page.render(Map(["title": Str("Notes"), "notes": all()])) ?? → Response.error(500, "the page does not render")
+        → Response.html(html)
+
+    fn list(req: Request) → Response
+        → Response.json(all())
+
+    fn show(req: Request) → Response
+        let id = req.param("id") ?▷ _.toInt() ?? → Response.error(400, "an id is a number")
+        let text = texts.get(id - 1) ?? → Response.error(404, "there is no note {id}")
+        → Response.json(Map(["id": Int(id), "text": Str(text)]))
+
+    fn create(req: Request) → Response
+        let text = req.form()["text"] ?? → Response.error(422, "a note has a text")
+        → Response.redirect("/notes/{add(text)}")
+
+/** Middleware: only those who know the word get past. */
+fn guarded(next: Handler) → Handler
+    → req → if req.header("Authorization") == "Bearer open-sesame" then next(req) else Response.error(401)
+
+fn site(notes: Notes) → Router
+    let app = Router()
+    app.get("/", notes.index)
+    app.get("/notes", notes.list)
+    app.get("/notes/:id", notes.show)
+    let admin = app.group("/admin")
+    admin.use(guarded)
+    admin.post("/notes", notes.create)
+    → app
+
+fn said(answer: Result<Response>) → str
+    match answer
+        Ok(r): → "{r.status} {r.text.trim()}"
+        Err(m): → "failed: {m}"
+
+fn fetched(url: str) → str
+    → said(Http.get(url))
 
 fn main()
-    let hosts = ["example.com", "example.org", "example.net"]
+    let notes = Notes()
+    let server = Server(site(notes).handle)
+    let port = server.start("127.0.0.1", 0) ?? → println("cannot listen")
+    let at = "http://127.0.0.1:{port}"
+    let key = ["Authorization": "Bearer open-sesame"]
+    let form = "application/x-www-form-urlencoded"
 
-    // One request: a task and a wait.
-    let first = spawn httpGet(hosts[0], "/")
-    println("status {statusOf(first.wait())}")
+    println(fetched(at + "/"))
+    println(said(Http.post(at + "/admin/notes", "text=milk", form)))
+    for text in ["buy+milk", "call+Ada+%26+Bo"]
+        // The answer to the form is a redirect to the new note, which the client follows.
+        println(said(Http.post(at + "/admin/notes", "text={text}", form, headers: key)))
 
-    // All of them at once; the comprehension keeps the order of `hosts`.
-    let responses = [httpGet(h, "/index.html") for h in hosts par]
-    for r in responses
-        println("{statusOf(r)}  {bodyOf(r)}")
+    // Several addresses at once; the comprehension keeps their order.
+    let paths = ["/notes", "/notes/2", "/notes/9", "/notes/two", "/nowhere"]
+    for answer in [fetched(at + p) for p in paths par]
+        println(answer)
+    println(fetched(at + "/"))
+
+    server.stop()
+    server.wait()

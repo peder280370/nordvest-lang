@@ -340,6 +340,7 @@ NvStr *nv_to_str(nv_word v, const NvDesc *d) { Buf b = {0}; str_into(&b, v, d, f
 const char *nv_debug_describe_word(nv_word v, const NvDesc *d) { Buf b = {0}; str_into(&b, v, d, true); return buf_done(&b)->data; }
 const char *nv_debug_describe(void *obj) { return nv_debug_describe_word(NV_W(obj), &nv_desc_ref); }
 
+static bool map_eq(NvMap *x, NvMap *y);
 bool nv_eq(nv_word a, nv_word b, const NvDesc *d) {
     int64_t tag = d ? d->tag : NV_INT;
     if (tag == NV_FLOAT) return nv_to_f(a) == nv_to_f(b);
@@ -367,6 +368,7 @@ bool nv_eq(nv_word a, nv_word b, const NvDesc *d) {
         NvResult *x = pa, *y = pb;
         return x->is_err == y->is_err && nv_eq(x->value, y->value, x->is_err ? &nv_desc_ref : x->desc);
     }
+    if (t == &nv_type_map) return map_eq(pa, pb);
     if (t->kind == NV_T_BUILTIN) return false;
     nv_word (*f)(void *, nv_word) = (nv_word (*)(void *, nv_word))nv_find_method(pa, "==");
     if (f) return f(pa, b) != 0;
@@ -541,6 +543,18 @@ NvArray *nv_range(int64_t from, int64_t to) {
     return r;
 }
 int64_t nv_array_index_of(NvArray *a, nv_word v) {
+    int64_t tag = a->elem ? a->elem->tag : NV_INT;
+    /* A string among strings, as in `tag ∈ NAMES`: most elements differ in length or in their first byte. */
+    NvStr *want = tag == NV_REF ? NV_P(v) : NULL;
+    if (want && ((NvHeader *)want)->type == &nv_type_str) {
+        for (int64_t i = 0; i < a->len; i++) {
+            NvStr *x = NV_P(a->data[i]);
+            if (x == want) return i;
+            if (!x || ((NvHeader *)x)->type != &nv_type_str) { if (nv_eq(a->data[i], v, a->elem)) return i; continue; }
+            if (x->len == want->len && (x->len == 0 || (x->data[0] == want->data[0] && memcmp(x->data, want->data, (size_t)x->len) == 0))) return i;
+        }
+        return -1;
+    }
     for (int64_t i = 0; i < a->len; i++) if (nv_eq(a->data[i], v, a->elem)) return i;
     return -1;
 }
@@ -688,6 +702,15 @@ bool nv_map_find(NvMap *m, nv_word k, nv_word *out) {
     return true;
 }
 bool nv_map_has(NvMap *m, nv_word k) { return nv_map_find(m, k, NULL); }
+/* Two maps are equal when they hold the same keys with equal values, in whatever order. */
+static bool map_eq(NvMap *x, NvMap *y) {
+    if (x->count != y->count) return false;
+    for (int64_t i = 0; i < x->used; i++) {
+        nv_word v;
+        if (x->live[i] && !(nv_map_find(y, x->keys[i], &v) && nv_eq(x->vals[i], v, x->vd))) return false;
+    }
+    return true;
+}
 nv_word nv_map_get(NvMap *m, nv_word k) {
     nv_word v;
     if (!nv_map_find(m, k, &v)) { Buf b = {0}; buf_c(&b, "key not found: "); str_into(&b, k, m->kd, true); nv_panic(buf_done(&b)); }

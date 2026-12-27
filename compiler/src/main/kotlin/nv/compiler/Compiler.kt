@@ -129,11 +129,11 @@ object Compiler {
         return file
     }
 
-    /** Names defined by library modules, so that programs can use them without an import. */
+    /** The public names of the library's modules, so that programs can use them without an import. What a module keeps to itself is not a name of the library. */
     private val libraryIndex: Pair<Map<String, String>, Map<String, String>> by lazy {
         val fns = HashMap<String, String>(); val types = HashMap<String, String>()
-        val fnRe = Regex("""^(?:@\w+(?:\([^)]*\))?\s+)*(?:pub(?:\(pkg\))?\s+)?(?:pure\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)""")
-        val tyRe = Regex("""^(?:pub(?:\(pkg\))?\s+)?(?:sealed\s+class|class|struct|record|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+        val fnRe = Regex("""^(?:@\w+(?:\([^)]*\))?\s+)*pub\s+(?:pure\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)""")
+        val tyRe = Regex("""^(?:@\w+(?:\([^)]*\))?\s+)*pub\s+(?:sealed\s+class|class|struct|record|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)""")
         for (m in Elaborator.STD_MODULES) {
             val text = Compiler::class.java.getResourceAsStream("/std/$m.nv")?.bufferedReader()?.readText() ?: continue
             for (line in text.lineSequence()) {

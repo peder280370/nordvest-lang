@@ -940,7 +940,7 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
 
             else -> {
                 advance()
-                problem(LexerError.UnexpectedChar(c, start))
+                problem(if (c == '\\' && currentMode == LexMode.INTERP) LexerError.EscapeInInterpolation(start) else LexerError.UnexpectedChar(c, start))
                 // A run of them is left out in one step.
                 while (pos < len && !isIdentStart(src[pos]) && !src[pos].isDigit() && src[pos] !in " \t\r\n\"'()[]{}.,:;@_+-*/%^&|~<>=!?") advance()
                 lexNormal()

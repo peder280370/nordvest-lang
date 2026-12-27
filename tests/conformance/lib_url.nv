@@ -1,0 +1,46 @@
+// std.url: a URL in its parts, references resolved against it, and query strings.
+
+import std.url
+
+fn show(text: str)
+    match Url.parse(text)
+        Ok(u): println(u.scheme, u.host, u.port ?? -1, u.path, u.query ?? "-", u.fragment ?? "-", u.userInfo ?? "-", "→", u)
+        Err(m): println(m)
+
+fn resolved(base: Url, reference: str) → str
+    match base.resolve(reference)
+        Ok(u): → u.toString()
+        Err(m): → "{m}"
+
+fn main()
+    show("https://ada@Example.COM:8443/a/b%20c/?page=2&q=x#top")
+    show("http://[2001:db8::1]:8080/index.html")
+    show("file:///etc/hosts")
+    show("mailto:ada@example.com")
+    show("http://example.com")
+    show("example.com/path")
+    show("http://example.com/a b")
+    show("http://example.com:99999/")
+    show("http://[::1/")
+
+    let u = Url.parse("https://example.com/shop/items/42?tag=a&tag=b&sort=price+desc") ?? → println("no url")
+    println(u.origin, u.authority, u.portOrDefault ?? -1, u.target, u.segments)
+    let q = u.params
+    println(q["sort"] ?? "-", q.all("tag"), q["none"] == nil, q.has("tag"), q.names(), q.length)
+    q.set("tag", "c d")
+    q.add("ø", "1&2=3")
+    q.remove("sort")
+    println(q, q.toMap())
+    println(u.with(params: q, fragment: "list"))
+    println(u.with(scheme: "HTTP", host: "LocalHost", port: 8080, path: "/", query: ""))
+    println(Query.parse("a=1&&b&=c&d=%zz&e=%41+%42").toMap(), Query.parse("").isEmpty(), Query.parse("n=7").int("n") ?? 0)
+
+    // The examples of RFC 3986, 5.4, each against http://a/b/c/d;p?q
+    let base = Url.parse("http://a/b/c/d;p?q") ?? → println("no base")
+    let references = ["g:h", "g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s", "g#s", "g?y#s", ";x", "g;x", "g;x?y#s", "", ".", "./", "..", "../",
+        "../g", "../..", "../../", "../../g", "../../../g", "../../../../g", "/./g", "/../g", "g.", ".g", "g..", "..g", "./../g", "./g/.", "g/./h",
+        "g/../h", "g;x=1/./y", "g;x=1/../y", "g?y/./x", "g#s/../x"]
+    for r in references
+        println(r.padRight(14), resolved(base, r))
+    println(resolved(Url.parse("http://example.com") ?? base, "a/b"), resolved(Url.parse("http://h/a/b/") ?? base, "https://Other/x/../y"), resolved(base, "x//y/../z"))
+    println(base.resolve("a b").error() ?? "resolved")

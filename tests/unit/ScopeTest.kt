@@ -68,6 +68,26 @@ class ScopeTest {
     }
 
     @Test
+    fun `a library module means the names of the modules it imports, whatever another module was loaded since`() {
+        val w = World()
+        val xml = w.declare(Decl("Text", "<std>/xml.nv")); w.declare(Decl("main", "<std>/html.nv"))
+        val template = w.declare(Decl("Text", "<std>/template.nv", Visibility.FILE_PRIVATE))
+        w.scope.libraryImports.getOrPut("<std>/html.nv") { LinkedHashSet() } += "<std>/xml.nv"
+        assertSame(xml, w.from("<std>/html.nv", "Text"))
+        assertSame(template, w.from("<std>/template.nv", "Text"))
+        // A program that names it gets the public one, and never what a module keeps to itself.
+        w.declare(Decl("main", "/p/a.nv"))
+        assertSame(xml, w.from("/p/a.nv", "Text"))
+    }
+
+    @Test
+    fun `the library's own code never means a declaration of the program`() {
+        val w = World()
+        w.declare(Decl("parse", "<std>/toml.nv")); w.declare(Decl("fail", "/p/a.nv"))
+        assertNull(w.from("<std>/toml.nv", "fail"))
+    }
+
+    @Test
     fun `what a file keeps to itself or to its directory is refused from elsewhere`() {
         val w = World()
         w.scope.file = "/p/a.nv"

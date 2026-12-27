@@ -1,0 +1,48 @@
+// Scanner (std.string): reading a text from front to back by position, which
+// is what the parsers of the library are written with.
+
+record Pair(key: str, value: str)
+
+// key = value pairs, separated by `;`, a value in quotes or bare, `#` to the end of the line a comment.
+fn pairs(text: str) → Result<[Pair]>
+    let s = Scanner(text)
+    var out: [Pair] = []
+    while true
+        s.skipSpace()
+        if s.take("#")
+            _ = s.upTo("\n")
+            continue
+        if s.atEnd()
+            → Ok(out)
+        let key = s.word("-")
+        s.skip(" ")
+        if key == "" ∨ ¬s.take("=")
+            → Err("expected key = value at {s.place()}")
+        s.skip(" ")
+        let value = if s.take("\"") then s.through("\"") ?? → Err("the quote at {s.place()} is not closed") else s.upTo(";\n").trim()
+        out.push(Pair(key, value))
+        _ = s.take(";")
+
+fn main()
+    match pairs("name = Ada; born=1815\n# a comment\nlang-code = \"blå; bær\"")
+        Ok(ps):
+            for p in ps
+                println("{p.key} → {p.value}")
+        Err(m): println(m)
+    println(pairs("a = 1\n  = 2").error() ?? "ok")
+    println(pairs("a = \"open").error() ?? "ok")
+
+    let s = Scanner("π ≈ 3.14 <!-- note --> end")
+    println(s.peek(), s.peekAfter() == ' ', s.next(), s.at)
+    s.skipSpace()
+    println(s.take("="), s.take("≈"), s.has(" 3"))
+    s.skipSpace()
+    let digits = s.span("0123456789.")
+    println(digits, digits.toFloat() ?? 0.0)
+    println(s.until("-->") ?? "none", "|", s.until("<!--") ?? "none")
+    println(s.through("-->") ?? "none", "|", s.rest())
+    s.skipSpace()
+    let mark = s.at
+    println(s.word(), s.atEnd(), s.next() == '\0', s.slice(mark, s.at))
+    s.at = mark
+    println(s.rest(), s.line(), s.column())

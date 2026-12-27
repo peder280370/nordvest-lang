@@ -1,0 +1,124 @@
+// feed_page — a news feed in XML becomes a page of HTML.
+//
+// Demonstrates: Settings (std.toml), whose defaults are the options of the program,
+// with a configuration and the command line laid over them; std.xml with CSS
+// selectors; std.template; std.html read back and searched; std.mime.
+//
+//   nv run examples/feed_page.nv
+//   nv run examples/feed_page.nv --limit 3 --page.title "All of it" --no-dates
+//   nv run examples/feed_page.nv --help
+
+import std.toml
+import std.xml
+import std.html
+import std.template
+import std.value
+import std.mime
+import std.process
+
+// The defaults are the schema: each key is an option, of the kind of its default,
+// and the comment above it is its line in --help.
+let DEFAULTS = r"""
+# How many items the page shows
+limit = 2
+# Show the date of each item
+dates = true
+# Only items in these categories; all of them if empty
+only = []
+
+[page]
+# The heading of the page
+title = "News"
+# The file the page would be written to
+output = "news.html"
+"""
+
+// What a configuration file beside the program would say.
+let SITE = r"""
+only = ["harbour", "weather"]
+
+[page]
+title = "Harbour & weather"
+"""
+
+let FEED = r"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Nordvest Tidende</title>
+    <item><title>Cod quota raised</title><link>https://example.com/cod</link><category>harbour</category><pubDate>2026-12-27</pubDate></item>
+    <item><title>Storm &lt;Bodil&gt; passes &amp; fades</title><link>https://example.com/storm?a=1&amp;b=2</link><category>weather</category><pubDate>2026-12-26</pubDate></item>
+    <item><title>Council meets</title><link>https://example.com/council</link><category>town</category><pubDate>2026-12-25</pubDate></item>
+    <item><title>New ferry timetable</title><link>https://example.com/ferry</link><category>harbour</category><pubDate>2026-12-24</pubDate></item>
+  </channel>
+</rss>
+"""
+
+let PAGE = r"""<!DOCTYPE html>
+<html>
+<head><title>{{ title }} · {{ source }}</title></head>
+<body>
+  <h1>{{ title }}</h1>
+  <ul>
+    {{ for item in items }}
+    <li class="{{ item.category }}{{ if loop.first then ' newest' else '' }}"><a href="{{ item.link }}">{{ item.title }}</a>{{ if dates }} <time>{{ item.date }}</time>{{ end }}</li>
+    {{ else }}
+    <li>Nothing to report.</li>
+    {{ end }}
+  </ul>
+  <p>{{ items.length }} of {{ total }} {{ if total == 1 then "item" else "items" }}{{ if hidden > 0 }}, {{ hidden }} more in the feed{{ end }}.</p>
+</body>
+</html>
+"""
+
+/** One item of the feed as the template takes it. */
+fn itemOf(item: Node) → Value
+    let field = name → Str(item.child(name)?.text() ?? "")
+    → Map(["title": field("title"), "link": field("link"), "category": field("category"), "date": field("pubDate")])
+
+fn page(settings: Settings) → Result<str>
+    let feed = Xml.parse(FEED)?
+    let only = settings.strings("only")
+    let wanted = feed.query("channel > item").filter(item → len(only) == 0 ∨ (item.child("category")?.text() ?? "") ∈ only)
+    let shown = wanted.take(settings.int("limit"))
+    let data = Map([
+        "title": Str(settings.text("page.title")),
+        "source": Str(feed.first("channel > title")?.text() ?? ""),
+        "dates": Bool(settings.flag("dates")),
+        "items": List(shown.map(item → itemOf(item))),
+        "total": Int(len(wanted)),
+        "hidden": Int(len(wanted) - len(shown))])
+    → (Template.html(PAGE)?).render(data)
+
+fn run() → Result<int>
+    let settings = Settings.of(DEFAULTS)?
+    settings.short("n", "limit")
+    settings.toml(SITE, "site.toml")?
+    settings.env("FEED")?
+    let rest = settings.args(args())?
+    if settings.helpAsked
+        println("usage: feed_page [options]\n" + settings.usage())
+        → Ok(0)
+    if len(rest) > 0
+        → Err("unexpected argument '{rest[0]}'")
+
+    let html = page(settings)?
+    print(html)
+
+    // The page read back, as a browser would read it.
+    let read = Html.parse(html)
+    println("--")
+    println(read.plainText())
+    println("--")
+    let links = read.query("li a[href]").map(a → a.attr("href") ?? "")
+    println("links:  {links.join(" ")}")
+    println("newest: {read.first("li.newest a")?.text() ?? "none"}")
+    let output = settings.text("page.output")
+    println("output: {output} ({Mime.ofPath(output) ?? "unknown"}, {html.length} characters)")
+    → Ok(0)
+
+fn main()
+    match run()
+        Ok(code): exit(code)
+        Err(message):
+            eprintln("feed_page: {message}")
+            exit(2)

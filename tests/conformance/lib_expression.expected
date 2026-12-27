@@ -1,0 +1,53 @@
+customer.name  ⇒  "Ada Lovelace"
+customer.name.split(" ")[1].upper()  ⇒  "LOVELACE"
+lines.length  ⇒  3
+lines[1].sku  ⇒  "B-7"
+lines.map(l → l.price * l.count)  ⇒  [50.0,99.0,30.0]
+lines.map(l → l.price * l.count).sum() ≥ 150  ⇒  true
+lines.filter(l → l.sku.startsWith("A")).map(l → l.sku).join("+")  ⇒  "A-1+A-9"
+lines.sortedBy(l → l.price).first.sku  ⇒  "A-9"
+lines.any(l → l.count > 5) ∧ ¬lines.all(l → l.count > 5)  ⇒  true
+lines.groupBy(l → l.sku.slice(0, 1)).keys  ⇒  ["A","B"]
+coupon ?? "none"  ⇒  "none"
+coupon?.code ?? customer.name.length  ⇒  12
+country ∈ ["DK", "NO", "SE"]  ⇒  true
+country !in ["DK"] || customer.member  ⇒  true
+if customer.member then 0.9 else 1.0  ⇒  0.9
+customer.since < "2020-01-01"  ⇒  true
+1 + 2 * 3 ^ 2  ⇒  19
+-2 ^ 2  ⇒  -4
+(1 + 2) * 3 / 4  ⇒  2.25
+7 ÷ 2  ⇒  3
+7 div 2 + 7 % 2  ⇒  4
+2 ^ -1  ⇒  0.5
+10 - 4 - 3  ⇒  3
+"n=" + 3 + [1] + [2]  ⇒  "n=3[1][2]"
+[1, 2, 3].reversed()  ⇒  [3,2,1]
+["a": 1, "b": [true, nil]]  ⇒  {"a":1,"b":[true,null]}
+[:].isEmpty  ⇒  true
+[0, 4[  ⇒  [0,1,2,3]
+lines.count(l → l.price > 5)  ⇒  2
+lines.find(l → l.count == 1).sku  ⇒  "B-7"
+lines.find(l → l.count == 99)  ⇒  null
+3.7.round() + 3.2.ceil() + (0 - 3.5).abs()  ⇒  11.5
+1 == 1.0  ⇒  true
+"abc".truncate(2)  ⇒  "a…"
+customer.name ▷ len  ⇒  12
+lines ▷ _.length * 2  ⇒  6
+json(lines[0])  ⇒  "{\"sku\":\"A-1\",\"price\":12.5,\"count\":4}"
+price(lines[2])  ⇒  30.0
+lines[9]  ⇒  null
+nil == coupon  ⇒  true
+Ok(true) Ok(false)
+1 +  ✗  an expression is missing at line 1, column 4
+(1  ✗  expected `)` at line 1, column 3
+a..b  ✗  expected a name after `.` at line 1, column 3
+x.map(y →)  ✗  ')' cannot start an expression at line 1, column 10
+[1, 2  ✗  expected `,` or `]` in a list at line 1, column 6
+'open  ✗  a text in quotes is not closed at line 1, column 6
+1 2  ✗  '2' follows the expression at line 1, column 3
+if a then b  ✗  `if … then …` needs an `else` at line 1, column 12
+lines.sum(1)  ✗✗  'sum' adds numbers, and the list holds a map
+customer.name * 2  ✗✗  '*' needs numbers, and its left side is a str
+customer.nope()  ✗✗  a map has no method 'nope'
+x → 1  ✗  '→ 1' follows the expression at line 1, column 3

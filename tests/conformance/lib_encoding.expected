@@ -15,4 +15,8 @@ utf-8: the character at index 1 is cut short
 [97, 55357, 56832]
 hi
 true
-Hex.encode requires isBytes(bytes) (line 243)
+Hex.encode requires isBytes(bytes) (line 244)
+windows-1252 utf-16le unknown
+utf-8 utf-16be none
+Ok("blåbær €™") Ok("😀")
+utf-8: byte 255 at index 1 cannot start a character Ok("a�b") charset: 'ebcdic' is not an encoding that is read

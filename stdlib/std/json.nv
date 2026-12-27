@@ -10,6 +10,9 @@
  */
 module std.json
 
+import std.value
+import std.string
+
 // A JSON value is carried as its text. Json wraps that text with typed access.
 
 // ── The C surface ─────────────────────────────────────────────────────────────
@@ -71,6 +74,157 @@ module std.json
 @extern(fn: "nv_json_keys") fn _keys(obj: str) → [str]
 
 // ── Json ──────────────────────────────────────────────────────────────────────
+
+/** How deep arrays and objects may stand in one another when a text is read into a `Value`. */
+let DEEPEST = 512
+let DIGITS = "0123456789"
+let HEX = "0123456789abcdefABCDEF"
+
+/** Reads a JSON text into a `Value`, going through the text once. */
+class ValueReader(source: str)
+    let s: Scanner = Scanner(source)
+    var depth: int = 0
+
+    fn no(what: str) → str
+        → "json: {s.place()}: {what}"
+
+    /** The whole text as one value. */
+    fn whole() → Result<Value>
+        let v = value()?
+        s.skip(" \t\n\r")
+        → if s.atEnd() then Ok(v) else Err(no("something follows the value"))
+
+    fn value() → Result<Value>
+        s.skip(" \t\n\r")
+        match s.peek()
+            '{': → object()
+            '[': → array()
+            '"': → Ok(Str(string()?))
+            't': → word("true", Bool(true))
+            'f': → word("false", Bool(false))
+            'n': → word("null", Nil)
+            _: → number()
+
+    fn word(name: str, v: Value) → Result<Value>
+        → if s.take(name) then Ok(v) else Err(no("a value was expected"))
+
+    /** What follows an element: true for a comma, false for the bracket that ends them all. */
+    fn more(close: str) → Result<bool>
+        s.skip(" \t\n\r")
+        if s.take(",")
+            → Ok(true)
+        → if s.take(close) then Ok(false) else Err(no("`,` or `{close}` was expected"))
+
+    fn array() → Result<Value>
+        _ = s.next()
+        depth += 1
+        if depth > DEEPEST
+            → Err(no("arrays and objects stand more than {DEEPEST} deep"))
+        var items: [Value] = []
+        s.skip(" \t\n\r")
+        var going = ¬s.take("]")
+        while going
+            items.push(value()?)
+            going = more("]")?
+        depth -= 1
+        → Ok(List(items))
+
+    fn object() → Result<Value>
+        _ = s.next()
+        depth += 1
+        if depth > DEEPEST
+            → Err(no("arrays and objects stand more than {DEEPEST} deep"))
+        var entries: [str: Value] = [:]
+        s.skip(" \t\n\r")
+        var going = ¬s.take("}")
+        while going
+            s.skip(" \t\n\r")
+            if s.peek() ≠ '"'
+                → Err(no("a name in quotes was expected"))
+            let key = string()?
+            s.skip(" \t\n\r")
+            if ¬s.take(":")
+                → Err(no("`:` was expected after the name"))
+            entries[key] = value()?
+            going = more("}")?
+        depth -= 1
+        → Ok(Map(entries))
+
+    /** A string, from its opening quote through its closing one. Most have no `\`, and are taken in one piece. */
+    fn string() → Result<str>
+        _ = s.next()
+        let from = s.at
+        let first = s.upTo("\"\\")
+        if s.take("\"")
+            → if clean(first) then Ok(first) else Err(no("a string holds a control character, which is written `\\u…`"))
+        var parts: [str] = [first]
+        var plain = clean(first)
+        while ¬s.take("\"")
+            if s.atEnd()
+                → Err(no("the string that begins at byte {from} does not end"))
+            let escaped = s.take("\\")
+            parts.push(if escaped then escape()? else s.upTo("\"\\"))
+            plain = plain ∧ (escaped ∨ clean(parts[len(parts) - 1]))
+        → if plain then Ok(parts.join("")) else Err(no("a string holds a control character, which is written `\\u…`"))
+
+    /** What follows a `\` in a string. */
+    fn escape() → Result<str>
+        let c = s.next()
+        match c
+            '"' | '\\' | '/': → Ok(c.toString())
+            'b': → Ok(8.toChar().toString())
+            'f': → Ok(12.toChar().toString())
+            'n': → Ok("\n")
+            'r': → Ok("\r")
+            't': → Ok("\t")
+            'u': → unit()
+            _: → Err(no("`\\{c}` is no escape"))
+
+    /** A `\uXXXX`, after its `u`: one character, or the first half of one that a second `\uXXXX` completes. */
+    fn unit() → Result<str>
+        let high = four()?
+        if high ∉ [0xD800, 0xDFFF]
+            → Ok(high.toChar().toString())
+        if high ≥ 0xDC00 ∨ ¬s.take("\\u")
+            → Err(no("half of a surrogate pair stands alone"))
+        let low = four()?
+        if low ∉ [0xDC00, 0xDFFF]
+            → Err(no("half of a surrogate pair stands alone"))
+        → Ok((0x10000 + (high - 0xD800) * 1024 + (low - 0xDC00)).toChar().toString())
+
+    fn four() → Result<int>
+        let digits = s.slice(s.at, s.at + 4)
+        if digits.byteLength ≠ 4 ∨ ∃ c ∈ digits.chars(): ¬HEX.contains(c.toString())
+            → Err(no("four hexadecimal digits were expected after `\\u`"))
+        s.at += 4
+        var n = 0
+        for c in digits.lower().chars()
+            n = n * 16 + (if c ≥ 'a' then c.toInt() - 'a'.toInt() + 10 else c.toInt() - '0'.toInt())
+        → Ok(n)
+
+    /** A number: an `Int` if it is written without a fraction or an exponent and fits one, else a `Float`. */
+    fn number() → Result<Value>
+        let from = s.at
+        _ = s.take("-")
+        let whole = s.span(DIGITS)
+        if whole == "" ∨ (whole.byteLength > 1 ∧ whole.startsWith("0"))
+            → Err(no(if whole == "" then "a value was expected" else "a number does not begin with 0"))
+        let fraction = s.take(".")
+        if fraction ∧ s.span(DIGITS) == ""
+            → Err(no("digits were expected after the point"))
+        let exponent = s.take("e") ∨ s.take("E")
+        _ = s.take("+") ∨ s.take("-")
+        if exponent ∧ s.span(DIGITS) == ""
+            → Err(no("digits were expected in the exponent"))
+        let text = s.slice(from, s.at)
+        let n = if fraction ∨ exponent then nil else text.toInt()
+        → if n ≠ nil then Ok(Int(n)) else Ok(Float(text.toFloat() ?? 0.0))
+
+/** True if a text has none of the characters below a space, which JSON does not let a string hold as they are. */
+fn clean(text: str) → bool
+    → text.byteLength < 1 ∨ Scanner(text).upTo(CONTROLS).byteLength == text.byteLength
+
+let CONTROLS = "".join([c.toChar().toString() for c in [1, 31]])
 
 /** A JSON value. */
 pub class Json(pub raw: str)
@@ -220,3 +374,34 @@ pub class Json(pub raw: str)
      */
     pub fn toString() → str
         → stringify(raw)
+
+    /**
+     * The value as a `Value` of `std.value`, which a template renders and `at("a.b.0")` reads: an object is a `Map`,
+     * an array a `List`, a number without a fraction or an exponent an `Int`, `null` is `Nil`. `Value.toJson` goes back.
+     *
+     * aka: decode, toMap, toAny, unmarshal
+     */
+    @since("0.2.0")
+    pub fn toValue() → Value
+        example Json.parse(r"""{"a": [1, 2.5, "x", null, true]}""")!.toValue().at("a.1") == Float(2.5)
+        example Json.parse(r"""{"a": {"b": 7}}""")!.toValue().intAt("a.b") == 7
+        → ValueReader(raw).whole().unwrapOr(Nil)
+
+    /**
+     * Reads a JSON text straight into a `Value`, going through the text once: the way to read a large text, or one whose
+     * shape is not known beforehand. An object is a `Map` that keeps the order of its names (of a name written twice,
+     * the last counts), an array a `List`, `null` is `Nil`, and a number is an `Int` if it is written without a fraction
+     * or an exponent and fits one, and a `Float` otherwise.
+     *
+     * Err: the text is not one well-formed JSON value; the message begins `json: line N, column M:`.
+     * aka: loads, decode, parseValue, unmarshal, fromJson
+     */
+    @since("0.2.0")
+    pub static fn read(text: str) → Result<Value>
+        example Json.read(r"""{"a": [1, 2.5, "x\ny", null, true], "b": {}}""")!.at("a.2") == Str("x\ny")
+        example Json.read("[1, 2, 18446744073709551616, -0, 1e2]") == Ok(List([Int(1), Int(2), Float(18446744073709551616.0), Int(0), Float(100.0)]))
+        example Json.read(r""" "\u00e9\ud83d\ude00\/" """) == Ok(Str("é😀/"))
+        example Json.read("[1, 2,]").error() == "json: line 1, column 7: a value was expected"
+        example Json.read(r"""{"a" 1}""").error() == "json: line 1, column 6: `:` was expected after the name"
+        example Json.read("01").isErr() ∧ Json.read("[1] x").isErr() ∧ Json.read("\"a\tb\"").isErr() ∧ Json.read("").isErr()
+        → ValueReader(text).whole()

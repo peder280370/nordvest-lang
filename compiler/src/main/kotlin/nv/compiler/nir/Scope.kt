@@ -25,6 +25,12 @@ class Scope(
     val tables = HashMap<String, HashMap<String, Any>>()
     /** The files that each file imports, the library's left out: those are found by name wherever they are. */
     val imports = HashMap<String, LinkedHashSet<String>>()
+    /**
+     * The library files that each library file imports, in the order it names them. The library is otherwise one
+     * space of names, in which the declaration made last has the name; so a module that imports another means that
+     * module's `Text` and not the one some third module, loaded since, keeps to itself.
+     */
+    val libraryImports = HashMap<String, LinkedHashSet<String>>()
 
     /** Runs [block] with names looked up from [from], and puts back the file they were looked up from before. */
     inline fun <T> seenFrom(from: String, block: () -> T): T {
@@ -42,13 +48,30 @@ class Scope(
         operator fun get(name: String): T? {
             find(name)?.let { if (kind.isInstance(it)) return kind.cast(it) }
             // The library's own code means the library's declaration, whatever a program has named the same.
-            if (file.startsWith("<std>")) library[name]?.let { return it }
-            last[name]?.let { if (reachable(it)) return it }
-            return library[name]
+            if (file.startsWith("<std>")) {
+                libraryImports[file]?.forEach { p -> tables[p]?.get(name)?.let { if (kind.isInstance(it) && !kept(it)) return kind.cast(it) } }
+                library[name]?.let { return it }
+                // Nor does it mean a program's: a function `fail` of the program is not what a library class calls
+                // when it says `fail(…)` and means its own method. What has no file is the compiler's own.
+                return last[name]?.takeIf { x -> home(x).let { it == null || it.isEmpty() || it.startsWith("<std>") } }
+            }
+            last[name]?.let { if (reachable(it)) return shown(name, it) }
+            return library[name]?.let { shown(name, it) }
+        }
+
+        /** True for a declaration that its file keeps to itself. */
+        private fun kept(x: Any) = visibility(x).let { it != null && it != Visibility.PUBLIC }
+
+        /** For a name that the library gave: a public declaration of it, where the one made last is a module's own; and none if every one is. */
+        private fun shown(name: String, x: T): T? {
+            if (home(x)?.startsWith("<std>") != true || !kept(x)) return x
+            return tables.keys.filter { it.startsWith("<std>") }.sorted()
+                .firstNotNullOfOrNull { p -> tables[p]?.get(name)?.takeIf { kind.isInstance(it) && !kept(it) } }
+                ?.let { kind.cast(it) }
         }
         operator fun set(name: String, value: T) {
             last[name] = value; all += value
-            if (file.startsWith("<")) library[name] = value
+            if (file.startsWith("<std>")) library[name] = value
         }
         /** For a declaration of the library that a program's own of the same name stands in front of. */
         fun behind(name: String, value: T) { library[name] = value; all += value }

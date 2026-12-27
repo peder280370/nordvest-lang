@@ -1,0 +1,205 @@
+// std.xml: a document as a tree, as events, and written out; CSS selectors.
+
+import std.xml
+import std.fs
+import std.io
+import std.bytes
+import std.encoding
+
+let FEED = r"""<?xml version="1.0" encoding="UTF-8"?>
+<!-- a small catalogue -->
+<catalog xmlns:dc="http://purl.org/dc/elements/1.1/" updated="2026-12-27">
+  <book id="b1" lang="en" class="paper new">
+    <dc:title>Notes &amp; Sketches</dc:title>
+    <author>Ada &quot;Countess&quot; Lovelace</author>
+    <price currency="GBP">12.50</price>
+    <summary>On the <em>Analytical</em> Engine, with <![CDATA[<b>raw</b> & unread]]> marks.</summary>
+  </book>
+  <book id="b2" lang="da" class="paper">
+    <dc:title>Sm&#229; &#x1F4D6; b&#xF8;ger</dc:title>
+    <author>Niels</author>
+    <price currency="DKK">99</price>
+  </book>
+  <magazine id="m1"/>
+</catalog>
+"""
+
+let ATOM = "http://www.w3.org/2005/Atom"
+let MEDIA = "http://search.yahoo.com/mrss/"
+let XLINK = "http://www.w3.org/1999/xlink"
+
+let NEWS = r"""<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="da">
+  <title>Havnenyt</title>
+  <entry>
+    <title>Torsk</title>
+    <media:thumbnail url="torsk.png" xmlns:xl="http://www.w3.org/1999/xlink" xl:href="#big" href="plain"/>
+    <m:content xmlns:m="http://search.yahoo.com/mrss/" m:medium="image"/>
+    <note xmlns="">in no namespace <b>at all</b></note>
+  </entry>
+</feed>
+"""
+
+/** Names mean what their prefixes were declared as, and are asked for by namespace, whatever the prefix. */
+fn namespaces()
+    let feed = Xml.parse(NEWS)!
+    println(feed.name(), feed.namespace(), feed.namespaces().keys(), feed.attrNs("http://www.w3.org/XML/1998/namespace", "lang") ?? "?")
+    let entry = feed.childNs(ATOM, "entry")!
+    for e in entry.elements()
+        println("  ", e.name(), "=", e.prefix(), "+", e.localName(), "in", if e.namespace() == "" then "none" else e.namespace())
+    println(entry.allNs(MEDIA, "thumbnail").length, entry.allNs(MEDIA, "content").length, entry.childNs(MEDIA, "title") == nil, entry.child("note")?.child("b")?.namespace() == "")
+    let thumb = entry.childNs(MEDIA, "thumbnail")!
+    println(thumb.attrNs(XLINK, "href") ?? "?", thumb.attrNs("", "href") ?? "?", thumb.attr("xl:href") ?? "?", thumb.attrNs(MEDIA, "href") ?? "none", thumb.named(MEDIA, "thumbnail"), thumb.named(ATOM, "thumbnail"))
+
+    // A selector has prefixes of its own, which need not be the document's.
+    let spaces = ["a": ATOM, "mrss": MEDIA, "x": XLINK]
+    for q in ["title", "a|title", "a|entry > a|title", "mrss|*", "|note", "*|note b", "a|feed [x|href]", "[x|href=\"#big\"]", "[href=plain]", "media\\:thumbnail", "a|entry > :not(a|title)"]
+        println(q, "→", feed.query(q, spaces).map(e → e.name()).join(" "))
+    println(Selector.parse("q|x", spaces).error() ?? "accepted")
+
+    // A part written by itself carries the declarations it needs; reading that gives the same elements.
+    println(thumb.toXml())
+    println(entry.child("title")?.toXml() ?? "?", Xml.parse(thumb.toXml())!.named(MEDIA, "thumbnail"), Xml.parse(feed.toXml()) == Ok(feed))
+
+    // A tree built in the program declares its namespaces as attributes; scoped() tells the elements inside.
+    let drawing = Element("svg", ["xmlns": "http://www.w3.org/2000/svg", "xmlns:xl": XLINK], [Element("use", ["xl:href": "#a"], []), Element("g", [:], [Element("rect", [:], [])])])
+    let known = drawing.scoped()
+    println(drawing.namespace(), "|", drawing.child("use")?.namespace() ?? "?", "|", known.child("use")?.namespace() ?? "?", known.first("xl|*, [xl|href]", ["xl": XLINK])?.attrNs(XLINK, "href") ?? "?", known.query("s|rect", ["s": "http://www.w3.org/2000/svg"]).length, Xml.parse(drawing.toXml()) == Ok(known))
+
+    // Event by event, each Start and End says its namespace.
+    let r = XmlReader(NEWS)
+    var seen: [str] = []
+    while r.next().unwrapOr(false)
+        if r.kind == XmlKind.Start ∧ r.depth() == 2
+            let medium = r.attrNs(MEDIA, "medium") ?? "-"
+            seen.push(r.prefix() + ":" + r.localName() + "@" + (r.namespace.split("/").last() ?? "") + " " + medium)
+    println(seen)
+
+    let w = XmlWriter(indent: 2)
+    w.start("feed", ["xmlns": ATOM, "xmlns:media": MEDIA])
+    w.element("media:thumbnail", "", ["media:width": "40"])
+    w.end()
+    println(w.toString(), w.declares("media:x"), w.declares("other:x"), w.declares("o:x", ["xmlns:o": "urn:o"]), w.declares("x", ["o:k": "v"]))
+
+/** The entities that a document declares for itself are text; those of a file elsewhere are not fetched. */
+fn entities()
+    let doc = "<?xml version=\"1.0\"?>\n<!DOCTYPE note [\n  <!ELEMENT note (#PCDATA)>\n  <!-- names -->\n  <!ENTITY who \"Ada &amp; co\">\n  <!ENTITY greeting 'Hello, &who;>'>\n  <!ENTITY who \"second\">\n  <!ATTLIST note to CDATA \"x>y\">\n]>\n<note to=\"&who;\">&greeting; &#169; &lt;</note>"
+    let note = Xml.parse(doc)!
+    println(note.text(), "|", note.attr("to") ?? "?", "|", Xml.parseAll(doc)!.map(n → n.kind()))
+    let lol = "<!DOCTYPE a [<!ENTITY a \"" + "x".repeat(1000) + "\">" + [("<!ENTITY " + "abcdefgh".slice(k, k + 1) + " \"" + ("&" + "abcdefgh".slice(k - 1, k) + ";").repeat(30) + "\">") for k in [1, 6]].join("") + "]><a>&g;</a>"
+    println(Xml.parse(lol).error() ?? "expanded")
+
+/** A file is read a part at a time: pieces that lie across two parts are read whole. */
+fn fromFile()
+    let path = "nv_conformance_xml.xml"
+    var parts: [str] = ["<?xml version=\"1.0\"?>\n<log xmlns:t=\"urn:time\">\n"]
+    for i in [0, 1000[
+        parts.push("  <entry n=\"{i}\" t:at=\"{i * 7 % 60}s\"><!-- {i} -->blåbær &amp; fløde {i}<![CDATA[ <{i}> ]]></entry>\n")
+    parts.push("</log>\n")
+    let text = parts.join("")
+    _ = writeText(path, text)
+    let r = XmlReader.open(path)!
+    var entries = 0
+    var checksum = 0
+    var last = ""
+    while r.next().unwrapOr(false)
+        if r.kind == XmlKind.Start ∧ r.name == "entry"
+            entries += 1
+            checksum += (r.attr("n")?.toInt() ?? 0) + (r.attrNs("urn:time", "at")?.length ?? 0)
+        if r.kind == XmlKind.CData
+            last = r.content
+    println(text.byteLength > 65536, entries, checksum, last, r.line())
+    println(Xml.read(path) == Xml.parse(text), Xml.read(path)!.children().length, Xml.read("nowhere.xml").error() ?? "?")
+    _ = writeText(path, text.replace("<entry n=\"999\"", "<entry n=999"))
+    println(Xml.read(path).error() ?? "accepted")
+    // Files that are not UTF-8: by a byte order mark, by how they begin, by what the declaration says.
+    let small = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><r a=\"blåbær\">€ ∀ 😀</r>"
+    let units = Utf16.encode(small)
+    var little = Bytes.of([0xFF, 0xFE])
+    var big = Bytes()
+    for u in units
+        little.appendU16(u, ByteOrder.Little)
+        big.appendU16(u)
+    let latin = Bytes.of("<?xml version='1.0' encoding='ISO-8859-1'?><r a='bl".bytes() + [229, 98, 230, 114] + "'>".bytes() + [128, 32, 233] + "</r>".bytes())
+    let marked = Bytes.of([0xEF, 0xBB, 0xBF] + "<r>mærket</r>".bytes())
+    for (name, bytes) in [("UTF-16 little", little), ("UTF-16 big, no mark", big), ("ISO 8859-1", latin), ("UTF-8 with a mark", marked)]
+        _ = writeBytes(path, bytes)
+        let root = Xml.read(path).value() ?? Text("not read")
+        println(name, root.attr("a") ?? "-", root.text(), XmlReader.open(path).isOk())
+    _ = writeBytes(path, Bytes.ofStr("<?xml version=\"1.0\" encoding=\"Shift_JIS\"?><r/>"))
+    println(Xml.read(path).error() ?? "accepted")
+    _ = Path.of(path).delete()
+
+fn main()
+    let root = Xml.parse(FEED)!
+    println(root.name(), root.attr("updated") ?? "?", root.attrs().keys(), root.elements().map(e → e.name()))
+    for book in root.all("book")
+        println(book.attr("id") ?? "?", "|", book.child("dc:title")?.text() ?? "?", "|", book.child("author")?.text() ?? "?", "|", book.child("price")?.text()?.toFloat() ?? 0.0)
+    println(root.child("book")?.child("summary")?.text() ?? "?")
+    println(root.child("book")?.child("summary")?.children()?.map(c → c.kind()) ?? [])
+    println(root.descendants().length, root.child("magazine")?.children()?.length ?? -1, root.child("nope") == nil)
+    println(root.child("book")?.child("dc:title")?.localName() ?? "?")
+
+    // Selectors pick elements wherever they are.
+    let queries = ["book", "book > author", "catalog price[currency=DKK]", "#b2 author", ".new", "[class~=paper]", "book:first-child author",
+        "book:last-of-type", "book + magazine", "book ~ *", "*:empty", "price, author", "book:not(.new) dc\\:title", "book:nth-child(2) price",
+        "[id^=b]", "[lang|=en]", ":root", "author:contains(\"Ada\")", "catalog > *:nth-child(odd)", "summary em"]
+    for q in queries
+        println(q, "→", root.query(q).map(e → e.name() + (e.attr("id") ?▷ "#" + _ ?? "")).join(" "))
+    println(root.first("price")?.attr("currency") ?? "none", root.first("video") == nil)
+    for bad in ["book >", "a:hover", "[=x]", "a[b", "p:nth-child(x)", "a, , b"]
+        println(Selector.parse(bad).error() ?? "accepted")
+
+    // The white space that lays a document out is left out of the tree unless it is asked for.
+    println(Xml.parse("<a>\n  <b/>\n  <c> x </c>\n</a>")!.children().length, Xml.parse("<a>\n  <b/>\n  <c> x </c>\n</a>", keepSpace: true)!.children().length)
+    println(Xml.parseAll(FEED)!.map(n → n.kind()))
+
+    // Changed and written out.
+    let shelf = Element("shelf", ["n": "1"], [])
+    shelf.add(Element("book", ["title": "Tom & \"Jerry\" <1>\n"], [Text("a < b && c > d")]))
+    shelf.add(Comment(" note "))
+    shelf.add(Element("empty", [:], []))
+    shelf.set("n", "2")
+    println(shelf.toXml())
+    print(Xml.declaration() + shelf.toXml(indent: 2) + "\n")
+    println(Xml.parse(shelf.toXml()) == Ok(shelf), Xml.parse(root.toXml()) == Ok(root), Xml.parse(root.toXml(indent: 4))!.toXml() == root.toXml())
+
+    // Event by event, without a tree.
+    let r = XmlReader("<log><entry level=\"warn\">disk <b>90%</b></entry><entry level=\"info\"/><!-- end --></log>")
+    var line: [str] = []
+    while r.next().unwrapOr(false)
+        let piece = match r.kind
+            XmlKind.Start: "{r.depth()}<{r.name} {r.attr("level") ?? "-"}"
+            XmlKind.End: "{r.depth()}</{r.name}"
+            XmlKind.Text: "'{r.content}'"
+            _: "({r.content.trim()})"
+        line.push(piece)
+    println(line.join(" "))
+
+    let w = XmlWriter(indent: 2)
+    w.declaration()
+    w.start("rss", ["version": "2.0"])
+    w.start("channel")
+    w.element("title", "News & more")
+    w.start("item")
+    w.text("mixed ")
+    w.element("b", "bold")
+    w.text(" text")
+    w.end()
+    w.element("empty")
+    w.comment(" done ")
+    w.cdata("<raw>")
+    w.end()
+    w.end()
+    println(w.toString(), w.depth())
+
+    namespaces()
+    entities()
+    fromFile()
+
+    // What is not well formed says where and why.
+    let wrong = ["<a><b></a>", "<a>", "<a></a><b/>", "text", "<a x=1/>", "<a x=\"1\" x=\"2\"/>", "<a>&nbsp;</a>", "<a>1 & 2</a>", "<a><!-- open</a>",
+        "<a b=\"<\"/>", "</a>", "<a>&#0;</a>", "<1a/>", "<a/>trailing", "<a x=\"1\"y=\"2\"/>", "", "<a\n  b='1'\n  c>",
+        "<p:a/>", "<a p:b=\"1\"/>", "<a xmlns:p=\"\"/>", "<a xmlns:xml=\"urn:x\"/>", "<r xmlns:a=\"urn:n\" xmlns:b=\"urn:n\"><e a:k=\"1\" b:k=\"2\"/></r>", "<a:b:c xmlns:a=\"urn:n\"/>",
+        "<!DOCTYPE a [<!ENTITY e SYSTEM \"e.txt\">]><a>&e;</a>", "<!DOCTYPE a [<!ENTITY e \"<b/>\">]><a>&e;</a>", "<!DOCTYPE a [<!ENTITY e \"&f;\"><!ENTITY f \"&e;\">]><a>&e;</a>"]
+    for text in wrong
+        println(Xml.parse(text).error() ?? "accepted: {text}")

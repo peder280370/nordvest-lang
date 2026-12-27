@@ -385,21 +385,37 @@ private fun Elaborator.forwarderBody(ci: ClassInfo, fw: Elaborator.Forwarder, f:
 
 internal fun Elaborator.elabGlobals() {
     val info = FnInfo("\$init", "nv.init", emptyList(), emptyList(), TUnit, null, null)
-    cur = FnCtx(info, null)
-    val out = mutableListOf<S>()
-    for ((g, d, file) in globalDecls) inFile(file) {
+    initCtx = FnCtx(info, null)
+    cur = initCtx!!
+    for (entry in globalDecls) unsettled[entry.first] = entry
+    for ((g, _, _) in globalDecls) settle(g)
+    program.globalInit = globalDecls.mapNotNull { settledAs[it.first] }
+}
+
+/**
+ * Elaborates the initialiser of a global, once. One whose type is not written is settled when it is
+ * first read, which may be from the initialiser of a global declared above it.
+ */
+internal fun Elaborator.settle(g: Global) {
+    val (_, d, file) = unsettled.remove(g) ?: return
+    val saved = cur
+    cur = initCtx!!
+    inFile(file) {
         guard(d.span) {
             val init = when (d) { is LetDecl -> d.initializer; is VarDecl -> d.initializer; else -> null }
             if (init == null) { if (unresolved(g.ty)) err("a global without an initialiser needs a type", d.span) }
             else {
                 val x = expr(init, if (unresolved(g.ty)) null else g.ty)
                 if (x is XNull && unresolved(g.ty)) err("cannot infer the type of nil; add a type annotation", d.span)
-                out += SAssignGlobal(g, copyIfStruct(coerce(x, g.ty, init.span)))
+                settledAs[g] = SAssignGlobal(g, copyIfStruct(coerce(x, g.ty, init.span)))
             }
         }
     }
-    program.globalInit = out
+    cur = saved
 }
+
+/** A global that is about to be read: its type is known afterwards, unless its own initialiser is what reads it. */
+internal fun Elaborator.read(g: Global): Global { if (unresolved(g.ty)) settle(g); return g }
 
 // ── blocks and statements ─────────────────────────────────────────────────
 

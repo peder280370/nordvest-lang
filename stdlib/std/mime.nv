@@ -1,0 +1,366 @@
+/**
+ * Media types (MIME types): which kind of content a file or a message holds.
+ *
+ *     from a file name      Mime.ofPath("report.pdf") → "application/pdf"?, Mime.ofExtension("png")
+ *     from the content      Mime.sniff(bytes) → str?     (the first bytes of a file: PNG, PDF, ZIP, …)
+ *     from both             Mime.detect(path, bytes) → str   (never nil: `application/octet-stream` at worst)
+ *     an extension for one  Mime.extension("image/jpeg") → "jpg"?, Mime.extensions(…)
+ *     a Content-Type        let t = MediaType.parse("text/html; charset=utf-8")?; t.essence, t.charset, t.param("q")
+ *     write one             MediaType("text", "plain", ["charset": "utf-8"]).toString()
+ *     what a client takes   Mime.negotiate(acceptHeader, ["text/html", "application/json"]) → str?
+ *
+ * A type is written in lower case, as `family/subtype`. The table has the types a
+ * program meets in ordinary work, some 130 extensions, not the whole registry.
+ * Bytes are an `[int]`, as everywhere in the library: `Bytes.toArray()`, `readBytes(path)`.
+ */
+module std.mime
+
+import std.string
+
+/** Extensions and their types. Where a type has several extensions, the first one listed is the one `Mime.extension` gives. */
+let BY_EXTENSION: [str: str] = [
+    "html": "text/html", "htm": "text/html", "css": "text/css", "js": "text/javascript", "mjs": "text/javascript",
+    "txt": "text/plain", "text": "text/plain", "log": "text/plain", "csv": "text/csv", "tsv": "text/tab-separated-values",
+    "md": "text/markdown", "markdown": "text/markdown", "ics": "text/calendar", "vcf": "text/vcard", "nv": "text/x-nordvest",
+    "json": "application/json", "map": "application/json", "jsonld": "application/ld+json", "ndjson": "application/x-ndjson",
+    "webmanifest": "application/manifest+json", "xml": "application/xml", "xsl": "application/xml", "xsd": "application/xml",
+    "xhtml": "application/xhtml+xml", "rss": "application/rss+xml", "atom": "application/atom+xml",
+    "yaml": "application/yaml", "yml": "application/yaml", "toml": "application/toml", "sql": "application/sql",
+    "wasm": "application/wasm", "pdf": "application/pdf", "rtf": "application/rtf", "ps": "application/postscript",
+    "sh": "application/x-sh", "zip": "application/zip", "gz": "application/gzip", "tgz": "application/gzip",
+    "tar": "application/x-tar", "bz2": "application/x-bzip2", "xz": "application/x-xz", "zst": "application/zstd",
+    "7z": "application/x-7z-compressed", "rar": "application/vnd.rar", "jar": "application/java-archive",
+    "epub": "application/epub+zip", "sqlite": "application/vnd.sqlite3", "db": "application/vnd.sqlite3",
+    "doc": "application/msword", "xls": "application/vnd.ms-excel", "ppt": "application/vnd.ms-powerpoint",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "odt": "application/vnd.oasis.opendocument.text", "ods": "application/vnd.oasis.opendocument.spreadsheet",
+    "odp": "application/vnd.oasis.opendocument.presentation",
+    "bin": "application/octet-stream", "exe": "application/octet-stream", "dll": "application/octet-stream",
+    "so": "application/octet-stream", "dylib": "application/octet-stream", "o": "application/octet-stream",
+    "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
+    "svg": "image/svg+xml", "ico": "image/vnd.microsoft.icon", "bmp": "image/bmp", "tiff": "image/tiff", "tif": "image/tiff",
+    "avif": "image/avif", "heic": "image/heic", "apng": "image/apng",
+    "mp3": "audio/mpeg", "wav": "audio/wav", "ogg": "audio/ogg", "oga": "audio/ogg", "flac": "audio/flac", "m4a": "audio/mp4",
+    "aac": "audio/aac", "opus": "audio/opus", "mid": "audio/midi", "midi": "audio/midi", "weba": "audio/webm",
+    "mp4": "video/mp4", "m4v": "video/mp4", "webm": "video/webm", "mov": "video/quicktime", "avi": "video/x-msvideo",
+    "mkv": "video/x-matroska", "mpeg": "video/mpeg", "mpg": "video/mpeg", "ogv": "video/ogg",
+    "woff2": "font/woff2", "woff": "font/woff", "ttf": "font/ttf", "otf": "font/otf", "eot": "application/vnd.ms-fontobject",
+    "c": "text/x-c", "h": "text/x-c", "py": "text/x-python", "java": "text/x-java", "kt": "text/x-kotlin", "rs": "text/x-rust",
+    "go": "text/x-go", "swift": "text/x-swift", "ts": "text/typescript", "tsx": "text/typescript", "jsx": "text/javascript"]
+
+/** What a file of a kind begins with: `bytes` stand at index `at`. */
+record Magic(at: int, bytes: [int], mime: str)
+
+/** The signatures, the more particular before the more general. */
+let SIGNATURES: [Magic] = [
+    Magic(0, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], "image/png"),
+    Magic(0, [0xFF, 0xD8, 0xFF], "image/jpeg"),
+    Magic(0, [0x47, 0x49, 0x46, 0x38], "image/gif"),
+    Magic(8, [0x57, 0x45, 0x42, 0x50], "image/webp"),
+    Magic(8, [0x57, 0x41, 0x56, 0x45], "audio/wav"),
+    Magic(8, [0x41, 0x56, 0x49, 0x20], "video/x-msvideo"),
+    Magic(0, [0x42, 0x4D], "image/bmp"),
+    Magic(0, [0x49, 0x49, 0x2A, 0x00], "image/tiff"),
+    Magic(0, [0x4D, 0x4D, 0x00, 0x2A], "image/tiff"),
+    Magic(0, [0x00, 0x00, 0x01, 0x00], "image/vnd.microsoft.icon"),
+    Magic(4, [0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66], "image/avif"),
+    Magic(4, [0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63], "image/heic"),
+    Magic(4, [0x66, 0x74, 0x79, 0x70, 0x4D, 0x34, 0x41], "audio/mp4"),
+    Magic(4, [0x66, 0x74, 0x79, 0x70, 0x71, 0x74], "video/quicktime"),
+    Magic(4, [0x66, 0x74, 0x79, 0x70], "video/mp4"),
+    Magic(0, [0x1A, 0x45, 0xDF, 0xA3], "video/webm"),
+    Magic(0, [0x25, 0x50, 0x44, 0x46, 0x2D], "application/pdf"),
+    Magic(0, [0x25, 0x21, 0x50, 0x53], "application/postscript"),
+    Magic(0, [0x7B, 0x5C, 0x72, 0x74, 0x66], "application/rtf"),
+    Magic(0, [0x50, 0x4B, 0x03, 0x04], "application/zip"),
+    Magic(0, [0x50, 0x4B, 0x05, 0x06], "application/zip"),
+    Magic(0, [0x1F, 0x8B], "application/gzip"),
+    Magic(0, [0x42, 0x5A, 0x68], "application/x-bzip2"),
+    Magic(0, [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00], "application/x-xz"),
+    Magic(0, [0x28, 0xB5, 0x2F, 0xFD], "application/zstd"),
+    Magic(0, [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C], "application/x-7z-compressed"),
+    Magic(0, [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07], "application/vnd.rar"),
+    Magic(257, [0x75, 0x73, 0x74, 0x61, 0x72], "application/x-tar"),
+    Magic(0, [0x00, 0x61, 0x73, 0x6D], "application/wasm"),
+    Magic(0, [0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6F, 0x72, 0x6D, 0x61, 0x74, 0x20, 0x33, 0x00], "application/vnd.sqlite3"),
+    Magic(0, [0x49, 0x44, 0x33], "audio/mpeg"),
+    Magic(0, [0xFF, 0xFB], "audio/mpeg"),
+    Magic(0, [0x4F, 0x67, 0x67, 0x53], "audio/ogg"),
+    Magic(0, [0x66, 0x4C, 0x61, 0x43], "audio/flac"),
+    Magic(0, [0x4D, 0x54, 0x68, 0x64], "audio/midi"),
+    Magic(0, [0x77, 0x4F, 0x46, 0x32], "font/woff2"),
+    Magic(0, [0x77, 0x4F, 0x46, 0x46], "font/woff"),
+    Magic(0, [0x4F, 0x54, 0x54, 0x4F], "font/otf"),
+    Magic(0, [0x00, 0x01, 0x00, 0x00, 0x00], "font/ttf"),
+    Magic(0, [0x7F, 0x45, 0x4C, 0x46], "application/x-elf"),
+    Magic(0, [0xCF, 0xFA, 0xED, 0xFE], "application/x-mach-binary"),
+    Magic(0, [0xCA, 0xFE, 0xBA, 0xBE], "application/x-mach-binary"),
+    Magic(0, [0x4D, 0x5A], "application/vnd.microsoft.portable-executable")]
+
+/** The characters of a token of RFC 9110: what a type, a subtype and a parameter's name are made of. */
+let TOKEN = "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+fn standsAt(bytes: [int], m: Magic) → bool
+    → m.at + len(m.bytes) ≤ len(bytes) ∧ ∀ k ∈ [0, len(m.bytes)[: bytes[m.at + k] == m.bytes[k]
+
+/** The start of the content as text, in lower case and without a byte order mark or leading space: what markup is told by. */
+fn leadingText(bytes: [int]) → str
+    let from = if standsAt(bytes, Magic(0, [0xEF, 0xBB, 0xBF], "")) then 3 else 0
+    let head = [b.toChar().toString() for b in bytes[from, min(len(bytes), from + 256) - 1] if b < 128]
+    → head.join("").trimStart().lower()
+
+/** True if the bytes can be text: none of them is a control character that text does not hold. */
+fn looksLikeText(bytes: [int]) → bool
+    → len(bytes) > 0 ∧ ∀ b ∈ bytes: b ≥ 32 ∨ b ∈ [9, 13] ∨ b == 27
+
+/**
+ * A media type taken apart: `text/html; charset=utf-8` has the family `text`, the subtype `html` and one parameter.
+ *
+ * The family, the subtype and the names of parameters are in lower case; the value of a parameter is as it was written.
+ *
+ * aka: ContentType, MimeType, Mime
+ */
+@since("0.2.0")
+pub class MediaType(pub family: str, pub subtype: str, pub params: [str: str] = [:])
+    /**
+     * Reads a media type as a `Content-Type` header writes it (RFC 9110): `family/subtype`, then parameters, each after a `;`. A value may stand in quotes.
+     *
+     * Err: there is no `/`, the family or the subtype is empty or holds a character a name may not, a parameter has no `=`, or a quoted value is not closed. The message says which.
+     * aka: parseMediaType, fromString, contentType
+     */
+    pub static fn parse(text: str) → Result<MediaType>
+        example MediaType.parse("Text/HTML; Charset=\"utf-8\"")!.toString() == "text/html; charset=utf-8"
+        example MediaType.parse("application/problem+json")!.suffix == "json"
+        example MediaType.parse("text").isErr()
+        example MediaType.parse("text/html; charset").isErr()
+        let s = Scanner(text.trim())
+        let family = s.span(TOKEN).lower()
+        if ¬s.take("/")
+            → Err("mime: '{text}' is not a media type: it has no '/' after its family")
+        let subtype = s.span(TOKEN).lower()
+        if family == "" ∨ subtype == ""
+            → Err("mime: '{text}' is not a media type: the family and the subtype are both needed")
+        var params: [str: str] = [:]
+        s.skip(" \t")
+        while s.take(";")
+            s.skip(" \t")
+            if s.atEnd()
+                break
+            let name = s.span(TOKEN).lower()
+            if name == "" ∨ ¬s.take("=")
+                → Err("mime: a parameter of '{text}' is not written name=value")
+            params[name] = if s.peek() == '"' then quotedValue(s) ?? → Err("mime: a quoted value in '{text}' is not closed") else s.span(TOKEN)
+            s.skip(" \t")
+        if ¬s.atEnd()
+            → Err("mime: '{text}' is not a media type: '{s.rest()}' follows it")
+        → Ok(MediaType(family, subtype, params))
+
+    /** The type without its parameters: `text/html`. */
+    pub fn essence → str
+        → family + "/" + subtype
+
+    /**
+     * The value of a parameter; its name in any case.
+     *
+     * nil: the type has no such parameter.
+     */
+    pub fn param(name: str) → str?
+        example MediaType.parse("multipart/form-data; boundary=x1")!.param("Boundary") == "x1"
+        → params[name.lower()]
+
+    /**
+     * The `charset` parameter, in lower case.
+     *
+     * nil: the type names no charset.
+     */
+    pub fn charset → str?
+        example MediaType.parse("text/plain; charset=UTF-8")!.charset == "utf-8"
+        → params["charset"] ?▷ _.lower()
+
+    /**
+     * What follows the last `+` of the subtype, the syntax the content is written in: `xml` for `image/svg+xml`.
+     *
+     * nil: the subtype has no `+`.
+     */
+    pub fn suffix → str?
+        let plus = subtype.lastIndexOf("+")
+        → if plus < 0 then nil else subtype.slice(plus + 1)
+
+    /**
+     * True if the content is text a person can read: the family `text`, and JSON, XML, JavaScript
+     * and the like, which are registered under `application`.
+     */
+    pub fn isText() → bool
+        example MediaType("application", "ld+json").isText()
+        example ¬MediaType("image", "png").isText()
+        if family == "text" ∨ (suffix ?? "") ∈ ["json", "xml", "yaml"]
+            → true
+        → family == "application" ∧ subtype ∈ ["json", "xml", "yaml", "toml", "sql", "javascript", "x-sh", "x-ndjson", "x-www-form-urlencoded"]
+
+    /**
+     * True if this type is one that `pattern` takes: the same type, every type of a family (`image/*`), or every type (a `*` on both sides). Parameters do not count.
+     *
+     * aka: accepts, includes
+     */
+    pub fn matches(pattern: str) → bool
+        example MediaType("image", "png").matches("image/*")
+        example ¬MediaType("image", "png").matches("text/*")
+        let p = pattern.trim().lower()
+        → p == "*/*" ∨ p == family + "/*" ∨ p == essence
+
+    /** The type as a header writes it. A parameter's value is quoted when it holds more than a name's characters. */
+    pub fn toString() → str
+        example MediaType("multipart", "mixed", ["boundary": "a b"]).toString() == "multipart/mixed; boundary=\"a b\""
+        var out = essence
+        for (name, value) in params
+            let plain = value ≠ "" ∧ ∀ c ∈ value.chars(): c.toString() ∈ TOKEN
+            out += "; " + name + "=" + (if plain then value else "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
+        → out
+
+/** The value in quotes that starts here, without the quotes and with `\x` read as `x`; nil if it is not closed. */
+fn quotedValue(s: Scanner) → str?
+    _ = s.take("\"")
+    var out: [str] = []
+    while true
+        out.push(s.upTo("\"\\"))
+        if s.atEnd()
+            → nil
+        if s.next() == '"'
+            → out.join("")
+        out.push(s.next().toString())
+    → nil
+
+/** One entry of an `Accept` header: the type it takes and how much it is wanted, from 0 to 1. */
+record Accepted(pattern: str, weight: float)
+
+fn accepted(header: str) → [Accepted]
+    var out: [Accepted] = []
+    for part in header.split(",")
+        let t = MediaType.parse(part) ?? continue
+        out.push(Accepted(t.essence, t.param("q") ?▷ _.toFloat() ?? 1.0))
+    → out
+
+// How particular a pattern is: a whole type, before a family, before anything.
+fn precision(pattern: str) → int
+    → if pattern == "*/*" then 0 else if pattern.endsWith("/*") then 1 else 2
+
+/** Media types by file name and by content. */
+@since("0.2.0")
+pub class Mime
+    /**
+     * The type of files with an extension, written with or without its dot, in any case.
+     *
+     * nil: the extension is not in the table.
+     * aka: typeByExtension, guessType, lookup
+     */
+    pub static fn ofExtension(extension: str) → str?
+        example Mime.ofExtension(".PNG") == "image/png"
+        example Mime.ofExtension("docx") == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        example Mime.ofExtension("xyz") == nil
+        let ext = extension.lower()
+        → BY_EXTENSION[if ext.startsWith(".") then ext.slice(1) else ext]
+
+    /**
+     * The type that the name of a file says it has: by what follows the last dot of the last part of the path.
+     *
+     * nil: the name has no extension, or one that is not in the table.
+     * aka: guessType, fromPath, fromFilename, probeContentType
+     * see: detect
+     */
+    pub static fn ofPath(path: str) → str?
+        example Mime.ofPath("/srv/www/index.html") == "text/html"
+        example Mime.ofPath("backup.tar.gz") == "application/gzip"
+        example Mime.ofPath("Makefile") == nil
+        example Mime.ofPath("v1.2/notes") == nil
+        let name = path.split("/").last() ?? ""
+        let dot = name.lastIndexOf(".")
+        → if dot < 1 then nil else BY_EXTENSION[name.slice(dot + 1).lower()]
+
+    /**
+     * The usual extension of files of a type, without a dot. Parameters of the type are left out of account.
+     *
+     * nil: no extension in the table has that type.
+     * aka: extensionByType, guessExtension
+     */
+    pub static fn extension(mime: str) → str?
+        example Mime.extension("image/jpeg") == "jpg"
+        example Mime.extension("Text/HTML; charset=utf-8") == "html"
+        example Mime.extension("application/x-nothing") == nil
+        → Mime.extensions(mime).first()
+
+    /** Every extension of files of a type, the usual one first; none if the table has no such type. */
+    pub static fn extensions(mime: str) → [str]
+        example Mime.extensions("image/jpeg") == ["jpg", "jpeg"]
+        let wanted = mime.split(";")[0].trim().lower()
+        → [ext for (ext, t) in BY_EXTENSION if t == wanted]
+
+    /**
+     * The type that the content itself shows: by the signature its first bytes carry (images, audio,
+     * video, archives, fonts, PDF, programs) or, for markup, by how its text begins. Some 300 bytes
+     * from the start of a file are enough.
+     *
+     * nil: no signature is recognised. Plain text has none; see `detect`.
+     * aka: detectContentType, magic, infer, fromBytes
+     */
+    pub static fn sniff(bytes: [int]) → str?
+        example Mime.sniff([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0]) == "image/png"
+        example Mime.sniff("%PDF-1.7".bytes()) == "application/pdf"
+        example Mime.sniff("  <!DOCTYPE html><title>x</title>".bytes()) == "text/html"
+        example Mime.sniff("just words".bytes()) == nil
+        if let m = SIGNATURES.find(m → standsAt(bytes, m))
+            → m.mime
+        let text = leadingText(bytes)
+        if text.startsWith("<!doctype html") ∨ text.startsWith("<html")
+            → "text/html"
+        if text.startsWith("<svg") ∨ (text.startsWith("<?xml") ∧ text.contains("<svg"))
+            → "image/svg+xml"
+        → if text.startsWith("<?xml") then "application/xml" else nil
+
+    /**
+     * The type of a file, from its name and the bytes it starts with: what the content shows when
+     * it has a signature, else what the name says, else `text/plain` for bytes that can be text
+     * and `application/octet-stream` for anything else. A container that the name knows better is
+     * left to the name: a `.docx` is a ZIP file and is reported as a Word document.
+     *
+     * aka: guess, contentType, typeOf
+     */
+    pub static fn detect(path: str, bytes: [int]) → str
+        example Mime.detect("photo.txt", [0xFF, 0xD8, 0xFF, 0xE0]) == "image/jpeg"
+        example Mime.detect("report.docx", [0x50, 0x4B, 0x03, 0x04]) == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        example Mime.detect("notes", "to do".bytes()) == "text/plain"
+        example Mime.detect("data.csv", "a,b".bytes()) == "text/csv"
+        example Mime.detect("blob", [0, 1, 2]) == "application/octet-stream"
+        let named = Mime.ofPath(path)
+        let shown = Mime.sniff(bytes)
+        if (shown ?? "") ∈ ["application/zip", "application/xml", "application/gzip"]
+            → named ?? shown!
+        → shown ?? named ?? (if looksLikeText(bytes) then "text/plain" else "application/octet-stream")
+
+    /**
+     * The one of the types a program can give that a client wants most, by its `Accept` header
+     * (RFC 9110): the entry with the highest `q` wins, a whole type before a family (`text/*`) before
+     * anything among equals, and the order of `offered` settles the rest. An empty header takes anything.
+     *
+     * nil: the client takes none of them.
+     * aka: accepts, bestMatch, contentNegotiation
+     */
+    pub static fn negotiate(accept: str, offered: [str]) → str?
+        example Mime.negotiate("text/html, application/json;q=0.9, */*;q=0.1", ["application/json", "text/html"]) == "text/html"
+        example Mime.negotiate("image/*;q=0.5, image/webp", ["image/png", "image/webp"]) == "image/webp"
+        example Mime.negotiate("text/*, text/plain;q=0", ["text/plain"]) == nil
+        example Mime.negotiate("", ["text/csv"]) == "text/csv"
+        let wanted = accepted(accept)
+        if len(wanted) == 0
+            → offered.first()
+        var best: str? = nil
+        var bestWeight = 0.0
+        for offer in offered
+            let t = MediaType.parse(offer) ?? continue
+            // The most particular entry that takes the offer decides how much it is wanted.
+            let entry = wanted.filter(a → t.matches(a.pattern)).maxBy(a → precision(a.pattern)) ?? continue
+            if entry.weight > bestWeight
+                best = offer
+                bestWeight = entry.weight
+        → best

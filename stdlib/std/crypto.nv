@@ -1,18 +1,149 @@
 /**
- * Signatures: is this text, or this file, what the holder of a key signed?
+ * Secrets and signatures: what a program needs to trust what comes back to it.
  *
- *     a licence, a message   Ed25519.verify(key, text, signature)
- *     a file's bytes         Ed25519.verifyBytes(key, bytes, signature)
+ *     a keyed hash           Hmac.sha256(key, text) → hex, Hmac.sha256Url(key, text) → Base64 for a cookie or a token
+ *     check one              Hmac.verify(key, text, mac)
+ *     a secret               Secret.token() → 43 letters no one can guess, Secret.hex(16), Secret.bytes(32)
+ *     compare two            Secret.same(a, b): how long it takes does not tell where they differ
+ *     a signature, Ed25519   Ed25519.verify(key, text, signature), Ed25519.verifyBytes(key, bytes, signature)
+ *     a signature, RSA       Rsa.verifySha256(modulus, exponent, text, signature)     RS256, as an identity provider signs
  *
- * The key is the signer's public key and the signature what they made with the private one, both
- * in Base64. `nv pkg key` makes a pair and `nv pkg dist --sign` signs with it; any other Ed25519
- * (RFC 8032) gives the same signatures. A program only checks: the private key stays with the signer,
- * so nothing here makes a signature. For digests see `std.hash`.
+ * A keyed hash is for what the program itself hands out and takes back, a cookie or a link: only the
+ * holder of the key can make the hash of a text, so a text that comes back with its hash was not changed.
+ * A signature is for what another made: the key is the signer's public key, and a program only checks,
+ * since the private key stays with the signer; nothing here makes a signature. `nv pkg key` makes an
+ * Ed25519 pair and `nv pkg dist --sign` signs with it. For digests without a key see `std.hash`.
+ *
+ * Never compare a secret, a hash or a token with `==`, which answers sooner the earlier two texts
+ * differ, and so tells one who can measure it how much was right: `Secret.same` and `Hmac.verify`.
+ * Nothing here encrypts.
  */
 module std.crypto
 
 @extern(fn: "nv_ed25519_verify")       fn _verify(key: str, message: str, signature: str) → bool
 @extern(fn: "nv_ed25519_verify_bytes") fn _verifyBytes(key: str, bytes: [int], signature: str) → bool
+@extern(fn: "nv_crypto_hmac_sha256")       fn _hmac(key: str, message: str) → str
+@extern(fn: "nv_crypto_hmac_sha256_url")   fn _hmacUrl(key: str, message: str) → str
+@extern(fn: "nv_crypto_same")              fn _same(a: str, b: str) → bool
+@extern(fn: "nv_crypto_random_bytes")      fn _randomBytes(count: int) → [int]
+@extern(fn: "nv_crypto_random_token")      fn _randomToken(count: int) → str
+@extern(fn: "nv_crypto_random_hex")        fn _randomHex(count: int) → str
+@extern(fn: "nv_crypto_rsa_verify_sha256") fn _rsaVerify(modulus: str, exponent: str, message: str, signature: str) → bool
+
+/**
+ * HMAC-SHA256 (RFC 2104): the hash of a text under a key. Whoever holds the key can make it and check it,
+ * and no one else can, so it marks what a program hands out and takes back: a session cookie, a link in a mail.
+ * It is also the signature `HS256` of a token (RFC 7515). A key should be at least 32 bytes that no one can
+ * guess: `Secret.token()`. The key and the text are their bytes, and a string may hold any.
+ */
+@since("0.2.0")
+pub class Hmac
+    /**
+     * The keyed hash as 64 hex digits.
+     *
+     * aka: hmac, hmacSha256, sign, digest, mac
+     */
+    pub static fn sha256(key: str, message: str) → str
+        example Hmac.sha256("Jefe", "what do ya want for nothing?") == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        example Hmac.sha256("", "").length == 64
+        → _hmac(key, message)
+
+    /**
+     * The keyed hash as 43 characters of Base64 with `-` and `_` and no `=`: the form that fits a cookie,
+     * an address and a token.
+     *
+     * aka: sha256Base64, hs256, signature
+     */
+    pub static fn sha256Url(key: str, message: str) → str
+        example Hmac.sha256Url("Jefe", "what do ya want for nothing?") == "W9zBRr9gdU5qBCQmCJV1x1oAPwidJzmDnexYuWTsOEM"
+        → _hmacUrl(key, message)
+
+    /**
+     * True if `mac` is the keyed hash of the message, in either form, hex or Base64. The comparison takes
+     * the same time wherever the two differ.
+     *
+     * aka: check, validate, isValid
+     */
+    pub static fn verify(key: str, message: str, mac: str) → bool
+        example Hmac.verify("Jefe", "what do ya want for nothing?", "W9zBRr9gdU5qBCQmCJV1x1oAPwidJzmDnexYuWTsOEM")
+        example Hmac.verify("Jefe", "what do ya want for nothing?", "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+        example ¬Hmac.verify("Jefe", "what do you want for nothing?", "W9zBRr9gdU5qBCQmCJV1x1oAPwidJzmDnexYuWTsOEM")
+        example ¬Hmac.verify("Jefe", "what do ya want for nothing?", "")
+        let hex = _same(_hmac(key, message), mac)
+        let url = _same(_hmacUrl(key, message), mac)
+        → hex ∨ url
+
+/**
+ * Secrets: values no one can guess, from the operating system's own source, and how to compare them.
+ * The numbers of `std.rand` are not such values: they follow from a seed, and are for games and tests.
+ */
+@since("0.2.0")
+pub class Secret
+    /**
+     * A secret as text that fits a cookie, an address and a header: `bytes` random bytes in Base64 with
+     * `-` and `_`. The 32 bytes it has unless told otherwise make 43 characters. For a session, a key for
+     * `Hmac`, a link that is its own permission.
+     *
+     * panics: the system gives no random bytes, or `bytes` is not between 0 and 1048576.
+     * aka: random, randomToken, generate, urlSafe, nonce, sessionId, uuid
+     */
+    pub static fn token(bytes: int = 32) → str
+        example Secret.token().length == 43 ∧ Secret.token() ≠ Secret.token()
+        example Secret.token(3).length == 4
+        → _randomToken(bytes)
+
+    /**
+     * A secret as hex digits, two for each of `bytes` random bytes.
+     *
+     * panics: the system gives no random bytes, or `bytes` is not between 0 and 1048576.
+     * aka: randomHex
+     */
+    pub static fn hex(bytes: int = 16) → str
+        example Secret.hex().length == 32 ∧ Secret.hex(4).length == 8
+        → _randomHex(bytes)
+
+    /**
+     * Random bytes, each in [0, 255].
+     *
+     * panics: the system gives no random bytes, or `count` is not between 0 and 1048576.
+     * aka: randomBytes, secureRandom, getRandomValues
+     */
+    pub static fn bytes(count: int) → [int]
+        example Secret.bytes(20).length == 20 ∧ Secret.bytes(0) == []
+        example ∀ b ∈ Secret.bytes(64): 0 ≤ b ∧ b ≤ 255
+        → _randomBytes(count)
+
+    /**
+     * True if two texts are the same, found in a time that depends on their lengths only. This is how a
+     * secret that came in is compared with the one that is kept: `==` stops at the first difference,
+     * and one who can time the answer learns the secret a character at a time.
+     *
+     * aka: constantTimeEquals, timingSafeEqual, compareDigest, secureCompare, equals
+     */
+    pub static fn same(a: str, b: str) → bool
+        example Secret.same("opaque", "opaque") ∧ ¬Secret.same("opaque", "opaquf") ∧ ¬Secret.same("opaque", "opaqu") ∧ Secret.same("", "")
+        → _same(a, b)
+
+/**
+ * RSA signatures as an identity provider makes them over a token: `RS256`, which is RSASSA-PKCS1-v1_5
+ * with SHA-256 (RFC 8017). The public key is its two numbers, the modulus and the exponent, each in Base64
+ * as the provider's key set gives them (`n` and `e` of a JWK, RFC 7517). Checking only.
+ */
+@since("0.2.0")
+pub class Rsa
+    /**
+     * True if `signature` is the signature of `message` by the private key of this public key.
+     *
+     * False for anything else: another message or key, a signature of another length than the key,
+     * what is not Base64 (either alphabet, with or without `=`), and a key of less than 2048 bits or
+     * more than 8192, which is refused whatever it signed. The message is its bytes: for a token, the
+     * two first parts with the dot between them. A check takes some milliseconds for a key of 2048 bits.
+     *
+     * aka: rs256, verify, verifyRs256, checkSignature, jwt
+     */
+    pub static fn verifySha256(modulus: str, exponent: str, message: str, signature: str) → bool
+        → _rsaVerify(modulus, exponent, message, signature)
+
 
 /** Ed25519 signatures (RFC 8032): a 32-byte public key and a 64-byte signature, each as Base64. */
 @since("0.1.0")

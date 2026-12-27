@@ -1,0 +1,27 @@
+index.html → text/html
+photo.JPG → image/jpeg
+archive.tar.gz → application/gzip
+paper.pdf → application/pdf
+data.json → application/json
+font.woff2 → font/woff2
+Makefile → unknown
+.bashrc → unknown
+jpg ["html", "htm"] true
+image/gif
+application/zip
+image/svg+xml
+text/html no signature
+image/png
+application/epub+zip
+text/plain application/octet-stream text/markdown
+application problem+json application/problem+json json utf-8 a "b"
+true true false true
+application/problem+json; charset=UTF-8; title="a \"b\""
+mime: 'text' is not a media type: it has no '/' after its family
+mime: '/html' is not a media type: the family and the subtype are both needed
+mime: a parameter of 'text/html; charset' is not written name=value
+mime: a quoted value in 'text/html; a="b' is not closed
+mime: 'text/html extra' is not a media type: 'extra' follows it
+text/html
+text/plain
+none application/json

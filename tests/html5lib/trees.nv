@@ -1,0 +1,37 @@
+// Prints the tree std.html builds for each case that run.py wrote, in the form the html5lib tests state theirs.
+import std.html
+import std.xml
+import std.fs
+import std.process
+
+fn dump(node: Node, depth: int, out: [str])
+    let pad = "| " + "  ".repeat(depth)
+    match node
+        Text(content): out.push(pad + "\"" + content + "\"")
+        CData(content): out.push(pad + "\"" + content + "\"")
+        Comment(content): out.push(pad + "<!-- " + content + " -->")
+        Doctype(content): return
+        Instruction(target, content): return
+        Element(tag, attributes, children, scope):
+            let space = node.namespace()
+            let kind = if space.endsWith("svg") then "svg " else if space.endsWith("MathML") then "math " else ""
+            out.push(pad + "<" + kind + tag + ">")
+            let shown = [(if kind ≠ "" ∧ (key ∈ ["xlink:actuate", "xlink:arcrole", "xlink:href", "xlink:role", "xlink:show", "xlink:title", "xlink:type", "xml:lang", "xml:space", "xmlns:xlink"]) then key.replace(":", " ") else key) + "=\"" + value + "\"" for (key, value) in attributes]
+            for line in shown.sorted()
+                out.push(pad + "  " + line)
+            if tag == "template" ∧ kind == ""
+                out.push(pad + "  content")
+            for c in children
+                dump(c, depth + (if tag == "template" ∧ kind == "" then 2 else 1), out)
+
+fn main()
+    let dir = args()[0]
+    let count = args()[1].toInt() ?? 0
+    for i in [0, count[
+        let text = readText("{dir}/{i}.html") ?? ""
+        var out: [str] = []
+        let inside = (readText("{dir}/{i}.ctx") ?? "").trim()
+        for n in (if inside == "" then Html.parseAll(text) else Html.fragment(text, inside))
+            dump(n, 0, out)
+        println("{1.toChar()}CASE {i}")
+        println(out.join("\n"))

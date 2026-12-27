@@ -1,0 +1,124 @@
+// std.net and std.http over TLS: a server with a certificate of its own making, and the ways a client
+// has to accept it (trust, pin) or not. The certificate is for the name localhost and for nothing else.
+import std.net
+import std.http
+import std.fs
+import std.time
+
+// Made for this test, and its key with it: they guard nothing.
+let CERTIFICATE = r"""-----BEGIN CERTIFICATE-----
+MIIBdTCCARqgAwIBAgIUWkfXIj9eicGVw+1oFBqCKXZ2NIkwCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNzE1MDM1OFoYDzIxMjYxMjAz
+MTUwMzU4WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAAQj6yPhMXSufgRLK7S9Tw7jXx/s0ys2DSyHWDkKPz7xtAAq9eCk/QHX
+N5zTzuCvN2CkS5fje2tETUaZXAZ5wPb+o0gwRjAdBgNVHQ4EFgQU8ENXBTs2ttRT
+YU1uBERM4SxN1VEwDwYDVR0TAQH/BAUwAwEB/zAUBgNVHREEDTALgglsb2NhbGhv
+c3QwCgYIKoZIzj0EAwIDSQAwRgIhALmFkKK/RNNT7UdVCPJq+Obobkjxcige10if
+lhg3Q4dLAiEA+zGLLpHoTf6szjTRtLOnu2b/PDjPw2z8Je1z96Qv8AA=
+-----END CERTIFICATE-----
+"""
+let KEY = r"""-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgUofZ39LVP2Z3HyDG
+e0mavs6Dx0aQxyfkfZEVGrmNkFKhRANCAAQj6yPhMXSufgRLK7S9Tw7jXx/s0ys2
+DSyHWDkKPz7xtAAq9eCk/QHXN5zTzuCvN2CkS5fje2tETUaZXAZ5wPb+
+-----END PRIVATE KEY-----
+"""
+let ANOTHER_KEY = r"""-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgyrXmTHBW2J/4xEqo
+6PD51zWGAni2wt1HxQfLJraDyIqhRANCAARwIIJw0XS/CtUBi6KEFweajX8wif+Z
+ZJv0jP6h/4xy5zbMRYEnfytKmfKnC32kftS3GAQoaQkpd7Y3vWi7opaZ
+-----END PRIVATE KEY-----
+"""
+let PIN = "01:FE:F0:FB:99:E4:E9:17:E9:53:9C:D6:E9:C0:C9:B1:E1:6F:C0:E3:E0:5A:0C:23:67:5D:CC:66:0A:7C:34:55"
+
+fn lineOf(c: Connection) → str
+    match c.readLine()
+        Ok(line): → line ?? "nothing"
+        Err(e): → "failed: {e.message().split(": ").last() ?? ""}"
+
+fn greeted(c: Connection, me: TlsIdentity)
+    defer c.close()
+    c.timeout(Duration.seconds(5.0))
+    if c.encryptAs(me).isErr()
+        return
+    _ = c.write("you said '{lineOf(c)}' over {c.protocol}\n")
+
+fn serving(listener: Listener, me: TlsIdentity)
+    for c in listener.connections()
+        spawn greeted(c, me)
+
+fn asked(host: str, port: int, trust: str?, pin: str?) → str
+    let c = Connection.secure(host, port, Duration.seconds(5.0), trust, pin) ?? → "refused"
+    defer c.close()
+    _ = c.write("hello\n")
+    → lineOf(c)
+
+fn why(host: str, port: int, trust: str?, pin: str?) → str
+    match Connection.secure(host, port, Duration.seconds(5.0), trust, pin)
+        Ok(c): → "accepted"
+        Err(e): → e.message().replace(":{port}", ":PORT")
+
+fn show(label: str, result: Result<Response>)
+    match result
+        Ok(r): println(label, r.status, r.text.trim())
+        Err(m): println(label, "failed:", "{m}".split(" (its SHA-256")[0].replace("127.0.0.1:", "").split(" from ")[0])
+
+fn main()
+    let me = TlsIdentity.of(CERTIFICATE, KEY) ?? → println("no identity")
+    println(me.fingerprint == PIN.replace(":", "").lower())
+    let listener = Listener.bind("127.0.0.1", 0) ?? → println("no port")
+    let port = listener.port
+    spawn serving(listener, me)
+
+    // The certificate is signed by no authority: refused, and the error says which certificate it was.
+    println(why("localhost", port, nil, nil))
+    // Trusted as an authority, by its text and by a file of it; the name must still be the certificate's.
+    println(asked("localhost", port, CERTIFICATE, nil))
+    writeText("nv_conformance_tls.pem", CERTIFICATE)
+    println(asked("localhost", port, "nv_conformance_tls.pem", nil))
+    _ = rm("nv_conformance_tls.pem")
+    println(why("127.0.0.1", port, CERTIFICATE, nil))
+    println(why("localhost", port, "nv_conformance_tls.pem", nil))
+    println(why("localhost", port, "not PEM -----BEGIN", nil))
+    // Pinned: this certificate and no other, whatever name it was reached by.
+    println(asked("127.0.0.1", port, nil, PIN))
+    println(asked("localhost", port, nil, PIN.lower().replace(":", "")))
+    println(why("localhost", port, nil, PIN.replace("01:FE", "02:FE")))
+    println(why("localhost", port, nil, "01:FE"))
+
+    // The two sides must both speak TLS.
+    let unencrypted = Connection.connect("127.0.0.1", port) ?? → println("no connection")
+    _ = unencrypted.write("hello\n")
+    println(lineOf(unencrypted))
+    unencrypted.close()
+    let open = Listener.bind("127.0.0.1", 0) ?? → println("no port")
+    spawn answering(open)
+    println(why("localhost", open.port, CERTIFICATE, nil).split(": ")[0])
+    open.close()
+    listener.close()
+
+    // An identity is a certificate and the key that goes with it.
+    println(TlsIdentity.of(CERTIFICATE, ANOTHER_KEY).error() ?▷ _.message() ?? "an identity")
+    println(TlsIdentity.of("nothing", KEY).error() ?▷ _.message() ?? "an identity")
+    println(TlsIdentity.load("no-such.crt", "no-such.key").error() ?▷ _.message() ?? "an identity")
+
+    // A site over https, and the client of std.http.
+    let app = Router()
+    app.get("/hello/:name", req → Response.text("hello, {req.param("name") ?? ""}"))
+    app.post("/echo", req → Response.text(req.text.upper()))
+    let server = Server(app.handle)
+    server.identity = me
+    let at = server.start("127.0.0.1", 0) ?? → println("no site")
+    let site = "https://localhost:{at}"
+    show("trusted", Http.get(site + "/hello/Ada", trust: CERTIFICATE))
+    show("pinned", Http.get("https://127.0.0.1:{at}/hello/Bo", pin: PIN))
+    show("posted", Http.post(site + "/echo", "quiet", "text/plain", pin: PIN))
+    show("unknown", Http.get(site + "/hello/Ada"))
+    show("in the clear", Http.get("http://localhost:{at}/hello/Ada", timeout: Duration.seconds(2.0)))
+    server.stop()
+    server.wait()
+
+fn answering(listener: Listener)
+    for c in listener.connections()
+        _ = c.write("HTTP/1.1 400 Bad Request\r\n\r\n")
+        c.close()

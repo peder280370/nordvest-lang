@@ -57,5 +57,8 @@ In the order it would be done:
 
 ## Open
 
-When `std.net` is written: whether its Winsock half is written unrun like the rest, or left as a
-function that fails.
+Nothing. `std.net` came after this record, and its Winsock half (`nv_plat_net_…` in
+`nv_platform_win32.c`, linked with `ws2_32`) is written unrun like the rest of that file. TLS
+([ADR-013](ADR-013-tls.md)) came later still: Mbed TLS is written for Windows, but the mutexes it needs
+there (`MBEDTLS_THREADING_ALT` over `nv_plat_mutex_…`) are not supplied, and `nv_plat_random` and
+`nv_plat_exe_path` are written unrun.

@@ -1,0 +1,360 @@
+/**
+ * URLs: an address read into its parts, changed and written back; query strings.
+ *
+ *     read                  let u = Url.parse("https://example.com:8443/a/b?page=2#top")?
+ *     its parts             u.scheme, u.host, u.port → int?, u.path, u.query → str?, u.fragment → str?
+ *     what a client needs   u.portOrDefault → int?, u.target ("/a/b?page=2"), u.origin
+ *     the path in pieces    u.segments → ["a", "b"], each decoded
+ *     the query             u.params["page"] → str?, u.params.all("tag"), u.params.int("page")
+ *     a link on a page      u.resolve("../c?x=1")? → https://example.com:8443/c?x=1
+ *     build                 u.with(path: "/search", params: Query.of(["q": "blåbær"])).toString()
+ *     a query by itself     Query.parse("a=1&b=two+words"), q.add("c", "3"), q.toString()
+ *
+ * The scheme and the host are kept in lower case. The path, the query and the fragment
+ * are kept as they were written, with their `%XX`; `segments` and `Query` give them decoded.
+ * For one part by itself see `Percent` in `std.encoding`.
+ */
+module std.url
+
+import std.encoding
+
+let SCHEME_REST = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-."
+
+/** A reference as RFC 3986 takes it apart, each part as written; a part that is not there is nil. */
+class Parts(scheme: str?, authority: str?, path: str, query: str?, fragment: str?)
+
+fn isScheme(text: str) → bool
+    let first = text.first() ?? → false
+    → first.isLetter() ∧ first.toInt() < 128 ∧ ∀ c ∈ text.chars(): SCHEME_REST.contains(c.toString())
+
+fn partsOf(text: str) → Parts
+    var rest = text
+    var fragment: str? = nil
+    let hash = rest.indexOf("#")
+    if hash ≥ 0
+        fragment = rest.slice(hash + 1)
+        rest = rest.slice(0, hash)
+    var query: str? = nil
+    let mark = rest.indexOf("?")
+    if mark ≥ 0
+        query = rest.slice(mark + 1)
+        rest = rest.slice(0, mark)
+    var scheme: str? = nil
+    let colon = rest.indexOf(":")
+    let slash = rest.indexOf("/")
+    if colon > 0 ∧ (slash < 0 ∨ colon < slash) ∧ isScheme(rest.slice(0, colon))
+        scheme = rest.slice(0, colon).lower()
+        rest = rest.slice(colon + 1)
+    var authority: str? = nil
+    if rest.startsWith("//")
+        let end = rest.slice(2).indexOf("/")
+        authority = if end < 0 then rest.slice(2) else rest.slice(2, 2 + end)
+        rest = if end < 0 then "" else rest.slice(2 + end)
+    → Parts(scheme, authority, rest, query, fragment)
+
+/** A path without its `.` and `..` segments (RFC 3986, 5.2.4): `/a/b/../c/./d` is `/a/c/d`. */
+fn withoutDots(path: str) → str
+    let rooted = path.startsWith("/")
+    let pieces = path.split("/")
+    var kept: [str] = []
+    for (i, piece) in pieces.enumerate()
+        let edge = piece == "" ∧ (i == pieces.length - 1 ∨ (i == 0 ∧ rooted))
+        if piece == ".." ∧ kept.length > 0
+            kept.removeAt(kept.length - 1)
+        else if piece ∉ [".", ".."] ∧ ¬edge
+            kept.push(piece)
+    let last = pieces.last() ?? ""
+    let open = last ∈ ["", ".", ".."] ∧ kept.length > 0
+    → (if rooted then "/" else "") + kept.join("/") + (if open then "/" else "")
+
+/** Text as a form writes it, read: `+` is a space and `%XX` a byte. What is not well formed stays as it is. */
+fn formDecoded(text: str) → str
+    let spaced = text.replace("+", " ")
+    → Percent.decode(spaced) ?? spaced
+
+/**
+ * The parameters of a query string, `a=1&b=2`, in the order they were written. A name may come more than once.
+ *
+ * Names and values are held decoded, and are encoded again when the query is written.
+ *
+ * aka: QueryString, URLSearchParams, Params, Form
+ */
+@since("0.2.0")
+pub class Query
+    var pairs: [(str, str)] = []
+
+    /**
+     * Reads a query string, or the body of a form (`application/x-www-form-urlencoded`). Never fails:
+     * a `+` is a space, a `%XX` that is not well formed stays as it is, a part without `=` is a name with
+     * an empty value, and an empty part is passed by. A `?` in front is passed by too.
+     *
+     * aka: parseQuery, parse_qs, fromString
+     */
+    pub static fn parse(text: str) → Query
+        example Query.parse("a=1&b=two+words&a=3").all("a") == ["1", "3"]
+        example Query.parse("?q=bl%C3%A5b%C3%A6r&flag")["q"] == "blåbær"
+        let q = Query()
+        let body = if text.startsWith("?") then text.slice(1) else text
+        for part in body.split("&") if part ≠ ""
+            let eq = part.indexOf("=")
+            if eq < 0
+                q.add(formDecoded(part), "")
+            else
+                q.add(formDecoded(part.slice(0, eq)), formDecoded(part.slice(eq + 1)))
+        → q
+
+    /** A query with the entries of a map, in the map's order. */
+    pub static fn of(values: [str: str]) → Query
+        example Query.of(["q": "a b"]).toString() == "q=a%20b"
+        let q = Query()
+        for (name, value) in values
+            q.add(name, value)
+        → q
+
+    /**
+     * The first value of a name: `q["page"]`.
+     *
+     * nil: the query has no such name.
+     * aka: get, param
+     */
+    pub fn [](name: str) → str?
+        → all(name).first()
+
+    /**
+     * The first value of a name.
+     *
+     * nil: the query has no such name.
+     * aka: param, value
+     */
+    pub fn get(name: str) → str?
+        → self[name]
+
+    /**
+     * The first value of a name as a whole number.
+     *
+     * nil: the query has no such name, or its value is not a whole number.
+     */
+    pub fn int(name: str) → int?
+        example Query.parse("page=12&size=big").int("page") == 12
+        example Query.parse("page=12&size=big").int("size") == nil
+        → self[name] ?▷ _.trim().toInt()
+
+    /** Every value of a name, in order; empty if it has none. */
+    pub fn all(name: str) → [str]
+        → [value for (key, value) in pairs if key == name]
+
+    /** True if the name is there, with or without a value. */
+    pub fn has(name: str) → bool
+        → pairs.any((key, value) → key == name)
+
+    /** The names, each once, in the order they first came. */
+    pub fn names() → [str]
+        example Query.parse("b=1&a=2&b=3").names() == ["b", "a"]
+        var seen: [str] = []
+        for (key, value) in pairs if key ∉ seen
+            seen.push(key)
+        → seen
+
+    /** How many entries there are; a name that comes twice counts twice. */
+    pub fn length → int
+        → pairs.length
+
+    /** True if there are no entries. */
+    pub fn isEmpty() → bool
+        → pairs.length == 0
+
+    /**
+     * Adds an entry at the end, and keeps those the name already has.
+     *
+     * aka: append
+     */
+    pub fn add(name: str, value: str)
+        pairs.push((name, value))
+
+    /** Gives a name one value: its first entry is replaced where it stands and the others are taken away, or the entry is added at the end. */
+    pub fn set(name: str, value: str)
+        example
+            let q = Query.parse("a=1&b=2&a=3")
+            q.set("a", "9")
+            q.toString() == "a=9&b=2"
+        let had = has(name)
+        var first = true
+        var next: [(str, str)] = []
+        for (key, old) in pairs
+            if key ≠ name
+                next.push((key, old))
+            else if first
+                next.push((name, value))
+                first = false
+        if ¬had
+            next.push((name, value))
+        pairs = next
+
+    /**
+     * Takes away every entry of a name.
+     *
+     * aka: delete
+     */
+    pub fn remove(name: str)
+        pairs = pairs.filter((key, value) → key ≠ name)
+
+    /** The entries as a map: the first value of each name. */
+    pub fn toMap() → [str: str]
+        var m: [str: str] = [:]
+        for (key, value) in pairs if ¬m.contains(key)
+            m[key] = value
+        → m
+
+    /**
+     * The query as it is written in a URL, without the `?`: every name and value percent-encoded, a space as `%20`.
+     *
+     * aka: encode, urlencode
+     */
+    pub fn toString() → str
+        example Query.parse("a=1&b=x+y%26z").toString() == "a=1&b=x%20y%26z"
+        → pairs.map((key, value) → Percent.encode(key) + "=" + Percent.encode(value)).join("&")
+
+/**
+ * A URL taken apart: `https://ada@example.com:8443/a/b?page=2#top`.
+ *
+ * `slashes` says whether `//` follows the scheme: it does for the addresses of the web and of files,
+ * and does not for `mailto:ada@example.com`, whose address is then the `path`.
+ *
+ * aka: URI, Uri, URL, Link
+ */
+@since("0.2.0")
+pub class Url(pub scheme: str, pub host: str, pub port: int? = nil, pub path: str = "", pub query: str? = nil, pub fragment: str? = nil, pub userInfo: str? = nil, pub slashes: bool = true)
+    /**
+     * Reads a URL with its scheme. The scheme and the host are put in lower case; an IPv6 address stands in
+     * brackets (`http://[::1]:8080/`) and is the `host` without them.
+     *
+     * Err: there is no scheme, the text holds a space or a control character, the port is not a number
+     *   in [0, 65535], or a bracket of an IPv6 address is not closed. The message says which.
+     * aka: parseUrl, fromString, URI.create
+     */
+    pub static fn parse(text: str) → Result<Url>
+        example Url.parse("HTTP://Example.COM/a?b#c")!.toString() == "http://example.com/a?b#c"
+        example Url.parse("http://[::1]:8080/")!.host == "::1"
+        example Url.parse("mailto:ada@example.com")!.path == "ada@example.com"
+        example Url.parse("/only/a/path").isErr()
+        example Url.parse("http://example.com:port/").isErr()
+        if ∃ c ∈ text.chars(): c.toInt() ≤ 32 ∨ c.toInt() == 127
+            → Err("url: '{text}' holds a space or a control character; write a space as %20")
+        let p = partsOf(text)
+        let scheme = p.scheme ?? → Err("url: '{text}' has no scheme, such as https:, in front")
+        let authority = p.authority ?? → Ok(Url(scheme, "", nil, p.path, p.query, p.fragment, nil, false))
+        let at = authority.lastIndexOf("@")
+        let user: str? = if at < 0 then nil else authority.slice(0, at)
+        let place = authority.slice(at + 1)
+        var host = place
+        var portText = ""
+        if place.startsWith("[")
+            let close = place.indexOf("]")
+            if close < 0
+                → Err("url: the '[' of the address in '{text}' is not closed")
+            host = place.slice(1, close)
+            portText = place.slice(close + 1)
+        else if place.contains(":")
+            host = place.slice(0, place.lastIndexOf(":"))
+            portText = place.slice(place.lastIndexOf(":"))
+        var port: int? = nil
+        if portText.length > 1
+            let n = portText.slice(1).toInt() ?? -1
+            if ¬portText.startsWith(":") ∨ n < 0 ∨ n > 65535
+                → Err("url: the port of '{text}' is not a number from 0 to 65535")
+            port = n
+        → Ok(Url(scheme, host.lower(), port, p.path, p.query, p.fragment, user))
+
+    /**
+     * The port, or the one the scheme has when none is written: 80 for `http` and `ws`, 443 for `https` and `wss`, 21 for `ftp`.
+     *
+     * nil: no port is written and the scheme is none of those.
+     * aka: effectivePort, defaultPort
+     */
+    pub fn portOrDefault → int?
+        example Url.parse("https://example.com/")!.portOrDefault == 443
+        if let p = port
+            → p
+        match scheme
+            "http" | "ws": → 80
+            "https" | "wss": → 443
+            "ftp": → 21
+            _: → nil
+
+    /** The host with the port where one is written: `example.com:8443`. An IPv6 address is in brackets. What a `Host` header holds. */
+    pub fn authority → str
+        let name = if host.contains(":") then "[" + host + "]" else host
+        → port ?▷ "{name}:{_}" ?? name
+
+    /** The scheme, the host and the port: `https://example.com:8443`. Two URLs with the same origin are one site to a browser. */
+    pub fn origin → str
+        → scheme + "://" + authority
+
+    /** The path and the query, as the first line of an HTTP request asks for them: `/a/b?page=2`. An empty path is `/`. */
+    pub fn target → str
+        example Url.parse("http://example.com?x=1")!.target == "/?x=1"
+        let p = if path == "" then "/" else path
+        → query ?▷ p + "?" + _ ?? p
+
+    /** The pieces of the path between its slashes, each decoded: `/a%20b/c/` gives `["a b", "c"]`. A piece that is not well-formed stays as written. */
+    pub fn segments → [str]
+        example Url.parse("http://h/a%20b//c/")!.segments == ["a b", "c"]
+        → [Percent.decode(piece) ?? piece for piece in path.split("/") if piece ≠ ""]
+
+    /** The query read into its parameters; empty where there is no query. Changing it does not change the URL: see `with`. */
+    pub fn params → Query
+        example Url.parse("http://h/?a=1&b=2")!.params["b"] == "2"
+        → Query.parse(query ?? "")
+
+    /**
+     * A copy with some parts replaced: `u.with(path: "/search", params: q)`. A part that is not named stays;
+     * `params` writes the query, and wins over `query`. To take the query or the fragment away, give "".
+     *
+     * panics: `port` is outside [0, 65535].
+     * aka: copy, withPath, withQuery, builder
+     */
+    pub fn with(scheme: str? = nil, host: str? = nil, port: int? = nil, path: str? = nil, query: str? = nil, fragment: str? = nil, params: Query? = nil) → Url
+        requires (port ?? 0) ∈ [0, 65535]
+        example Url.parse("http://h/a?x=1#f")!.with(path: "/b", query: "").toString() == "http://h/b#f"
+        let q = params ?▷ _.toString() ?? query ?? self.query
+        let f = fragment ?? self.fragment
+        → Url(scheme ?▷ _.lower() ?? self.scheme, host ?▷ _.lower() ?? self.host, port ?? self.port, path ?? self.path,
+            if q == "" then nil else q, if f == "" then nil else f, userInfo, slashes)
+
+    /**
+     * The URL that a reference means on a page at this one (RFC 3986, 5.2): another URL in full, `//host/path`,
+     * `/from/the/root`, `beside`, `../above`, `?query` or `#fragment`. `.` and `..` are worked out.
+     *
+     * Err: the reference holds a space or a control character, or is a full URL that `parse` refuses.
+     * aka: join, relative, urljoin
+     */
+    pub fn resolve(reference: str) → Result<Url>
+        example Url.parse("http://a/b/c/d;p?q")!.resolve("../g")!.toString() == "http://a/b/g"
+        example Url.parse("http://a/b/c/d;p?q")!.resolve("?y")!.toString() == "http://a/b/c/d;p?y"
+        example Url.parse("http://a/b/c/d;p?q")!.resolve("//x/y")!.toString() == "http://x/y"
+        if ∃ c ∈ reference.chars(): c.toInt() ≤ 32 ∨ c.toInt() == 127
+            → Err("url: '{reference}' holds a space or a control character; write a space as %20")
+        let r = partsOf(reference)
+        if r.scheme ≠ nil
+            let full = Url.parse(reference)?
+            → Ok(full.with(path: withoutDots(full.path)))
+        if r.authority ≠ nil
+            let there = Url.parse(scheme + ":" + reference)?
+            → Ok(there.with(path: withoutDots(there.path)))
+        if r.path == ""
+            → Ok(Url(scheme, host, port, path, r.query ?? query, r.fragment, userInfo, slashes))
+        let from = if path == "" ∧ slashes then "/" else path.slice(0, path.lastIndexOf("/") + 1)
+        let joined = if r.path.startsWith("/") then r.path else from + r.path
+        → Ok(Url(scheme, host, port, withoutDots(joined), r.query, r.fragment, userInfo, slashes))
+
+    /** The URL as it is written. Reading that gives the same URL. */
+    pub fn toString() → str
+        var out = scheme + ":"
+        if slashes
+            out += "//" + (userInfo ?▷ _ + "@" ?? "") + authority
+        out += path
+        if let q = query
+            out += "?" + q
+        if let f = fragment
+            out += "#" + f
+        → out

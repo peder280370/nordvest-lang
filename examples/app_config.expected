@@ -11,10 +11,6 @@ cache:
   ttl     = 3600s
   maxSize = 1000 entries
 
-// Phase 2: ConfigLoader with TOML merging
-// let loader = ConfigLoader.default()
-// let cfg    = loader.load()?
-// let srv    = cfg.bind<ServerConfig>()?
-// let db     = cfg.bind<DatabaseConfig>()?
+Settings: 0.0.0.0:9090 tls=true
 
 Config demo complete.

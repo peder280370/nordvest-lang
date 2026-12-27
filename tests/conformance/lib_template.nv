@@ -1,0 +1,85 @@
+// std.template: texts with places for values. Tags for conditions, loops,
+// includes and layouts; expressions written as in the language.
+
+import std.template
+import std.value
+
+let LAYOUT = r"""<!doctype html>
+<title>{{ block title }}Shop{{ end }}</title>
+<body>
+  {{ block body }}
+  <p>Nothing here.</p>
+  {{ end }}
+  <footer>{{ year }}</footer>
+</body>
+"""
+
+let PAGE = r"""{{ extends "layout.html" }}
+{{ block title }}{{ shop.name }}: {{ items.length }} items{{ end }}
+{{ block body }}
+  {{# one row for each item that is shown }}
+  <ul>
+  {{ for item in items if ¬item.hidden }}
+    {{ include "row.html" with item }}
+  {{ else }}
+    <li>Nothing for sale.</li>
+  {{ end }}
+  </ul>
+  {{ let total = items.filter(i → ¬i.hidden).map(i → i.price * i.count).sum() }}
+  <p>Total: {{ total ▷ money }}{{ if total > 100 }} (free delivery){{ end }}</p>
+{{ end }}
+"""
+
+let ROW = r"""<li class="{{ if count == 0 then "out" else "in" }}">{{ name }} &times; {{ count }}: {{ money(price) }}{{ if tags }} [{{ tags.join(", ") }}]{{ end }}</li>
+"""
+
+fn item(name: str, price: float, count: int, tags: [str]) → Value
+    var ts: [Value] = []
+    for t in tags
+        ts.push(Str(t))
+    → Map(["name": Str(name), "price": Float(price), "count": Int(count), "tags": List(ts)])
+
+fn show(text: str, data: Value)
+    match Template.parse(text)
+        Err(m): println("not a template: {m}")
+        Ok(t):
+            match t.render(data)
+                Ok(out): println(out)
+                Err(m): println("failed: {m}")
+
+fn main()
+    let site = Templates()
+    site.helper("money", args → Str("{(args[0].asFloat() ?? 0.0):.2f} kr"))
+    println(site.add("layout.html", LAYOUT), site.add("page.html", PAGE), site.add("row.html", ROW))
+    let hidden = item("Secret", 1.0, 1, [])
+    _ = hidden.put("hidden", Bool(true))
+    let data = Map([
+        "shop": Map(["name": Str("Fisk & <Skaldyr>")]), "year": Int(2026),
+        "items": List([item("Torsk", 89.5, 2, ["fresh", "local"]), hidden, item("Rejer", 45.0, 0, [])])])
+    print(site.render("page.html", data).unwrapOr("failed"))
+    _ = data.put("items", List([]))
+    print(site.render("page.html", data).unwrapOr("failed"))
+    println(site.render("layout.html", Map([:])).unwrapOr("failed").lines()[1, 4])
+
+    let d = Map(["name": Str("Ada"), "n": Int(3), "xs": List([Int(3), Int(1), Int(2)]), "m": Map(["a": Int(1), "b": Int(2)]), "html": Str("<b>&</b>")])
+    // Loops: a list, a map, an interval, with what `loop` knows.
+    show("\{\{ for x in xs }}\{\{ loop.number }}/\{\{ loop.length }}:\{\{ x }}\{\{ if ¬loop.last }}, \{\{ end }}\{\{ end }}", d)
+    show("\{\{ for (k, v) in m }}\{\{ k }}=\{\{ v }};\{\{ end }} \{\{ for i in [1, n] }}\{\{ i }}\{\{ end }} \{\{ for i in [0, n[ }}\{\{ i }}\{\{ end }} \{\{ for (i, x) in xs.sorted().enumerate() }}\{\{ i }}\{\{ x }}\{\{ end }}", d)
+    show("\{\{ for x in missing }}x\{\{ else }}none\{\{ end }}", d)
+    // White space: a tag alone on its line leaves no line, and `-` takes the space on its side.
+    show("a\n  \{\{ if n > 2 }}\n  big\n  \{\{ else }}\n  small\n  \{\{ end }}\nz", d)
+    show("[  \{\{- name -}}  ]  [\{\{ name }}]", d)
+    // Values: nil is nothing, a float keeps its point, a list and a map are JSON.
+    show("\{\{ missing }}|\{\{ n / 2 }}|\{\{ n ÷ 2 }}|\{\{ xs }}|\{\{ m }}|\{\{ nil ?? \"dflt\" }}|\{\{ name.upper() + '!' }}|\{\{ \"\{\{\" }}", d)
+
+    // Escaping is the template's: on for HTML, off for text; raw() says not this one.
+    println(Template.html("\{\{ html }} \{\{ raw(html) }} <a title=\"\{\{ 'it\\'s \"q\"' }}\">")!.render(d))
+    println(Template.parse("\{\{ html }}")!.render(d))
+
+    // What is wrong says where.
+    for text in ["\{\{ if n }}yes", "\{\{ end }}", "\{\{ for x xs }}\{\{ end }}", "\{\{ n + }}", "\{\{ name", "a\n\{\{ n.upper() }}", "\{\{ 1 ÷ 0 }}", "\{\{ name < n }}", "\{\{ include \"other\" }}", "\{\{ shout(name) }}", "\{\{ for (a, b) in xs }}\{\{ end }}", "\{\{ xs.map(name) }}\n\{\{ xs.fold(x → x) }}"]
+        show(text, d)
+    let strict = Template.parse("\{\{ name }} \{\{ nickname ?? \"none\" }} \{\{ nickname }}").value()!
+    strict.strict(true)
+    println(strict.render(d))
+    println(strict.partial("sig", "-- \{\{ name }}"), Template.parse("\{\{ include \"sig\" }}").isOk())

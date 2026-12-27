@@ -17,8 +17,29 @@ class CompileErrorTest : NvCompilerTestBase() {
 
     // ── modules ────────────────────────────────────────────────────────────
 
-    @Test fun `importing a library module that has no implementation`() = rejects("std.toml is not available yet", """
-        import std.toml
+    @Test fun `two top-level lets that each read the other`() = rejects("each need the other to be set first", """
+        let a = b + 1
+        let b = double()
+
+        fn double() → int
+            → a * 2
+
+        fn main()
+            println(a + b)
+    """)
+
+    @Test fun `a top-level let that reads itself through a function`() = rejects("reads 'cache' itself", """
+        let cache: [int] = filled()
+
+        fn filled() → [int]
+            → cache + [1]
+
+        fn main()
+            println(cache)
+    """)
+
+    @Test fun `importing a library module that has no implementation`() = rejects("std.sql is not available yet", """
+        import std.sql
 
         fn main()
             println(1)

@@ -1,0 +1,81 @@
+// std.net: a listener and connections to it over TCP, on this machine.
+
+import std.net
+import std.bytes
+import std.time
+
+// Answers each line with its upper case, until the other side says it has finished.
+fn shout(c: Connection) → Result<int, NetError>
+    defer c.close()
+    var lines = 0
+    while true
+        let line = c.readLine()? ?? break
+        c.write("{line.upper()}\n")?
+        lines += 1
+    c.write("{lines} lines\n")?
+    → Ok(lines)
+
+fn serve(listener: Listener, count: int) → int
+    → ∑ c ∈ listener.connections().take(count): shout(c) ?? -100
+
+fn talk(port: int) → Result<str, NetError>
+    let c = Connection.connect("127.0.0.1", port, Duration.seconds(5.0))?
+    defer c.close()
+    println(c.remote == "127.0.0.1:{port}", c.local.startsWith("127.0.0.1:"))
+    c.write("hello\nblåbær ∑\r\n")?
+    println(c.readLine()? ?? "nothing")
+    println(c.readLine()? ?? "nothing")
+    c.write("last, with no line ending")?
+    c.finish()
+    println(c.readLine()? ?? "nothing")
+    → Ok((c.readAllText()?).trim())
+
+fn bytes(port: int) → Result<int, NetError>
+    let c = Connection.connect("localhost", port)?
+    defer c.close()
+    let sent = c.writeBytes(Bytes.of([104, 105, 10, 0, 127, 10]))?
+    println(sent, "bytes sent:", (c.readExactly(3)?).toArray(), c.readText(1)? == "\0", (c.readExactly(2)?).toArray())
+    c.timeout(Duration.millis(50))
+    match c.read(100)
+        Err(TimedOut(what)): println("timed out, as nothing has come")
+        Ok(b): println("read", b ?▷ _.length ?? -1)
+        Err(e): println(e.message())
+    c.timeout(nil)
+    c.finish()
+    let rest = c.readAll()?
+    → Ok(rest.length)
+
+fn main()
+    let listener = Listener.bind("127.0.0.1", 0) ?? → println("cannot listen")
+    let port = listener.port
+    println(port > 0, listener.address == "127.0.0.1:{port}")
+    let server = spawn serve(listener, 2)
+
+    match talk(port)
+        Ok(s): println(s)
+        Err(e): println("client:", e.message())
+    match bytes(port)
+        Ok(n): println(n, "bytes at the end")
+        Err(e): println("client:", e.message())
+    println("the server answered", server.wait(), "lines")
+
+    // What fails, and how it says so.
+    match Listener.bind("127.0.0.1", port)
+        Err(AddressInUse(a)): println("in use:", a == "127.0.0.1:{port}")
+        Err(e): println(e.message())
+        Ok(l): println("bound twice")
+    match listener.accept(Duration.millis(20))
+        Err(TimedOut(what)): println("nobody came")
+        Err(e): println(e.message())
+        Ok(c): println("somebody came")
+    listener.close()
+    listener.close()
+    match listener.accept()
+        Err(Closed(what)): println("closed:", what == "accept on 127.0.0.1:{port}", listener.port)
+        Err(e): println(e.message())
+        Ok(c): println("accepted on a closed listener")
+    match Connection.connect("127.0.0.1", port, Duration.seconds(2.0))
+        Err(Refused(a)): println("refused")
+        Err(e): println(e.message())
+        Ok(c): println("connected to a closed port")
+    println(Connection.connect("no-such-host.invalid", 80).error() ?▷ _.message() ?? "connected")

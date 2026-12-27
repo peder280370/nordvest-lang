@@ -1,0 +1,429 @@
+/**
+ * TCP: connections to other programs, and a port that others connect to.
+ *
+ *     connect               let c = Connection.connect("example.com", 80)?
+ *     send                  c.write("GET / HTTP/1.0\r\n\r\n")?, c.writeBytes(b)?, c.finish()
+ *     receive               c.readLine()? → str?, c.read(4096)? → Bytes?, c.readExactly(n)?, c.readAll()?
+ *     give up waiting       c.timeout(Duration.seconds(5.0))
+ *     when done             c.close()
+ *     serve                 let l = Listener.bind("127.0.0.1", 8080)?
+ *                           for c in l.connections() … spawn serve(c)
+ *     encrypted (TLS)       let c = Connection.secure("example.com", 443)?        the same connection, encrypted
+ *     … as the server       let me = TlsIdentity.load("site.crt", "site.key")?    once
+ *                           c.encryptAs(me)?                                      each accepted connection, in its task
+ *
+ * Every call that can fail gives a `Result` whose error is a `NetError`: match on it
+ * to tell `TimedOut` from `Closed`, or print `e.message()`. A read gives `nil` once
+ * the other side has sent everything and closed.
+ *
+ * A call waits, and blocks its task while it does: serve each connection in a task
+ * of its own (`spawn`). One connection is read by one task at a time, and written
+ * by one; an encrypted connection is used by one task at a time altogether.
+ *
+ * Encryption is TLS 1.2 and 1.3. The side that connects checks who it reached: the other side must
+ * show a certificate for the host's name, in date, that a trusted authority has signed, or the call
+ * fails with `Untrusted`. The authorities are those the program carries (the list of the JDK that
+ * compiled it) with those in the system's file, where it keeps one; or the file `SSL_CERT_FILE` names
+ * and no others. A certificate of one's own making, as in development, is accepted in one of two ways:
+ *
+ *     trust: "ca.pem"          authorities besides those: a file of PEM, or the PEM text itself. The
+ *                              certificate must still be for the host's name and in date.
+ *     pin: "9f86d0…"           this one certificate and no other, by its SHA-256 (64 hex digits, as
+ *                              `openssl x509 -fingerprint -sha256` and `TlsIdentity.fingerprint` give it).
+ *                              Nothing else about it is asked. The error of a refused certificate says its SHA-256.
+ *
+ * There is no way to accept whatever is shown. A program that encrypts carries the TLS library
+ * (Mbed TLS), which is built the first time one is.
+ */
+module std.net
+
+import std.bytes
+import std.fs
+import std.time
+
+/** Why a call on the network failed. */
+@since("0.2.0")
+pub sealed class NetError
+    TimedOut(what: str)
+    Refused(address: str)
+    UnknownHost(host: str)
+    AddressInUse(address: str)
+    Closed(what: str)
+    Other(what: str, reason: str)
+    Untrusted(host: str, reason: str)
+
+extend NetError
+    /**
+     * The failure in words: "connect to localhost:9: refused".
+     *
+     * aka: toString, description
+     */
+    @since("0.2.0")
+    pub fn message() → str
+        match self
+            TimedOut(what): → "{what}: timed out"
+            Refused(address): → "connect to {address}: refused"
+            UnknownHost(host): → "no host named {host}"
+            AddressInUse(address): → "{address} is in use"
+            Closed(what): → "{what}: closed"
+            Other(what, reason): → "{what}: {reason}"
+            Untrusted(host, reason): → "the certificate of {host} was not accepted: {reason}"
+
+@extern(fn: "nv_net_error")       fn _netError() → int
+@extern(fn: "nv_net_error_text")  fn _netErrorText() → str
+@extern(fn: "nv_net_connect")     fn _netConnect(host: str, port: int, timeoutMs: int) → str?
+@extern(fn: "nv_net_listen")      fn _netListen(host: str, port: int, backlog: int) → str?
+@extern(fn: "nv_net_accept")      fn _netAccept(listener: str, timeoutMs: int) → str?
+@extern(fn: "nv_net_port")        fn _netPort(handle: str) → int
+@extern(fn: "nv_net_local")       fn _netLocal(handle: str) → str
+@extern(fn: "nv_net_set_timeout") fn _netSetTimeout(handle: str, ms: int)
+@extern(fn: "nv_net_read")        fn _netRead(handle: str, count: int) → [int]?
+@extern(fn: "nv_net_read_text")   fn _netReadText(handle: str, count: int) → str?
+@extern(fn: "nv_net_read_all_text") fn _netReadAllText(handle: str) → str?
+@extern(fn: "nv_net_read_line")   fn _netReadLine(handle: str, limit: int) → str?
+@extern(fn: "nv_net_write")       fn _netWrite(handle: str, text: str) → bool
+@extern(fn: "nv_net_write_bytes") fn _netWriteBytes(handle: str, values: [int]) → bool
+@extern(fn: "nv_net_finish")      fn _netFinish(handle: str)
+@extern(fn: "nv_net_close")       fn _netClose(handle: str)
+@extern(fn: "nv_tls_client")      fn _tlsClient(handle: str, host: str, trust: str?, pin: str?) → bool
+@extern(fn: "nv_tls_fingerprint") fn _tlsFingerprint(identity: str) → str
+@extern(fn: "nv_tls_server")      fn _tlsServer(handle: str, identity: str) → bool
+@extern(fn: "nv_tls_identity")    fn _tlsIdentity(certificates: str, key: str) → str?
+@extern(fn: "nv_tls_version")     fn _tlsVersion(handle: str) → str
+
+/** The failure of the call this task just made, as a NetError. `what` says what was being done and `address` to whom. */
+/** PEM as it was given: the text itself, or what the file of that name holds; nil if there is no such file. */
+fn pemOf(given: str) → str?
+    → if given.contains("-----BEGIN") then given else readText(given)
+
+fn failure(what: str, address: str) → NetError
+    match _netError()
+        1: → TimedOut(what)
+        2: → Refused(address)
+        3: → UnknownHost(address)
+        4: → AddressInUse(address)
+        5: → Closed(what)
+        7: → Untrusted(address, _netErrorText())
+        _: → Other(what, _netErrorText())
+
+fn millis(timeout: Duration?) → int
+    if let t = timeout
+        → max(t.ms, 0)
+    → -1
+
+/**
+ * A TCP connection: bytes sent one way and received the other, in order.
+ * Get one from `Connection.connect` or from a `Listener`, and close it when done.
+ *
+ * aka: Socket, TcpStream, TcpSocket, Conn
+ */
+@since("0.2.0")
+pub class Connection(handle: str)
+    /**
+     * Connect to a port of a host, which is a name ("example.com") or an address ("127.0.0.1", "::1").
+     * Without a `timeout` the wait is as long as the system allows, which may be minutes.
+     *
+     * Err: `UnknownHost`, `Refused` (nothing listens there), `TimedOut`, or `Other`.
+     * panics: `port` is outside [1, 65535].
+     * aka: dial, open
+     */
+    pub static fn connect(host: str, port: int, timeout: Duration? = nil) → Result<Connection, NetError>
+        requires 1 ≤ port ∧ port ≤ 65535
+        if let h = _netConnect(host, port, millis(timeout))
+            → Ok(Connection(h))
+        let to = if _netError() == 3 then host else "{host}:{port}"
+        → Err(failure("connect to {host}:{port}", to))
+
+    /**
+     * Connect to a port of a host and encrypt the connection (TLS): `connect`, then `encrypt` for the
+     * host's name. What is read and written afterwards is as on any connection.
+     *
+     * `trust` adds authorities to those already trusted (a file of PEM, or PEM text) and `pin` accepts one
+     * certificate by its SHA-256, as the head of this module says.
+     *
+     * Err: as `connect`; `Untrusted` where the host's certificate is not for that name, has run out, is
+     *   signed by no authority that is trusted, or is not the pinned one (the reason says its SHA-256);
+     *   `Other` where the two sides agree on no way to encrypt.
+     * panics: `port` is outside [1, 65535].
+     * aka: connectTls, tls, ssl, https
+     */
+    @since("0.2.0")
+    pub static fn secure(host: str, port: int = 443, timeout: Duration? = nil, trust: str? = nil, pin: str? = nil) → Result<Connection, NetError>
+        requires 1 ≤ port ∧ port ≤ 65535
+        let c = Connection.connect(host, port, timeout)?
+        if let limit = timeout
+            c.timeout(limit)
+        match c.encrypt(host, trust, pin)
+            Ok(done): → Ok(c)
+            Err(e):
+                c.close()
+                → Err(e)
+
+    /**
+     * Encrypts the connection from here on, as the side that connected, and checks that the other side
+     * is `host`. For a protocol that begins in the clear and then says "now encrypted" (STARTTLS);
+     * `Connection.secure` is this at once, and says what `trust` and `pin` are. After a failure the
+     * connection is of no more use.
+     *
+     * Err: `Untrusted` (also where the file `trust` names cannot be read), `TimedOut`, `Closed`, or `Other`:
+     *   as `secure`, and where something was already read that the other side sent, or the connection is
+     *   encrypted already.
+     * aka: startTls, upgrade, handshake
+     */
+    @since("0.2.0")
+    pub fn encrypt(host: str, trust: str? = nil, pin: str? = nil) → Result<bool, NetError>
+        var authorities = trust
+        if let named = trust
+            authorities = pemOf(named) ?? → Err(Untrusted(host, "the file {named} of certificates to trust cannot be read"))
+        → if _tlsClient(handle, host, authorities, pin) then Ok(true) else Err(failure("encrypt the connection to {host}", host))
+
+    /**
+     * Encrypts a connection that a listener accepted, as the side that was connected to: it shows the
+     * identity. Call it in the task that serves the connection, since it waits for the other side.
+     * After a failure the connection is of no more use.
+     *
+     * Err: `TimedOut`, `Closed`, or `Other` where the other side does not speak TLS, or accepts nothing
+     *   that this side offers (it may not trust the certificate).
+     * aka: acceptTls, serverHandshake
+     */
+    @since("0.2.0")
+    pub fn encryptAs(identity: TlsIdentity) → Result<bool, NetError>
+        → if _tlsServer(handle, identity.handle) then Ok(true) else Err(failure("encrypt the connection from {handle}", handle))
+
+    /** How the connection is encrypted: "TLSv1.3" or "TLSv1.2", and "" for one that is not. */
+    @since("0.2.0")
+    pub fn protocol → str
+        → _tlsVersion(handle)
+
+    /** The address and port of the other side: "93.184.216.34:80", or "[::1]:80" for IPv6. */
+    pub fn remote → str
+        → handle
+
+    /** The address and port of this side. Empty once the connection is closed. */
+    pub fn local → str
+        → _netLocal(handle)
+
+    /**
+     * How long a read or a write may wait from now on before it fails with `TimedOut`; `nil` for as long as it takes,
+     * which is how a connection starts. A read that timed out has lost nothing: the next one carries on.
+     *
+     * aka: setTimeout, setDeadline, setReadTimeout
+     */
+    pub fn timeout(limit: Duration?)
+        _netSetTimeout(handle, millis(limit))
+
+    /**
+     * What has arrived, at most `count` bytes of it: waits only while there is nothing, so often fewer than `count`.
+     * `Ok(nil)` once the other side has closed and everything was read.
+     *
+     * Err: `TimedOut`, `Closed` (closed on this side, or broken off by the other) or `Other`.
+     * panics: `count` is less than 1.
+     * aka: recv, receive, readBytes
+     * see: readExactly, readLine
+     */
+    pub fn read(count: int) → Result<Bytes?, NetError>
+        requires count ≥ 1
+        if let values = _netRead(handle, count)
+            → Ok(Bytes.of(values))
+        if _netError() == 0
+            → Ok(nil)
+        → Err(failure("read from {handle}", handle))
+
+    /**
+     * The next `count` bytes, waiting until all of them have arrived.
+     *
+     * Err: `Closed` if the other side closes before sending that many; else as `read`.
+     * panics: `count` is negative.
+     * aka: readFully, readN
+     */
+    pub fn readExactly(count: int) → Result<Bytes, NetError>
+        requires count ≥ 0
+        let all = Bytes()
+        while all.length < count
+            let piece = read(count - all.length)? ?? → Err(Closed("read {count} bytes from {handle}"))
+            all.appendBytes(piece)
+        → Ok(all)
+
+    /**
+     * The next `count` bytes as text, waiting until all of them have arrived: the body of a message
+     * whose length was given. The bytes are taken to be UTF-8 and are not checked.
+     *
+     * Err: `Closed` if the other side closes before sending that many; else as `read`.
+     * panics: `count` is negative.
+     */
+    pub fn readText(count: int) → Result<str, NetError>
+        requires count ≥ 0
+        if let text = _netReadText(handle, count)
+            → Ok(text)
+        → Err(failure("read {count} bytes from {handle}", handle))
+
+    /**
+     * The next line, without its `\n` or `\r\n`. `Ok(nil)` once the other side has closed and everything was read;
+     * a last line without an ending is still given.
+     *
+     * Err: as `read`, and `Other` for a line of more than `limit` bytes, so that a sender cannot fill memory.
+     * panics: `limit` is less than 1.
+     * aka: gets, readln
+     */
+    pub fn readLine(limit: int = 65536) → Result<str?, NetError>
+        requires limit ≥ 1
+        if let line = _netReadLine(handle, limit)
+            → Ok(line)
+        if _netError() == 0
+            → Ok(nil)
+        → Err(failure("read a line from {handle}", handle))
+
+    /**
+     * Everything the other side sends until it closes.
+     *
+     * Err: as `read`.
+     * aka: readToEnd, slurp
+     */
+    pub fn readAll() → Result<Bytes, NetError>
+        let all = Bytes()
+        while true
+            let piece = read(65536)? ?? break
+            all.appendBytes(piece)
+        → Ok(all)
+
+    /**
+     * Everything the other side sends until it closes, as text. The bytes are taken to be UTF-8 and are not checked.
+     * What had arrived is given even if the connection then breaks: a sender that names no length ends by closing.
+     *
+     * Err: as `read`, where nothing arrived at all.
+     */
+    pub fn readAllText() → Result<str, NetError>
+        if let text = _netReadAllText(handle)
+            → Ok(text)
+        → Err(failure("read from {handle}", handle))
+
+    /**
+     * Send a text, as its UTF-8 bytes; returns when the system has taken all of it.
+     *
+     * Err: `Closed` (closed on this side, or the other side is gone), `TimedOut` or `Other`.
+     * aka: send, print
+     */
+    pub fn write(text: str) → Result<int, NetError>
+        if _netWrite(handle, text)
+            → Ok(text.byteLength)
+        → Err(failure("write to {handle}", handle))
+
+    /**
+     * Send bytes; returns when the system has taken all of them.
+     *
+     * Err: as `write`.
+     * aka: send
+     */
+    pub fn writeBytes(bytes: Bytes) → Result<int, NetError>
+        if _netWriteBytes(handle, bytes.toArray())
+            → Ok(bytes.length)
+        → Err(failure("write to {handle}", handle))
+
+    /**
+     * Say that nothing more will be sent: the other side then reads to an end, and may still answer.
+     *
+     * aka: shutdown, closeWrite, half-close
+     */
+    pub fn finish()
+        _netFinish(handle)
+
+    /** Close the connection. Closing twice is harmless; any call after it fails with `Closed`. */
+    pub fn close()
+        _netClose(handle)
+
+/**
+ * Who a server is to those that connect: its certificate and the private key that goes with it.
+ * Made once and used for every connection (`Connection.encryptAs`); it lasts as long as the program.
+ *
+ * aka: Certificate, SslContext, TlsConfig, KeyStore
+ */
+@since("0.2.0")
+pub class TlsIdentity(pub(pkg) handle: str)
+    /**
+     * An identity from PEM text. `certificates` is the server's certificate, followed by those of whoever
+     * signed it, up to (not including) an authority the clients know: what a certificate authority hands
+     * out as the "full chain". `key` is the private key of the first, without a password.
+     *
+     * Err: `Other` where one of them is not PEM of that kind, or the key is not the certificate's.
+     */
+    pub static fn of(certificates: str, key: str) → Result<TlsIdentity, NetError>
+        if let h = _tlsIdentity(certificates, key)
+            → Ok(TlsIdentity(h))
+        → Err(failure("read a TLS identity", ""))
+
+    /**
+     * An identity from two files of PEM text: `TlsIdentity.load("fullchain.pem", "privkey.pem")`.
+     *
+     * Err: `Other` where a file cannot be read, and as `of`.
+     * aka: fromFiles, read
+     */
+    pub static fn load(certificateFile: str, keyFile: str) → Result<TlsIdentity, NetError>
+        let certificates = pemOf(certificateFile) ?? → Err(Other("read a TLS identity", "the file {certificateFile} cannot be read"))
+        let key = pemOf(keyFile) ?? → Err(Other("read a TLS identity", "the file {keyFile} cannot be read"))
+        → TlsIdentity.of(certificates, key)
+
+    /**
+     * The SHA-256 of the identity's own certificate, as 64 hex digits: what a client gives as `pin:` to
+     * accept this certificate and no other.
+     *
+     * aka: sha256, thumbprint, pin
+     */
+    pub fn fingerprint → str
+        → _tlsFingerprint(handle)
+
+/**
+ * A port of this machine that other programs connect to.
+ *
+ * aka: ServerSocket, TcpListener, Server
+ */
+@since("0.2.0")
+pub class Listener(handle: str)
+    /**
+     * Listen on a port. `host` says for whom: "127.0.0.1" for programs on this machine only, "0.0.0.0" for
+     * every network the machine is on ("::1" and "::" for IPv6). Port 0 takes a free port, which `port` then names.
+     *
+     * Err: `AddressInUse`, `UnknownHost`, or `Other` (a port below 1024 without the right to it, for one).
+     * panics: `port` is outside [0, 65535].
+     * aka: listen, serve
+     */
+    pub static fn bind(host: str, port: int, backlog: int = 128) → Result<Listener, NetError>
+        requires 0 ≤ port ∧ port ≤ 65535
+        if let h = _netListen(host, port, backlog)
+            → Ok(Listener(h))
+        let to = if _netError() == 3 then host else "{host}:{port}"
+        → Err(failure("listen on {host}:{port}", to))
+
+    /** The port being listened on. -1 once the listener is closed. */
+    pub fn port → int
+        → _netPort(handle)
+
+    /** The address and port being listened on: "127.0.0.1:8080". */
+    pub fn address → str
+        → handle
+
+    /**
+     * Wait for the next program to connect.
+     *
+     * Err: `TimedOut` if none does within `timeout`, `Closed` if the listener is closed, or `Other`.
+     */
+    pub fn accept(timeout: Duration? = nil) → Result<Connection, NetError>
+        if let h = _netAccept(handle, millis(timeout))
+            → Ok(Connection(h))
+        → Err(failure("accept on {handle}", handle))
+
+    /**
+     * Each connection as it is made, for as long as the listener is open: `for c in listener.connections()`.
+     * Ends when the listener is closed or fails.
+     *
+     * aka: incoming
+     */
+    pub fn connections() → Sequence<Connection>
+        while true
+            match accept(Duration.millis(200))
+                Ok(c): yield c
+                Err(TimedOut(what)): continue
+                Err(e): break
+
+    /** Stop listening. Connections already accepted stay open. Closing twice is harmless. */
+    pub fn close()
+        _netClose(handle)

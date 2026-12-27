@@ -1,0 +1,74 @@
+// std.toml: TOML 1.0 read into a Value and written from one.
+
+import std.toml
+
+let TEXT = r"""
+# A document of every kind of value.
+title = "TOML \u00e9 \"quoted\"\ttab"
+path = 'C:\Users\nodejs'
+answer = 42
+hex = 0xDEAD_BEEF
+big = 1_000_000
+ratio = 6.626e-34
+limit = +inf
+on = true
+born = 1979-05-27T07:32:00-08:00
+day = 1979-05-27
+at = 07:32:00.5
+both = 1979-05-27 07:32:00
+mixed = [1, "two", [3.0, 4.5], { x = 1, y.z = 2 }]
+lines = QQQ
+  first \
+     second
+thirdQQQ
+raw = '''
+no \escape''here'''
+
+[owner]
+name = "Tom"
+address.city = "Oslo"       # a dotted key makes the table
+
+[servers.alpha]
+ip = "10.0.0.1"
+
+[servers.beta]
+ip = "10.0.0.2"
+
+[[products]]
+name = "Hammer"
+sku = 738594937
+
+[[products]]
+name = "Nail"
+  [products.size]
+  mm = 50
+"""
+
+fn main()
+    // QQQ stands for three double quotes, which would end the raw string that holds the text.
+    let doc = Toml.parse(TEXT.replace("QQQ", "\"\"\""))!
+    for path in ["title", "path", "answer", "hex", "big", "ratio", "limit", "on", "born", "day", "at", "both", "mixed.3.y.z", "lines", "raw"]
+        let v = doc.at(path)!
+        println("{path} ({v.kind()}): {v.toJson()}")
+    println(doc.strAt("owner.address.city") ?? "?", doc.mapAt("servers")?.keys() ?? [], doc.listAt("products")?.length ?? 0)
+    println(doc.strAt("products.0.name") ?? "?", doc.intAt("products.1.size.mm") ?? 0, doc.intAt("products.0.size.mm") ?? -1)
+
+    // What is not TOML says where and why.
+    let wrong = [
+        "name = Tom", "a = 1\na = 2", "[t]\n[t]", "a.b = 1\n[a]", "t = \{ x = 1 }\nt.y = 2", "xs = [1, 2\n", "s = \"open",
+        "n = 01", "x = 1.", "d = 2026-02-30", "[[a]]\n[a]", "a = [1]\n[[a]]", "k = 1 2", "= 1", "s = \"bad \\q\"", "k"]
+    for text in wrong
+        println(Toml.parse(text).error() ?? "accepted: {text}")
+
+    // Written: a table's own keys, then its tables and arrays of tables as sections.
+    let made = Map([
+        "name": Str("demo"), "tags": List([Str("a"), Str("b")]), "empty": Map([:]),
+        "server": Map(["host": Str("localhost"), "port": Int(8080), "tls": Map(["on": Bool(false)])]),
+        "nested": Map(["only": Map(["deep": Float(1.5)])]),
+        "point": List([Map(["x": Int(1)]), Map(["x": Int(2), "odd key": Date("2026-12-27")])]),
+        "pairs": List([Int(1), Map(["k": Str("v")])])])
+    let text = Toml.format(made)!
+    print(text)
+    println(Toml.parse(text) == Ok(made), Toml.parse(Toml.format(doc)!) == Ok(doc))
+    println(Toml.format(Map(["gone": Nil])).error() ?? "written", Toml.format(List([])).error() ?? "written")
+    println(Toml.parseValue("\{ a = [1, 2], b = \"c\" }")!.toJson(), Toml.parseValue("1979-05-27")!.kind(), Toml.parseValue("x").isErr())

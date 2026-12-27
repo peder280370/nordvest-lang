@@ -1,0 +1,43 @@
+name = the text 'demo'
+server = a map of host, ports, tls
+server.ports = 2 items
+server.ports.1 = the int 443
+server.tls = no
+started = the date 2026-12-27T07:32:00Z
+ratio = the float 0.5
+server.missing = not there
+localhost 80 -1
+0.5 80.0 false
+true false
+{"host":"example.com","ports":[80,443],"tls":true,"limits":{"max":10}}
+localhost true
+true true false
+true false false
+plain 2.0 ["a\tb",null]
+{
+  "k": [
+    1,
+    {}
+  ],
+  "s": "q\""
+}
+1
+blåbær é😀 "q" / 
+ true last true
+{"name":"blåbær é😀 \"q\" / \n","n":"last","deep":{"a":{"b":[true,false,null]}},"empty":[{},[],""]}
+19180 399 b7
+json: line 1, column 1: a value was expected
+json: line 1, column 4: a value was expected
+json: line 1, column 6: a value was expected
+json: line 1, column 4: `,` or `]` was expected
+json: line 1, column 1: a value was expected
+json: line 1, column 6: the string that begins at byte 1 does not end
+json: line 1, column 3: digits were expected after the point
+json: line 1, column 2: a value was expected
+json: line 1, column 3: a number does not begin with 0
+json: line 1, column 514: arrays and objects stand more than 512 deep
+json: line 1, column 5: `\x` is no escape
+json: line 1, column 9: half of a surrogate pair stands alone
+json: line 1, column 2: a name in quotes was expected
+json: line 1, column 3: something follows the value
+json: line 1, column 6: a string holds a control character, which is written `\u…`

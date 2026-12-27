@@ -1,0 +1,1133 @@
+/**
+ * HTTP: a server with a router, and a client. What a web application is built on.
+ *
+ *     a server              let app = Router()
+ *                           app.get("/", req → Response.html("<h1>Hello</h1>"))
+ *                           app.get("/users/:id", showUser)          fn showUser(req: Request) → Response
+ *                           app.post("/users", createUser)
+ *                           app.files("/static", "public")
+ *                           app.serve("127.0.0.1", 8080)?            returns when the server is stopped
+ *     in a handler          req.param("id"), req.query["page"], req.header("Accept"), req.cookie("session")
+ *                           req.text, req.json()?, req.form()["name"], req.file("upload")
+ *     an answer             Response.text(s), .html(s), .json(value), .redirect("/login"), .file(path),
+ *                           .error(404), then .with("Cache-Control", "no-store") and .cookie(Cookie("k", "v"))
+ *     around every handler  app.use(logged), app.use(recovered), or your own: fn (next: Handler) → Handler
+ *     a part of the site    let api = app.group("/api"), then api.get(…) and api.use(…)
+ *     more control          let s = Server(app.handle); s.start("127.0.0.1", 0)? → the port; s.stop()
+ *     a client              Http.get("http://example.com/")?, Http.post(url, body, "application/json")?
+ *
+ * A handler is a function from a `Request` to a `Response`, and middleware a function from a handler
+ * to a handler. In a route, `:name` stands for one piece of the path and `*name` for all the rest.
+ *
+ * The server speaks HTTP/1.1, each connection in a task of its own, and a handler that panics is the
+ * answer 500 and not the end of the program. Nothing is encrypted: put it behind a proxy that is, and
+ * the client reads `http:` addresses only.
+ */
+module std.http
+
+import std.net
+import std.url
+import std.mime
+import std.bytes
+import std.time
+import std.value
+import std.json
+import std.fs
+import std.concurrent
+import std.string
+import std.encoding
+import std.hash
+
+@extern(fn: "nv_panic_message") fn _caught(body: fn() → ()) → str?
+
+/** What answers a request. */
+@since("0.2.0")
+pub type Handler = (Request) → Response
+
+/** What stands around a handler: given the handler that comes next, it is the handler that runs first. */
+@since("0.2.0")
+pub type Middleware = (Handler) → Handler
+
+// ── Small things ──────────────────────────────────────────────────────────────
+
+fn reason(status: int) → str
+    match status
+        100: → "Continue"
+        200: → "OK"
+        201: → "Created"
+        202: → "Accepted"
+        204: → "No Content"
+        206: → "Partial Content"
+        301: → "Moved Permanently"
+        302: → "Found"
+        303: → "See Other"
+        304: → "Not Modified"
+        307: → "Temporary Redirect"
+        308: → "Permanent Redirect"
+        400: → "Bad Request"
+        401: → "Unauthorized"
+        403: → "Forbidden"
+        404: → "Not Found"
+        405: → "Method Not Allowed"
+        406: → "Not Acceptable"
+        408: → "Request Timeout"
+        409: → "Conflict"
+        410: → "Gone"
+        411: → "Length Required"
+        413: → "Content Too Large"
+        414: → "URI Too Long"
+        415: → "Unsupported Media Type"
+        422: → "Unprocessable Content"
+        429: → "Too Many Requests"
+        431: → "Request Header Fields Too Large"
+        500: → "Internal Server Error"
+        501: → "Not Implemented"
+        502: → "Bad Gateway"
+        503: → "Service Unavailable"
+        504: → "Gateway Timeout"
+        505: → "HTTP Version Not Supported"
+        _: → if status < 400 then "OK" else "Error"
+
+let DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+let MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+fn two(n: int) → str
+    → "{n}".padLeft(2, "0")
+
+/** A moment as HTTP writes dates: `Sun, 06 Nov 1994 08:49:37 GMT`. */
+fn httpDate(ms: int) → str
+    let seconds = ms ÷ 1000
+    let days = seconds ÷ 86400
+    let clock = seconds - days * 86400
+    // The date of a count of days: the days are counted from 1 March of a year divisible by 400.
+    let z = days + 719468
+    let era = z ÷ 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe ÷ 1460 + doe ÷ 36524 - doe ÷ 146096) ÷ 365
+    let doy = doe - (365 * yoe + yoe ÷ 4 - yoe ÷ 100)
+    let mp = (5 * doy + 2) ÷ 153
+    let day = doy - (153 * mp + 2) ÷ 5 + 1
+    let month = if mp < 10 then mp + 3 else mp - 9
+    let year = yoe + era * 400 + (if month ≤ 2 then 1 else 0)
+    let weekday = DAYS[(days + 4) - 7 * ((days + 4) ÷ 7)]
+    → "{weekday}, {two(day)} {MONTHS[month - 1]} {year} {two(clock ÷ 3600)}:{two(clock ÷ 60 - 60 * (clock ÷ 3600))}:{two(clock - 60 * (clock ÷ 60))} GMT"
+
+/** The number that hexadecimal digits spell, or nil. */
+fn hexNumber(text: str) → int?
+    if text == "" ∨ text.length > 12
+        → nil
+    var n = 0
+    for c in text.lower().chars()
+        let k = c.toInt()
+        if k ≥ 48 ∧ k ≤ 57
+            n = n * 16 + k - 48
+        else if k ≥ 97 ∧ k ≤ 102
+            n = n * 16 + k - 87
+        else
+            → nil
+    → n
+
+/** A value fit for a header: on one line. */
+fn oneLine(text: str) → str
+    → text.replace("\r", " ").replace("\n", " ")
+
+fn plain<T>(r: Result<T, NetError>) → Result<T>
+    match r
+        Ok(v): → Ok(v)
+        Err(e): → Err("http: {e.message()}")
+
+// ── Headers ───────────────────────────────────────────────────────────────────
+
+/**
+ * The headers of a request or a response, in order. A name is found whatever its case, and may come more than once.
+ *
+ * aka: HeaderMap, HttpHeaders
+ */
+@since("0.2.0")
+pub class Headers
+    var entries: [(str, str)] = []
+
+    /** Headers with the entries of a map. */
+    pub static fn of(values: [str: str]) → Headers
+        example Headers.of(["Accept": "text/html"])["accept"] == "text/html"
+        let h = Headers()
+        for (name, value) in values
+            h.add(name, value)
+        → h
+
+    /**
+     * The first value of a header, its name in any case: `headers["Content-Type"]`.
+     *
+     * nil: there is no such header.
+     * aka: get
+     */
+    pub fn [](name: str) → str?
+        → all(name).first()
+
+    /**
+     * The first value of a header, its name in any case.
+     *
+     * nil: there is no such header.
+     */
+    pub fn get(name: str) → str?
+        → all(name).first()
+
+    /** Every value of a header, in order. */
+    pub fn all(name: str) → [str]
+        let wanted = name.lower()
+        → [value for (key, value) in entries if key.lower() == wanted]
+
+    /** True if the header is there. */
+    pub fn has(name: str) → bool
+        → all(name).length > 0
+
+    /** Gives a header one value, in place of those it had. A line break in the value is made a space, so that a value cannot bring a header of its own. */
+    pub fn set(name: str, value: str)
+        remove(name)
+        add(name, value)
+
+    /** Adds a header and keeps those of the same name, as `Set-Cookie` needs. A line break in the value is made a space. */
+    pub fn add(name: str, value: str)
+        entries.push((oneLine(name).trim(), oneLine(value).trim()))
+
+    /** Takes away every header of a name. */
+    pub fn remove(name: str)
+        let gone = name.lower()
+        entries = entries.filter((key, value) → key.lower() ≠ gone)
+
+    /** The names as they were written, each once. */
+    pub fn names() → [str]
+        var seen: [str] = []
+        for (key, value) in entries if ¬seen.any(s → s.lower() == key.lower())
+            seen.push(key)
+        → seen
+
+    /** How many headers there are. */
+    pub fn length → int
+        → entries.length
+
+    /** The headers as a message carries them: a line `Name: value` for each, ended by `\r\n`. */
+    pub fn toString() → str
+        → entries.map((key, value) → key + ": " + value + "\r\n").join("")
+
+// ── Cookies ───────────────────────────────────────────────────────────────────
+
+/**
+ * A cookie for a response to set. As it stands it is kept until the browser is closed, sent back for every path,
+ * hidden from scripts (`httpOnly`) and not sent along from other sites' forms (`sameSite` "Lax").
+ *
+ * `maxAge` is the seconds it is to be kept; 0 takes the cookie away. `secure` sends it over HTTPS only.
+ *
+ * aka: SetCookie
+ */
+@since("0.2.0")
+pub class Cookie(pub name: str, pub value: str, pub path: str = "/", pub maxAge: int? = nil, pub httpOnly: bool = true, pub secure: bool = false, pub sameSite: str = "Lax", pub domain: str? = nil)
+    /** The cookie as a `Set-Cookie` header writes it. The value is percent-encoded. */
+    pub fn toString() → str
+        example Cookie("id", "a b", maxAge: 60).toString() == "id=a%20b; Path=/; Max-Age=60; HttpOnly; SameSite=Lax"
+        var out = name + "=" + Percent.encode(value) + "; Path=" + path
+        if let d = domain
+            out += "; Domain=" + d
+        if let age = maxAge
+            out += "; Max-Age={age}"
+        if httpOnly
+            out += "; HttpOnly"
+        if secure
+            out += "; Secure"
+        → out + "; SameSite=" + sameSite
+
+// ── A request ─────────────────────────────────────────────────────────────────
+
+/**
+ * One part of a `multipart/form-data` body: a field of a form, or a file sent with it.
+ *
+ * aka: UploadedFile, FormFile, FilePart
+ */
+@since("0.2.0")
+pub class Part(pub name: str, pub filename: str?, pub contentType: str?, pub content: str)
+    /** The content as bytes: what a file that was sent holds. */
+    pub fn bytes → Bytes
+        → Bytes.of(content.bytes())
+
+/** The parts of a multipart body, which the boundary of its Content-Type separates. */
+fn partsOf(body: str, boundary: str) → Result<[Part]>
+    let mark = "--" + boundary
+    let s = Scanner(body)
+    if s.through(mark) == nil
+        → Err("http: the multipart body has no boundary line")
+    var parts: [Part] = []
+    while ¬s.take("--")
+        if s.through("\r\n") == nil
+            → Err("http: the multipart body ends in a boundary line")
+        var disposition = ""
+        var kind: str? = nil
+        while true
+            let line = s.through("\r\n") ?? → Err("http: the head of a part of the multipart body does not end")
+            if line == ""
+                break
+            let colon = line.indexOf(":")
+            let name = if colon < 0 then "" else line.slice(0, colon).trim().lower()
+            if name == "content-disposition"
+                disposition = line.slice(colon + 1).trim()
+            if name == "content-type"
+                kind = line.slice(colon + 1).trim()
+        let content = s.until("\r\n" + mark) ?? → Err("http: a part of the multipart body is not closed")
+        _ = s.take("\r\n" + mark)
+        // `form-data; name="a"; filename="b.pdf"` has the shape of a media type's parameters.
+        let said = MediaType.parse("part/" + disposition) ?? → Err("http: a part of the multipart body does not say its name")
+        parts.push(Part(said.param("name") ?? "", said.param("filename"), kind, content))
+    → Ok(parts)
+
+/**
+ * A request as the server read it: what is asked for, by whom, and what came with it.
+ *
+ * `method` is in upper case. `target` is what the first line asked for, `path` its part before the `?`
+ * as written, and `query` the parameters after it. `body` is the bytes that came, as text.
+ *
+ * aka: HttpRequest, Req, Context
+ */
+@since("0.2.0")
+pub class Request(pub method: str, pub target: str, pub headers: Headers, pub body: str = "", pub remote: str = "")
+    var routed: [str: str] = [:]
+    var kept: [str: str] = [:]
+
+    /** A request made by hand, for trying a handler or a router without a server: `Request.of("GET", "/users/7?full=1")`. */
+    pub static fn of(method: str, target: str, body: str = "", headers: [str: str] = [:]) → Request
+        example Request.of("get", "/a/b?x=1").path == "/a/b"
+        → Request(method.upper(), target, Headers.of(headers), body)
+
+    /** The path that is asked for, without the query, as it was written: `/users/7`. */
+    pub fn path → str
+        let mark = target.indexOf("?")
+        → if mark < 0 then target else target.slice(0, mark)
+
+    /** The pieces of the path between its slashes, each decoded. */
+    pub fn segments → [str]
+        example Request.of("GET", "/a%20b//c/?x").segments == ["a b", "c"]
+        → [Percent.decode(piece) ?? piece for piece in path.split("/") if piece ≠ ""]
+
+    /** The parameters after the `?`: `req.query["page"]`, `req.query.int("page")`. */
+    pub fn query → Query
+        example Request.of("GET", "/a?page=2").query.int("page") == 2
+        let mark = target.indexOf("?")
+        → Query.parse(if mark < 0 then "" else target.slice(mark + 1))
+
+    /**
+     * The piece of the path that stands where the route has `:name`, decoded, or all that `*name` took.
+     *
+     * nil: the route that was taken has no such name.
+     * aka: pathParam, params, vars
+     */
+    pub fn param(name: str) → str?
+        → routed[name]
+
+    /**
+     * A header, its name in any case.
+     *
+     * nil: the request has no such header.
+     */
+    pub fn header(name: str) → str?
+        → headers[name]
+
+    /** The cookies that came with the request, by name, their values decoded. */
+    pub fn cookies → [str: str]
+        example Request.of("GET", "/", headers: ["Cookie": "a=1; b=x%20y"]).cookies == ["a": "1", "b": "x y"]
+        var found: [str: str] = [:]
+        for line in headers.all("Cookie")
+            for piece in line.split(";") if piece.contains("=")
+                let eq = piece.indexOf("=")
+                let value = piece.slice(eq + 1).trim()
+                found[piece.slice(0, eq).trim()] = Percent.decode(value) ?? value
+        → found
+
+    /**
+     * A cookie that came with the request.
+     *
+     * nil: there is no cookie of that name.
+     */
+    pub fn cookie(name: str) → str?
+        → cookies[name]
+
+    /**
+     * The media type the body is said to have.
+     *
+     * nil: there is no Content-Type header, or it is not a media type.
+     */
+    pub fn contentType → MediaType?
+        let said = headers["Content-Type"] ?? → nil
+        match MediaType.parse(said)
+            Ok(t): → t
+            Err(e): → nil
+
+    /** The body as text. */
+    pub fn text → str
+        → body
+
+    /** The body as bytes. */
+    pub fn bytes → Bytes
+        → Bytes.of(body.bytes())
+
+    /**
+     * The body read as JSON.
+     *
+     * Err: the body is not JSON; the message says where.
+     */
+    pub fn json() → Result<Value>
+        let parsed = Json.parse(body)?
+        → Ok(parsed.toValue())
+
+    /** The fields of a form that was sent the plain way (`application/x-www-form-urlencoded`): `req.form()["name"]`. Empty for any other body. */
+    pub fn form() → Query
+        example Request.of("POST", "/", "a=1&b=two+words", ["Content-Type": "application/x-www-form-urlencoded"]).form()["b"] == "two words"
+        if (contentType ?▷ _.essence ?? "") == "application/x-www-form-urlencoded"
+            → Query.parse(body)
+        → Query()
+
+    /**
+     * The parts of a form that was sent as `multipart/form-data`, which is how a form sends files.
+     *
+     * Err: the body is not multipart, its Content-Type names no boundary, or it is not put together as one.
+     * aka: files, parseMultipartForm
+     */
+    pub fn parts() → Result<[Part]>
+        let kind = contentType ?? → Err("http: the request has no Content-Type, so its body is not multipart")
+        if ¬kind.matches("multipart/*")
+            → Err("http: the body is {kind.essence}, not multipart")
+        let boundary = kind.param("boundary") ?? → Err("http: the Content-Type of the multipart body names no boundary")
+        → partsOf(body, boundary)
+
+    /**
+     * The part of a multipart form with this name: a file that was sent, or a field.
+     *
+     * nil: the body is not a multipart form, or it has no part of that name.
+     * aka: formFile, upload
+     */
+    pub fn file(name: str) → Part?
+        match parts()
+            Ok(found): → found.first(p → p.name == name)
+            Err(e): → nil
+
+    /** True if the client would take an answer of this media type, by its `Accept` header; true where it sent none. */
+    pub fn accepts(mime: str) → bool
+        let wanted = headers["Accept"] ?? → true
+        → Mime.negotiate(wanted, [mime]) ≠ nil
+
+    /**
+     * What middleware has left on the request for the handlers after it: the name of who is signed in, say.
+     *
+     * nil: nothing was kept under that name.
+     * aka: attribute, context, locals
+     */
+    pub fn value(name: str) → str?
+        → kept[name]
+
+    /** Leaves a value on the request for the handlers that come after. */
+    pub fn keep(name: str, value: str)
+        kept[name] = value
+
+    fn route(found: [str: str])
+        routed = found
+
+// ── A response ────────────────────────────────────────────────────────────────
+
+/**
+ * An answer: a status, headers and a body. Made by one of `Response.text`, `html`, `json`, `redirect`, `file`,
+ * `binary` and `error`, and then changed: `Response.html(page).with("Cache-Control", "no-store")`.
+ *
+ * It is also what the client gives back: `Http.get(url)?.status`.
+ *
+ * aka: HttpResponse, Res, Reply
+ */
+@since("0.2.0")
+pub class Response(pub var status: int = 200, pub var body: str = "")
+    var data: Bytes? = nil
+    var head: Headers = Headers()
+
+    /** Plain text. */
+    pub static fn text(body: str, status: int = 200) → Response
+        example Response.text("hi").headers["content-type"] == "text/plain; charset=utf-8"
+        → Response(status, body).with("Content-Type", "text/plain; charset=utf-8")
+
+    /** A page of HTML. */
+    pub static fn html(body: str, status: int = 200) → Response
+        → Response(status, body).with("Content-Type", "text/html; charset=utf-8")
+
+    /** A value as JSON. */
+    pub static fn json(value: Value, status: int = 200) → Response
+        example Response.json(Map(["ok": Bool(true)])).body == "\{\"ok\":true}"
+        → Response(status, value.toJson()).with("Content-Type", "application/json")
+
+    /** Text that is JSON already. */
+    pub static fn jsonText(body: str, status: int = 200) → Response
+        → Response(status, body).with("Content-Type", "application/json")
+
+    /**
+     * Sends the browser to another address. 303 has it fetch that with GET, which is what follows a form
+     * that was taken; 307 and 308 repeat the request there, 301 and 308 for good.
+     */
+    pub static fn redirect(to: str, status: int = 303) → Response
+        example Response.redirect("/login").headers["Location"] == "/login"
+        → Response(status, "").with("Location", to)
+
+    /** An answer that says something went wrong, as plain text: `Response.error(404)` is "404 Not Found", or the message given. */
+    pub static fn error(status: int, message: str? = nil) → Response
+        example Response.error(404).body == "404 Not Found\n"
+        → Response.text((message ?? "{status} {reason(status)}") + "\n", status)
+
+    /** Bytes of a media type: an image that was made, a file out of a database. */
+    pub static fn binary(data: Bytes, contentType: str) → Response
+        let r = Response(200, "").with("Content-Type", contentType)
+        r.data = data
+        → r
+
+    /**
+     * A file, with the media type its name says it has (`application/octet-stream` where it says none).
+     * The answer is 404 where there is no such file.
+     *
+     * aka: sendFile, serveFile
+     */
+    pub static fn file(path: str) → Response
+        if ¬isFile(path)
+            → Response.error(404)
+        let content = readText(path) ?? → Response.error(404)
+        let kind = Mime.ofPath(path) ?? "application/octet-stream"
+        let textual = kind.startsWith("text/") ∨ kind ∈ ["application/json", "application/javascript", "application/xml", "image/svg+xml"]
+        → Response(200, content).with("Content-Type", if textual then kind + "; charset=utf-8" else kind)
+
+    /** The headers, to read and to change. */
+    pub fn headers → Headers
+        → head
+
+    /**
+     * A header, its name in any case.
+     *
+     * nil: the response has no such header.
+     */
+    pub fn header(name: str) → str?
+        → head[name]
+
+    /** Sets a header and gives the response back, so that calls can follow each other. */
+    pub fn with(name: str, value: str) → Response
+        head.set(name, value)
+        → self
+
+    /** Has the browser keep a cookie, and gives the response back. */
+    pub fn cookie(c: Cookie) → Response
+        head.add("Set-Cookie", c.toString())
+        → self
+
+    /** True if the status says it went well: 200 to 299. */
+    pub fn ok → bool
+        → status ∈ [200, 299]
+
+    /** The body as text. */
+    pub fn text → str
+        if let d = data
+            → d.toStr() ?? ""
+        → body
+
+    /** The body as bytes. */
+    pub fn bytes → Bytes
+        → data ?? Bytes.of(body.bytes())
+
+    /**
+     * The body read as JSON.
+     *
+     * Err: the body is not JSON; the message says where.
+     */
+    pub fn json() → Result<Value>
+        let parsed = Json.parse(text)?
+        → Ok(parsed.toValue())
+
+    /** How many bytes the body is. */
+    pub fn size → int
+        → data ?▷ _.length ?? body.byteLength
+
+    fn raw → Bytes?
+        → data
+
+// ── The router ────────────────────────────────────────────────────────────────
+
+class Route(method: str, pieces: [str], handler: Handler, owner: Router)
+
+/** What the pieces of a route's pattern give for the pieces of a path: the names bound, or nil where they do not fit. */
+fn bound(pieces: [str], segments: [str]) → [str: str]?
+    var found: [str: str] = [:]
+    for (i, piece) in pieces.enumerate()
+        if piece.startsWith("*")
+            found[piece.slice(1)] = [segments[k] for k in [i, segments.length[].join("/")
+            → found
+        if i ≥ segments.length
+            → nil
+        if piece.startsWith(":")
+            found[piece.slice(1)] = segments[i]
+        else if piece ≠ segments[i]
+            → nil
+    → if pieces.length == segments.length then found else nil
+
+/** How closely a pattern says what it takes: each piece written out counts, and one that takes all the rest counts against. */
+fn exactness(pieces: [str]) → int
+    → ∑ p ∈ pieces: if p.startsWith("*") then -1 else if p.startsWith(":") then 0 else 2
+
+fn served(directory: str, rest: str, request: Request) → Response
+    if ∃ piece ∈ rest.split("/"): piece == ".." ∨ piece.contains("\\") ∨ piece.contains("\0")
+        → Response.error(404)
+    let path = joinPath(directory, rest)
+    → unchanged(request, Response.file(if isDir(path) then joinPath(path, "index.html") else path))
+
+/**
+ * A file as the answer, or 304 where the one who asks has it already. The file is marked with an `ETag`
+ * made from its content, which a browser sends back as `If-None-Match` the next time; `no-cache` has it
+ * ask each time, so that a changed file is seen at once and an unchanged one is not sent again.
+ */
+fn unchanged(request: Request, response: Response) → Response
+    if response.status ≠ 200
+        → response
+    let mark = "\"{fnv1a(response.text)}-{response.size}\""
+    let known = [m.trim().removePrefix("W/") for m in (request.header("If-None-Match") ?? "").split(",")]
+    if mark ∈ known ∨ "*" ∈ known
+        → Response(304, "").with("ETag", mark).with("Cache-Control", "no-cache")
+    → response.with("ETag", mark).with("Cache-Control", "no-cache")
+
+/**
+ * The table of what a server answers: for a method and a path, a handler.
+ *
+ *     app.get("/users/:id", show)       `:id` is one piece of the path: req.param("id")
+ *     app.get("/files/*path", send)     `*path` is all the rest of it
+ *
+ * Where two routes fit a path, the one that writes more of it out is taken (`/users/new` before `/users/:id`),
+ * and the earlier of two that are alike. A path that fits for another method only is answered 405, and one that
+ * fits nothing 404. HEAD is answered by the route for GET. A slash at the end of a path makes no difference.
+ *
+ * aka: Mux, ServeMux, App, Application, Routes
+ */
+@since("0.2.0")
+pub class Router
+    var routes: [Route] = []
+    var around: [Middleware] = []
+    var prefix: [str] = []
+    var parent: Router? = nil
+    var missing: Handler? = nil
+
+    fn root() → Router
+        → parent ?▷ _.root() ?? self
+
+    /**
+     * Adds a route for a method, such as "GET", in any case.
+     *
+     * aka: handle, add, on, method
+     */
+    pub fn route(method: str, pattern: str, handler: Handler)
+        let pieces = prefix + [piece for piece in pattern.split("/") if piece ≠ ""]
+        root().routes.push(Route(method.upper(), pieces, handler, self))
+
+    /** Adds a route for GET, which HEAD takes too. */
+    pub fn get(pattern: str, handler: Handler)
+        route("GET", pattern, handler)
+
+    /** Adds a route for POST. */
+    pub fn post(pattern: str, handler: Handler)
+        route("POST", pattern, handler)
+
+    /** Adds a route for PUT. */
+    pub fn put(pattern: str, handler: Handler)
+        route("PUT", pattern, handler)
+
+    /** Adds a route for PATCH. */
+    pub fn patch(pattern: str, handler: Handler)
+        route("PATCH", pattern, handler)
+
+    /** Adds a route for DELETE. */
+    pub fn delete(pattern: str, handler: Handler)
+        route("DELETE", pattern, handler)
+
+    /**
+     * Puts middleware around the handlers of this router: around every request where the router is the
+     * application's own, the answers 404 and 405 included, and around its own routes where it is a group.
+     * What is added first runs first.
+     *
+     * aka: middleware, wrap, filter, before
+     */
+    pub fn use(middleware: Middleware)
+        around.push(middleware)
+
+    /**
+     * A router for the routes under a prefix, with middleware of its own: `let api = app.group("/api")`, and
+     * `api.get("/users", …)` is then the route `/api/users`. The routes are part of this router.
+     *
+     * aka: mount, subrouter, scope, nest
+     */
+    pub fn group(under: str) → Router
+        let g = Router()
+        g.parent = self
+        g.prefix = prefix + [piece for piece in under.split("/") if piece ≠ ""]
+        → g
+
+    /**
+     * Answers GET under a prefix with the files of a directory: `app.files("/static", "public")` answers
+     * `/static/css/site.css` with `public/css/site.css`, and a directory with its `index.html`.
+     * No path leads out of the directory. Each file is given with an `ETag` of its content, and a browser
+     * that has it already is answered 304 and no content.
+     *
+     * aka: static, serveStatic, fileServer
+     */
+    pub fn files(under: str, directory: str)
+        get(under + "/*path", req → served(directory, req.param("path") ?? "", req))
+
+    /** Says what to answer where no route fits, in place of the plain 404. */
+    pub fn notFound(handler: Handler)
+        root().missing = handler
+
+    fn wrapped(handler: Handler) → Handler
+        var h = handler
+        for m in around.reversed()
+            h = m(h)
+        → h
+
+    fn dispatch(request: Request) → Response
+        let segments = request.segments
+        let method = if request.method == "HEAD" then "GET" else request.method
+        var best: Route? = nil
+        var allowed: [str] = []
+        for r in routes if bound(r.pieces, segments) ≠ nil
+            if r.method ≠ method
+                allowed.push(r.method)
+            else if exactness(r.pieces) > (best ?▷ exactness(_.pieces) ?? -1000)
+                best = r
+        if let r = best
+            request.route(bound(r.pieces, segments) ?? [:])
+            var h = r.handler
+            var group: Router? = r.owner
+            while group ≠ nil ∧ group ≠ self
+                h = group!.wrapped(h)
+                group = group!.parent
+            → h(request)
+        if allowed.length > 0
+            → Response.error(405).with("Allow", allowed.join(", "))
+        if let h = missing
+            → h(request)
+        → Response.error(404)
+
+    /**
+     * The answer to a request: the handler of the route that fits it, inside the middleware. This is the router
+     * as a `Handler`, for a server (`Server(app.handle)`) or for a test (`app.handle(Request.of("GET", "/"))`).
+     *
+     * aka: serveHTTP, call, dispatch
+     */
+    pub fn handle(request: Request) → Response
+        let all = root()
+        let inner: Handler = r → all.dispatch(r)
+        → all.wrapped(inner)(request)
+
+    /**
+     * Serves this router on a port and returns when the server has stopped, which from here it does only by
+     * failing: for a server that can be stopped, make a `Server`. `host` is as for `Listener.bind`.
+     *
+     * Err: the port cannot be listened on, or listening fails later.
+     * aka: listen, run, listenAndServe
+     */
+    pub fn serve(host: str, port: int) → Result<int, NetError>
+        → Server(self.handle).listen(host, port)
+
+/**
+ * Middleware that writes a line for each request on standard error: `GET /users/7 200 3ms`.
+ *
+ * aka: logger, accessLog, logging
+ */
+@since("0.2.0")
+pub fn logged(next: Handler) → Handler
+    → request → timed(next, request)
+
+fn timed(next: Handler, request: Request) → Response
+    let start = monotonicNs()
+    let response = next(request)
+    eprintln("{request.method} {request.target} {response.status} {(monotonicNs() - start) ÷ 1000000}ms")
+    → response
+
+// ── Reading and writing messages ──────────────────────────────────────────────
+
+sealed class Incoming
+    Asked(request: Request)
+    Gone(why: str)
+    Rejected(status: int, why: str)
+
+/** The head lines of a message after its first: `Name: value` until an empty line. nil where one is not that; more than `limit` bytes of them is a failure. */
+fn headLines(c: Connection, limit: int) → Result<Headers?, NetError>
+    let headers = Headers()
+    var size = 0
+    while true
+        let line = c.readLine(8192)? ?? → Err(Closed("read the head of a message"))
+        if line == ""
+            → Ok(headers)
+        size += line.byteLength
+        let colon = line.indexOf(":")
+        if size > limit
+            → Err(Other("read the head of a message", "it is longer than {limit} bytes"))
+        if colon < 1 ∨ line.startsWith(" ") ∨ line.startsWith("\t")
+            → Ok(nil)
+        headers.add(line.slice(0, colon), line.slice(colon + 1))
+
+/** A body sent in chunks, each after a line that gives its size. nil where it is more than `limit` bytes. */
+fn chunked(c: Connection, limit: int) → Result<str?, NetError>
+    var pieces: [str] = []
+    var total = 0
+    while true
+        let line = c.readLine(1024)? ?? → Err(Closed("read a chunk"))
+        let size = hexNumber(line.split(";")[0].trim()) ?? → Err(Other("read a chunk", "its size is not a hexadecimal number"))
+        if size == 0
+            break
+        total += size
+        if total > limit
+            → Ok(nil)
+        pieces.push(c.readText(size)?)
+        _ = c.readLine(1024)?
+    while (c.readLine(8192)? ?? "") ≠ ""
+        continue
+    → Ok(pieces.join(""))
+
+fn bodyOf(c: Connection, headers: Headers, limit: int) → Result<str?, NetError>
+    if (headers["Transfer-Encoding"] ?? "").lower().contains("chunked")
+        → chunked(c, limit)
+    let said = headers["Content-Length"] ?? → Ok("")
+    let length = said.trim().toInt() ?? → Err(Other("read a body", "its Content-Length is not a number"))
+    if length < 0
+        → Err(Other("read a body", "its Content-Length is not a number"))
+    if length > limit
+        → Ok(nil)
+    → Ok(c.readText(length)?)
+
+fn incoming(c: Connection, maxHead: int, maxBody: int) → Incoming
+    var first = ""
+    match c.readLine(8192)
+        Ok(line): first = line ?? → Gone("closed")
+        Err(Other(what, why)): → Rejected(414, "the first line of the request is too long")
+        Err(e): → Gone(e.message())
+    let words = first.split(" ")
+    if words.length ≠ 3 ∨ ¬words[2].startsWith("HTTP/")
+        → Rejected(400, "the first line of the request is not `METHOD target HTTP/1.1`")
+    if ¬words[2].startsWith("HTTP/1.")
+        → Rejected(505, "only HTTP/1.0 and HTTP/1.1 are spoken here")
+    var headers = Headers()
+    match headLines(c, maxHead)
+        Ok(found): headers = found ?? → Rejected(400, "a header of the request is not `Name: value`")
+        Err(Other(what, why)): → Rejected(431, "the headers of the request are too long")
+        Err(e): → Gone(e.message())
+    let bodied = headers.has("Content-Length") ∨ headers.has("Transfer-Encoding")
+    if bodied ∧ (headers["Expect"] ?? "").lower() == "100-continue"
+        _ = c.write("HTTP/1.1 100 Continue\r\n\r\n")
+    var body = ""
+    match bodyOf(c, headers, maxBody)
+        Ok(text): body = text ?? → Rejected(413, "the body of the request is larger than this server takes")
+        Err(Other(what, why)): → Rejected(400, why)
+        Err(e): → Gone(e.message())
+    let request = Request(words[0].upper(), words[1], headers, body, c.remote)
+    request.keep("http.version", words[2])
+    → Asked(request)
+
+/** Writes a response. `bare` leaves the body out, as the answer to HEAD does; `close` says this is the last on its connection. */
+fn sent(c: Connection, response: Response, bare: bool, close: bool) → Result<int, NetError>
+    let status = response.status
+    let headers = response.headers
+    if ¬headers.has("Date")
+        headers.set("Date", httpDate(nowMs()))
+    if status ≥ 200 ∧ status ∉ [204, 304]
+        headers.set("Content-Length", "{response.size}")
+    headers.set("Connection", if close then "close" else "keep-alive")
+    let head = "HTTP/1.1 {status} {reason(status)}\r\n" + headers.toString() + "\r\n"
+    if bare ∨ status < 200 ∨ status ∈ [204, 304]
+        → c.write(head)
+    if let data = response.raw
+        c.write(head)?
+        → c.writeBytes(data)
+    → c.write(head + response.body)
+
+// ── The server ────────────────────────────────────────────────────────────────
+
+class Answer
+    var response: Response? = nil
+    fn from(handler: Handler, request: Request)
+        response = handler(request)
+
+/**
+ * Middleware that makes a panic in what it stands around the answer 500, with what the panic said on
+ * standard error. A `Server` does this for every request; put it inside middleware of your own that is
+ * to see that answer, as one that writes error pages is.
+ *
+ * aka: recover, recovery, catchPanic
+ */
+@since("0.2.0")
+pub fn recovered(next: Handler) → Handler
+    → request → rescued(next, request)
+
+fn rescued(next: Handler, request: Request) → Response
+    let slot = Answer()
+    if let message = _caught(() → slot.from(next, request))
+        eprintln("http: {request.method} {request.target} panicked: {message}")
+        → Response.error(500)
+    → slot.response ?? Response.error(500)
+
+fn conversed(server: Server, c: Connection)
+    server.converse(c)
+
+fn running(server: Server) → Result<int, NetError>
+    → server.serve()
+
+/**
+ * A server: it listens on a port and answers each request with what a handler gives.
+ *
+ *     let server = Server(app.handle)            app is a Router; any Handler will do
+ *     let port = server.start("127.0.0.1", 0)?   listens and returns; port 0 takes a free one
+ *     …
+ *     server.stop(); server.wait()               answers what is being asked, then closes
+ *
+ * Set `identity` (a `TlsIdentity` of `std.net`: a certificate and its key) before either and the server speaks
+ * `https:` and nothing else on its port.
+ *
+ * `listen` is `start` that returns only when the server has stopped. Set the limits before either:
+ * `maxBody` and `maxHead` in bytes, `idle` (how long a connection may stay silent between requests, and
+ * how long a read or a write may wait), and `maxConnections` (those beyond it are answered 503).
+ *
+ * aka: HttpServer, WebServer
+ */
+@since("0.2.0")
+pub class Server(handler: Handler)
+    pub var maxBody: int = 10485760
+    pub var maxHead: int = 65536
+    pub var idle: Duration = Duration(30000)
+    pub var maxConnections: int = 256
+    /** Who the server is, for `https:`. With one, every connection is encrypted (TLS) before anything is read; without, none is. */
+    pub var identity: TlsIdentity? = nil
+    var listener: Listener? = nil
+    var stopping: bool = false
+    var serving: bool = false
+    var active: int = 0
+    var total: int = 0
+    let lock: Mutex = Mutex()
+
+    /**
+     * Starts listening, without yet answering: `serve` does that. `host` is as for `Listener.bind`
+     * ("127.0.0.1" for this machine only, "0.0.0.0" for every network), and port 0 takes a free port.
+     * Gives the port.
+     *
+     * Err: `AddressInUse`, or as `Listener.bind`.
+     */
+    pub fn bind(host: str, port: int) → Result<int, NetError>
+        let l = Listener.bind(host, port)?
+        listener = l
+        stopping = false
+        serving = true
+        → Ok(l.port)
+
+    /**
+     * Answers requests until `stop` is called, each connection in a task of its own, and then waits a few
+     * seconds for the answers under way. Gives how many connections were served.
+     *
+     * Err: `Closed` if `bind` has not been called; any other failure of listening.
+     */
+    pub fn serve() → Result<int, NetError>
+        let l = listener ?? → Err(Closed("serve before bind"))
+        defer closed(l)
+        while ¬stopping
+            match l.accept(Duration(200))
+                Ok(c): admit(c)
+                Err(TimedOut(what)): continue
+                Err(e): → if stopping then Ok(total) else Err(e)
+        var waited = 0
+        while active > 0 ∧ waited < 5000
+            sleepMs(20)
+            waited += 20
+        → Ok(total)
+
+    /**
+     * Listens and answers, and returns when the server has stopped: `bind` and then `serve`.
+     *
+     * Err: as `bind` and `serve`.
+     * aka: listenAndServe, run
+     */
+    pub fn listen(host: str, port: int) → Result<int, NetError>
+        bind(host, port)?
+        → serve()
+
+    /**
+     * Listens, answers in a task of its own, and returns at once with the port: for a program that does more
+     * than serve, and for a test.
+     *
+     * Err: as `bind`.
+     */
+    pub fn start(host: str, port: int) → Result<int, NetError>
+        let bound = bind(host, port)?
+        spawn running(self)
+        → Ok(bound)
+
+    /**
+     * Stops taking connections; `serve` returns when the answers under way are given. Harmless when not serving.
+     * It does not wait: `wait` does, and a handler may call this.
+     *
+     * aka: shutdown, close
+     */
+    pub fn stop()
+        stopping = true
+
+    /** Returns when the server has stopped and its port is free again; at once if it is not serving. Not for a handler, which is one of the answers a stopping server waits for. */
+    pub fn wait()
+        while serving
+            sleepMs(10)
+
+    fn closed(l: Listener)
+        l.close()
+        listener = nil
+        serving = false
+
+    /**
+     * The port being listened on.
+     *
+     * nil: the server is not listening.
+     */
+    pub fn port → int?
+        → listener ?▷ _.port
+
+    fn count(change: int) → int
+        lock.lock()
+        active += change
+        total += if change > 0 then 1 else 0
+        let now = active
+        lock.unlock()
+        → now
+
+    fn admit(c: Connection)
+        if count(1) > maxConnections
+            _ = sent(c, Response.error(503), false, true)
+            c.close()
+            _ = count(-1)
+        else
+            spawn conversed(self, c)
+
+    fn converse(c: Connection)
+        defer _ = count(-1)
+        defer c.close()
+        c.timeout(idle)
+        // One that does not speak TLS, or does not accept the certificate, is dropped without a word.
+        if (identity ?▷ c.encryptAs(_).isErr()) ?? false
+            return
+        while ¬stopping
+            match incoming(c, maxHead, maxBody)
+                Gone(why): return
+                Rejected(status, why):
+                    _ = sent(c, Response.error(status, why), false, true)
+                    return
+                Asked(request):
+                    let response = rescued(handler, request)
+                    let wish = (request.header("Connection") ?? "").lower()
+                    let old = request.value("http.version") == "HTTP/1.0"
+                    let last = stopping ∨ wish == "close" ∨ (old ∧ wish ≠ "keep-alive") ∨ response.header("Connection") == "close"
+                    if sent(c, response, request.method == "HEAD", last).isErr() ∨ last
+                        return
+
+// ── The client ────────────────────────────────────────────────────────────────
+
+/** A connection to where an address is: encrypted for `https:`, where the host must show who it is. */
+fn reached(at: Url, timeout: Duration, trust: str?, pin: str?) → Result<Connection, NetError>
+    if at.scheme == "https"
+        → Connection.secure(at.host, at.portOrDefault ?? 443, timeout, trust, pin)
+    → Connection.connect(at.host, at.portOrDefault ?? 80, timeout)
+
+fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration, trust: str?, pin: str?) → Result<Response>
+    if at.scheme ∉ ["http", "https"] ∨ at.host == ""
+        → Err("http: {at} is not an http: or https: address")
+    let c = plain(reached(at, timeout, trust, pin))?
+    defer c.close()
+    c.timeout(timeout)
+    let head = Headers.of(headers)
+    head.set("Host", at.authority)
+    head.set("Connection", "close")
+    if ¬head.has("User-Agent")
+        head.set("User-Agent", "nordvest")
+    if ¬head.has("Accept")
+        head.set("Accept", "*/*")
+    if body ≠ "" ∨ method ∈ ["POST", "PUT", "PATCH"]
+        head.set("Content-Length", "{body.byteLength}")
+    plain(c.write("{method} {at.target} HTTP/1.1\r\n" + head.toString() + "\r\n" + body))?
+    // An answer may be led by ones that say only "carry on".
+    var status = 100
+    var found = Headers()
+    while status ∈ [100, 199]
+        let first = plain(c.readLine(8192))? ?? → Err("http: {at.origin} closed the connection without an answer")
+        let words = first.split(" ")
+        status = (if words.length ≥ 2 ∧ words[0].startsWith("HTTP/") then words[1].toInt() else nil) ?? → Err("http: {at.origin} did not answer in HTTP: {first}")
+        found = plain(headLines(c, 1048576))? ?? → Err("http: the headers of the answer from {at.origin} are not headers")
+    let response = Response(status, "")
+    for name in found.names()
+        for value in found.all(name)
+            response.headers.add(name, value)
+    if method == "HEAD" ∨ status ∈ [204, 304]
+        → Ok(response)
+    if (found["Transfer-Encoding"] ?? "").lower().contains("chunked")
+        response.body = plain(chunked(c, 9223372036854775807))? ?? ""
+    else if let said = found["Content-Length"]
+        let length = said.trim().toInt() ?? → Err("http: the Content-Length of the answer from {at.origin} is not a number")
+        response.body = plain(c.readText(length))?
+    else
+        response.body = plain(c.readAllText())?
+    → Ok(response)
+
+/**
+ * A client: one request, and the answer to it.
+ *
+ *     let page = Http.get("http://example.com/")?
+ *     page.status, page.ok, page.text, page.json()?, page.header("Content-Type")
+ *
+ * An answer of any status is `Ok`: 404 is an answer. `Err` is for no answer at all. A redirect is followed.
+ * An `https:` address is fetched over TLS, and the host must show a certificate for its name that an
+ * authority this machine trusts has signed. For a host whose certificate is of one's own making, as in
+ * development, `trust:` adds authorities (a file of PEM, or the text) and `pin:` accepts one certificate by
+ * its SHA-256; `std.net` says more. Nothing accepts whatever is shown. Each request is a connection of its own.
+ *
+ * aka: HttpClient, fetch, requests, curl
+ */
+@since("0.2.0")
+pub class Http
+    /**
+     * Fetches an address. Without a `timeout`, each wait is given 30 seconds.
+     *
+     * Err: the address is not a URL or not `http:` or `https:`, the host is not found or refuses, its
+     *   certificate is not accepted, a wait times out, or what comes back is not HTTP. The message says which.
+     * aka: fetch, request, download
+     */
+    pub static fn get(url: str, headers: [str: str] = [:], timeout: Duration? = nil, trust: str? = nil, pin: str? = nil) → Result<Response>
+        → Http.send("GET", url, "", headers, timeout, trust: trust, pin: pin)
+
+    /**
+     * Sends a body to an address with POST, as the media type given: "application/json", or
+     * "application/x-www-form-urlencoded" for what `Query.toString()` writes.
+     *
+     * Err: as `get`.
+     */
+    pub static fn post(url: str, body: str, contentType: str, headers: [str: str] = [:], timeout: Duration? = nil, trust: str? = nil, pin: str? = nil) → Result<Response>
+        let all = headers.copy()
+        all["Content-Type"] = contentType
+        → Http.send("POST", url, body, all, timeout, trust: trust, pin: pin)
+
+    /**
+     * Sends a request of any method. A redirect is followed up to `redirects` times: with GET after 301, 302
+     * and 303, as browsers do, and with the same method and body after 307 and 308. With `redirects: 0` the
+     * redirect itself is the answer.
+     *
+     * Err: as `get`, and more redirects than `redirects`.
+     * aka: request, do, exchange
+     */
+    pub static fn send(method: str, url: str, body: str = "", headers: [str: str] = [:], timeout: Duration? = nil, redirects: int = 5, trust: str? = nil, pin: str? = nil) → Result<Response>
+        var at = Url.parse(url)?
+        var verb = method.upper()
+        var payload = body
+        let limit = timeout ?? Duration(30000)
+        for hop in [0, redirects]
+            let response = once(verb, at, payload, headers, limit, trust, pin)?
+            let onward = if response.status ∈ [301, 302, 303, 307, 308] then response.header("Location") else nil
+            let to = onward ?? → Ok(response)
+            if redirects == 0
+                → Ok(response)
+            at = at.resolve(to)?
+            if response.status ∈ [301, 302, 303] ∧ verb ∉ ["GET", "HEAD"]
+                verb = "GET"
+                payload = ""
+        → Err("http: more than {redirects} redirects from {url}")

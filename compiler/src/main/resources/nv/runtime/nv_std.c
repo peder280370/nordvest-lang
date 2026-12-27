@@ -127,6 +127,9 @@ static int64_t cp_index(NvStr *s, int64_t byte) {
 bool nv_str_contains(NvStr *s, NvStr *n) { return find_bytes(s, n, 0) >= 0; }
 bool nv_str_starts_with(NvStr *s, NvStr *p) { return p->len <= s->len && memcmp(s->data, p->data, (size_t)p->len) == 0; }
 bool nv_str_ends_with(NvStr *s, NvStr *p) { return p->len <= s->len && memcmp(s->data + s->len - p->len, p->data, (size_t)p->len) == 0; }
+/* The string without what it starts (ends) with, once; the string itself where it does not start (end) so. */
+NvStr *nv_str_remove_prefix(NvStr *s, NvStr *p) { return p->len > 0 && nv_str_starts_with(s, p) ? nv_str_new(s->data + p->len, s->len - p->len) : s; }
+NvStr *nv_str_remove_suffix(NvStr *s, NvStr *p) { return p->len > 0 && nv_str_ends_with(s, p) ? nv_str_new(s->data, s->len - p->len) : s; }
 int64_t nv_str_index_of(NvStr *s, NvStr *n) { int64_t b = find_bytes(s, n, 0); return b < 0 ? -1 : cp_index(s, b); }
 int64_t nv_str_last_index_of(NvStr *s, NvStr *n) {
     int64_t last = -1;
@@ -155,6 +158,117 @@ int64_t nv_str_char_at(NvStr *s, int64_t i) {
     int64_t o = offset_of(s, i);
     return decode(s->data, s->len, &o);
 }
+/* ── scanning ───────────────────────────────────────────────────────────────
+ * What a parser written in Nordvest reads text with (Scanner in std.string). A position is a
+ * byte offset, so nothing here walks the string from its start: looking is one load, a search
+ * is memchr (which the C library vectorises) and taking text out is one copy. Every set is of
+ * ASCII characters; a byte of a longer character is in none of them, so a search never stops
+ * inside a character. */
+typedef struct { uint64_t bits[4]; } ScanSet;
+static ScanSet scan_set(NvStr *set) {
+    ScanSet b = {{0, 0, 0, 0}};
+    for (int64_t i = 0; i < set->len; i++) { unsigned char c = (unsigned char)set->data[i]; b.bits[c >> 6] |= (uint64_t)1 << (c & 63); }
+    return b;
+}
+static inline bool scan_in(const ScanSet *b, unsigned char c) { return (b->bits[c >> 6] >> (c & 63)) & 1; }
+static inline int64_t scan_clamp(NvStr *s, int64_t at) { return at < 0 ? 0 : at > s->len ? s->len : at; }
+
+/* The character at a position, or 0 at the end; *next is where the one after it starts. */
+int64_t nv_scan_char(NvStr *s, int64_t at) {
+    if (at < 0 || at >= s->len) return 0;
+    unsigned char c = (unsigned char)s->data[at];
+    if (c < 0x80) return c;
+    int64_t i = at; return decode(s->data, s->len, &i);
+}
+int64_t nv_scan_after(NvStr *s, int64_t at) {
+    if (at < 0) return 0;
+    if (at >= s->len) return s->len;
+    unsigned char c = (unsigned char)s->data[at];
+    int64_t n = at + (c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4);
+    return n > s->len ? s->len : n;
+}
+bool nv_scan_has(NvStr *s, int64_t at, NvStr *p) {
+    return at >= 0 && p->len <= s->len - at && memcmp(s->data + at, p->data, (size_t)p->len) == 0;
+}
+/* Where needle next starts at or after a position, or -1. */
+int64_t nv_scan_find(NvStr *s, int64_t at, NvStr *needle) {
+    at = scan_clamp(s, at);
+    if (needle->len == 0) return at;
+    const char *p = s->data + at, *end = s->data + s->len;
+    while (end - p >= needle->len) {
+        p = memchr(p, needle->data[0], (size_t)(end - p - needle->len + 1));
+        if (!p) return -1;
+        if (memcmp(p, needle->data, (size_t)needle->len) == 0) return p - s->data;
+        p++;
+    }
+    return -1;
+}
+/* The first position at or after one whose character is in the set (stop) or is not (span); the end if there is none. */
+int64_t nv_scan_stop(NvStr *s, int64_t at, NvStr *set) {
+    at = scan_clamp(s, at);
+    if (set->len == 1) { const char *p = memchr(s->data + at, set->data[0], (size_t)(s->len - at)); return p ? p - s->data : s->len; }
+    ScanSet b = scan_set(set);
+    while (at < s->len && !scan_in(&b, (unsigned char)s->data[at])) at++;
+    return at;
+}
+int64_t nv_scan_span(NvStr *s, int64_t at, NvStr *set) {
+    at = scan_clamp(s, at);
+    ScanSet b = scan_set(set);
+    while (at < s->len && scan_in(&b, (unsigned char)s->data[at])) at++;
+    return at;
+}
+/* Past the letters, digits and characters beyond ASCII, and those of the set: a name. */
+int64_t nv_scan_word(NvStr *s, int64_t at, NvStr *extra) {
+    at = scan_clamp(s, at);
+    ScanSet b = scan_set(extra);
+    for (; at < s->len; at++) {
+        unsigned char c = (unsigned char)s->data[at];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 0x80 || scan_in(&b, c))) break;
+    }
+    return at;
+}
+int64_t nv_scan_space(NvStr *s, int64_t at) {
+    at = scan_clamp(s, at);
+    while (at < s->len && is_ws(s->data[at])) at++;
+    return at;
+}
+NvStr *nv_scan_text(NvStr *s, int64_t from, int64_t to) {
+    from = scan_clamp(s, from); to = scan_clamp(s, to);
+    return to <= from ? nv_str_new("", 0) : nv_str_new(s->data + from, to - from);
+}
+/* True if the bytes are well-formed UTF-8: no stray or missing continuation byte, no overlong form, no surrogate, nothing past U+10FFFF. */
+bool nv_scan_valid(NvStr *s) {
+    const unsigned char *p = (const unsigned char *)s->data, *end = p + s->len;
+    while (p < end) {
+        unsigned char c = *p;
+        if (c < 0x80) { p++; continue; }
+        int n = c >= 0xC2 && c <= 0xDF ? 1 : (c & 0xF0) == 0xE0 ? 2 : c >= 0xF0 && c <= 0xF4 ? 3 : 0;
+        if (!n || end - p <= n) return false;
+        for (int k = 1; k <= n; k++) if ((p[k] & 0xC0) != 0x80) return false;
+        if ((c == 0xE0 && p[1] < 0xA0) || (c == 0xED && p[1] > 0x9F) || (c == 0xF0 && p[1] < 0x90) || (c == 0xF4 && p[1] > 0x8F)) return false;
+        p += n + 1;
+    }
+    return true;
+}
+/* The line of a position, counted from 1, and its column in characters. */
+/* The line breaks in [from, to): a Scanner adds them to what it counted before, so asking for the line at each step of a
+   long text costs one pass over it and not one pass each time. */
+int64_t nv_scan_lines(NvStr *s, int64_t from, int64_t to) {
+    from = scan_clamp(s, from);
+    to = scan_clamp(s, to);
+    int64_t n = 0;
+    for (const char *p = s->data + from, *end = s->data + to; p < end && (p = memchr(p, '\n', (size_t)(end - p))) != NULL; p++) n++;
+    return n;
+}
+int64_t nv_scan_column(NvStr *s, int64_t at) {
+    at = scan_clamp(s, at);
+    int64_t start = at;
+    while (start > 0 && s->data[start - 1] != '\n') start--;
+    int64_t n = 1;
+    for (int64_t i = start; i < at; i++) if (((unsigned char)s->data[i] & 0xC0) != 0x80) n++;
+    return n;
+}
+
 NvBox *nv_str_first(NvStr *s) { return s->len ? nv_box(nv_str_char_at(s, 0), &nv_desc_char) : NULL; }
 NvBox *nv_str_last(NvStr *s)  { return s->len ? nv_box(nv_str_char_at(s, nv_str_len(s) - 1), &nv_desc_char) : NULL; }
 NvArray *nv_str_chars(NvStr *s) {
@@ -226,18 +340,25 @@ static NvStr *pad(NvStr *s, int64_t width, NvStr *fill, bool left) {
 NvStr *nv_str_pad_left(NvStr *s, int64_t w, NvStr *f)  { return pad(s, w, f, true); }
 NvStr *nv_str_pad_right(NvStr *s, int64_t w, NvStr *f) { return pad(s, w, f, false); }
 
+/* nil for what is no integer, and for one that an int cannot hold: never the nearest one that it can. */
 NvBox *nv_str_to_int(NvStr *s) {
     NvStr *t = nv_str_trim(s);
     if (!t->len) return NULL;
-    char *end; long long v;
     const char *p = t->data;
     int neg = *p == '-';
     const char *digits = (*p == '-' || *p == '+') ? p + 1 : p;
-    if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) v = strtoll(digits + 2, &end, 16);
-    else if (digits[0] == '0' && (digits[1] == 'b' || digits[1] == 'B')) v = strtoll(digits + 2, &end, 2);
-    else { v = strtoll(digits, &end, 10); }
-    if (end == digits || *end != 0) return NULL;
-    return nv_box(neg ? -v : v, &nv_desc_int);
+    int base = 10;
+    if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) { base = 16; digits += 2; }
+    else if (digits[0] == '0' && (digits[1] == 'b' || digits[1] == 'B')) { base = 2; digits += 2; }
+    uint64_t v = 0, top = neg ? (uint64_t)1 << 63 : ((uint64_t)1 << 63) - 1;
+    const char *q = digits;
+    for (; *q; q++) {
+        int d = *q >= '0' && *q <= '9' ? *q - '0' : *q >= 'a' && *q <= 'f' ? *q - 'a' + 10 : *q >= 'A' && *q <= 'F' ? *q - 'A' + 10 : 99;
+        if (d >= base || v > (top - (uint64_t)d) / (uint64_t)base) return NULL;
+        v = v * (uint64_t)base + (uint64_t)d;
+    }
+    if (q == digits) return NULL;
+    return nv_box(neg ? (int64_t)(0 - v) : (int64_t)v, &nv_desc_int);
 }
 NvBox *nv_str_to_float(NvStr *s) {
     NvStr *t = nv_str_trim(s);

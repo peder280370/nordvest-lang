@@ -136,6 +136,28 @@ NvStr *nv_file_read_line(NvStr *h) {
     if (len && buf[len - 1] == '\r') len--;
     NvStr *s = nv_str_new(buf, (int64_t)len); free(buf); return s;
 }
+/* About n bytes from where the file is, as text: a few more where n would end inside a character of UTF-8, so that
+   pieces read one after the other are each whole text. NULL at the end of the file, or if it is closed. */
+NvStr *nv_file_read_text(NvStr *h, int64_t n) {
+    FILE *f = nv_handle_get(h);
+    if (!f || n < 1) return NULL;
+    char *buf = malloc((size_t)n + 4);
+    size_t len = fread(buf, 1, (size_t)n, f);
+    if (len == 0) { free(buf); return NULL; }
+    /* The last character is whole when the bytes that continue it are as many as its first byte says. */
+    for (int more = 0; more < 3; more++) {
+        size_t lead = len;
+        while (lead > 0 && len - lead < 3 && ((unsigned char)buf[lead - 1] & 0xC0) == 0x80) lead--;
+        if (lead == 0) break;
+        unsigned char c = (unsigned char)buf[lead - 1];
+        size_t want = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if (len - (lead - 1) >= want) break;
+        int next = fgetc(f);
+        if (next == EOF) break;
+        buf[len++] = (char)next;
+    }
+    NvStr *s = nv_str_new(buf, (int64_t)len); free(buf); return s;
+}
 /* Up to n bytes from where the file is, each as an int; NULL at its end, or if it is closed. */
 NvArray *nv_file_read_bytes(NvStr *h, int64_t n) {
     FILE *f = nv_handle_get(h);
@@ -165,6 +187,210 @@ bool nv_file_write_bytes(NvStr *h, NvArray *a) {
 }
 void nv_file_write(NvStr *h, NvStr *s)   { FILE *f = nv_handle_get(h); if (f) fwrite(s->data, 1, (size_t)s->len, f); }
 void nv_file_writeln(NvStr *h, NvStr *s) { FILE *f = nv_handle_get(h); if (f) { fwrite(s->data, 1, (size_t)s->len, f); fputc('\n', f); } }
+
+/* ── TCP (std.net): a handle is a string object carrying the other side's address ──
+ * What a handle stands for is a NetSock, a block of the collected heap that holds no
+ * reference: closing takes it out of the table and a task still reading it finds fd -1.
+ * A call that fails leaves why in t_net_code, which nv_net_error reads on the same task. */
+
+enum { NET_BUF = NV_NET_BUF };
+typedef NvNetSock NetSock;
+static _Thread_local int64_t t_net_code;                /* 0, or one of NV_NET_… */
+static _Thread_local char t_net_text[200];
+
+static void *net_no(int64_t code, const char *text) {
+    t_net_code = code;
+    snprintf(t_net_text, sizeof t_net_text, "%s", text ? text : nv_plat_net_reason());
+    return NULL;
+}
+static NetSock *net_of(NvStr *h) {
+    NetSock *s = nv_handle_get(h);
+    t_net_code = 0;
+    if (!s || s->fd < 0) return net_no(NV_NET_CLOSED, "closed on this side");
+    return s;
+}
+static NvStr *net_handle(int64_t fd, bool remote) {
+    NetSock *s = nv_alloc_atomic((int64_t)sizeof *s);
+    s->fd = fd; s->timeout_ms = -1; s->ending = -1;
+    NvStr *h = take_c(nv_plat_net_address(fd, remote));
+    nv_handle_put(h, s);
+    return h;
+}
+/* Why the last call on this task failed: 0 if it did not, else 1 timed out, 2 refused, 3 unknown host,
+   4 address in use, 5 closed, 6 anything else, 7 a certificate that was not accepted. */
+/* The end of a connection, once: whoever takes the socket out of `ending` closes it. */
+static void net_end(NetSock *s) {
+    int64_t fd = atomic_exchange(&s->ending, -1);
+    if (fd < 0) return;
+    if (s->tls) { void *tls = s->tls; s->tls = NULL; s->ops->free(tls); }
+    nv_plat_net_close(fd);
+}
+bool nv_net_hold(NvNetSock *s) {
+    atomic_fetch_add(&s->users, 1);
+    if (s->fd >= 0) return true;
+    nv_net_release(s);
+    net_no(NV_NET_CLOSED, "closed on this side");
+    return false;
+}
+void nv_net_release(NvNetSock *s) {
+    if (atomic_fetch_sub(&s->users, 1) == 1 && s->fd < 0) net_end(s);
+}
+NvNetSock *nv_net_sock(NvStr *h) { return net_of(h); }
+void *nv_net_fail(int64_t code, const char *text) { return net_no(code, text); }
+int64_t nv_net_error(void) { return -t_net_code; }
+NvStr  *nv_net_error_text(void) { return S(t_net_text); }
+
+NvStr *nv_net_connect(NvStr *host, int64_t port, int64_t timeout_ms) {
+    t_net_code = 0;
+    int64_t fd = nv_plat_net_connect(host->data, (int)port, timeout_ms);
+    return fd < 0 ? net_no(fd, NULL) : net_handle(fd, true);
+}
+NvStr *nv_net_listen(NvStr *host, int64_t port, int64_t backlog) {
+    t_net_code = 0;
+    int64_t fd = nv_plat_net_listen(host->data, (int)port, (int)backlog);
+    return fd < 0 ? net_no(fd, NULL) : net_handle(fd, false);
+}
+NvStr *nv_net_accept(NvStr *h, int64_t timeout_ms) {
+    NetSock *l = net_of(h);
+    if (!l || !nv_net_hold(l)) return NULL;
+    int64_t fd = nv_plat_net_accept(l->fd, timeout_ms);
+    bool closed = l->fd < 0;
+    nv_net_release(l);
+    if (fd < 0) return net_no(closed ? NV_NET_CLOSED : fd, NULL);
+    return net_handle(fd, true);
+}
+int64_t nv_net_port(NvStr *h) {
+    NetSock *s = net_of(h);
+    if (!s || !nv_net_hold(s)) return -1;
+    int64_t port = nv_plat_net_port(s->fd);
+    nv_net_release(s);
+    return port;
+}
+NvStr *nv_net_local(NvStr *h) {
+    NetSock *s = net_of(h);
+    if (!s || !nv_net_hold(s)) return S("");
+    char *address = nv_plat_net_address(s->fd, false);
+    nv_net_release(s);
+    return take_c(address);
+}
+void    nv_net_set_timeout(NvStr *h, int64_t ms) { NetSock *s = net_of(h); if (s) s->timeout_ms = ms; }
+
+/* Makes sure the buffer holds something. False at the end of what the other side sent (t_net_code 0), or on a failure. */
+static bool net_fill(NetSock *s) {
+    if (s->pos < s->len) return true;
+    if (!nv_net_hold(s)) return false;
+    bool tls = s->tls != NULL;
+    int64_t got = tls ? s->ops->read(s->tls, s->buf, NET_BUF) : nv_plat_net_read(s->fd, s->buf, NET_BUF, s->timeout_ms);
+    bool closed = s->fd < 0;
+    nv_net_release(s);
+    if (got < 0) { if (closed) net_no(NV_NET_CLOSED, "closed on this side"); else if (!tls) net_no(got, NULL); return false; }
+    s->pos = 0; s->len = got;
+    return got > 0;
+}
+/* What has arrived, at most n bytes of it, each as an int: waits only while there is nothing. NULL at the end, or on a failure. */
+NvArray *nv_net_read(NvStr *h, int64_t n) {
+    NetSock *s = net_of(h);
+    if (!s || n < 1 || !net_fill(s)) return NULL;
+    int64_t take = s->len - s->pos < n ? s->len - s->pos : n;
+    NvArray *a = nv_array_new(take, &nv_desc_int);
+    for (int64_t i = 0; i < take; i++) nv_array_push(a, s->buf[s->pos + i]);
+    s->pos += take;
+    return a;
+}
+/* Exactly n bytes as text. NULL on a failure, which is NV_NET_CLOSED where the other side ended before n. */
+NvStr *nv_net_read_text(NvStr *h, int64_t n) {
+    NetSock *s = net_of(h);
+    if (!s || n < 0) return NULL;
+    char *out = malloc((size_t)n + 1);
+    if (!out) return net_no(NV_NET_OTHER, "out of memory");
+    for (int64_t done = 0; done < n; ) {
+        if (!net_fill(s)) { free(out); return t_net_code ? NULL : net_no(NV_NET_CLOSED, "the other side closed before sending it all"); }
+        int64_t take = s->len - s->pos < n - done ? s->len - s->pos : n - done;
+        memcpy(out + done, s->buf + s->pos, (size_t)take);
+        s->pos += take; done += take;
+    }
+    NvStr *r = nv_str_new(out, n); free(out); return r;
+}
+/* Everything up to the end as text; what was read is given even when the other side breaks off, since
+   a sender that names no length ends its message by closing. NULL on a failure before the first byte. */
+NvStr *nv_net_read_all_text(NvStr *h) {
+    NetSock *s = net_of(h);
+    if (!s) return NULL;
+    size_t cap = 4096, len = 0; char *out = malloc(cap);
+    while (net_fill(s)) {
+        size_t take = (size_t)(s->len - s->pos);
+        if (len + take > cap) { while (len + take > cap) cap *= 2; out = realloc(out, cap); }
+        memcpy(out + len, s->buf + s->pos, take); len += take;
+        s->pos = s->len;
+    }
+    if (t_net_code && len == 0) { free(out); return NULL; }
+    t_net_code = 0;
+    NvStr *r = nv_str_new(out, (int64_t)len); free(out); return r;
+}
+/* The next line without its \n or \r\n. NULL at the end, or on a failure: a line of more than limit bytes is one. */
+NvStr *nv_net_read_line(NvStr *h, int64_t limit) {
+    NetSock *s = net_of(h);
+    if (!s) return NULL;
+    size_t cap = 256, len = 0; char *line = malloc(cap); bool ended = false;
+    while (!ended) {
+        if (!net_fill(s)) {
+            if (t_net_code || len == 0) { free(line); return NULL; }
+            break;
+        }
+        unsigned char *from = s->buf + s->pos, *nl = memchr(from, '\n', (size_t)(s->len - s->pos));
+        size_t take = nl ? (size_t)(nl - from) : (size_t)(s->len - s->pos);
+        if ((int64_t)(len + take) > limit) { free(line); return net_no(NV_NET_OTHER, "a line longer than the limit"); }
+        if (len + take + 1 > cap) { while (len + take + 1 > cap) cap *= 2; line = realloc(line, cap); }
+        memcpy(line + len, from, take); len += take;
+        s->pos += (int64_t)take + (nl ? 1 : 0);
+        ended = nl != NULL;
+    }
+    if (len && line[len - 1] == '\r') len--;
+    NvStr *r = nv_str_new(line, (int64_t)len); free(line); return r;
+}
+static bool net_send(NetSock *s, const void *bytes, int64_t n) {
+    if (!nv_net_hold(s)) return false;
+    bool tls = s->tls != NULL;
+    int64_t r = tls ? s->ops->write(s->tls, bytes, n) : nv_plat_net_write(s->fd, bytes, n, s->timeout_ms);
+    bool closed = s->fd < 0;
+    nv_net_release(s);
+    if (r < 0) { if (closed) net_no(NV_NET_CLOSED, "closed on this side"); else if (!tls) net_no(r, NULL); return false; }
+    return true;
+}
+bool nv_net_write(NvStr *h, NvStr *text) { NetSock *s = net_of(h); return s && net_send(s, text->data, text->len); }
+/* Writes the low byte of each element. */
+bool nv_net_write_bytes(NvStr *h, NvArray *a) {
+    NetSock *s = net_of(h);
+    if (!s) return false;
+    unsigned char buf[4096];
+    for (int64_t i = 0; i < a->len; ) {
+        int64_t n = 0;
+        while (n < (int64_t)sizeof buf && i < a->len) buf[n++] = (unsigned char)a->data[i++];
+        if (!net_send(s, buf, n)) return false;
+    }
+    return true;
+}
+void nv_net_finish(NvStr *h) {
+    NetSock *s = net_of(h);
+    if (!s || !nv_net_hold(s)) return;
+    if (s->tls) s->ops->finish(s->tls);
+    nv_plat_net_finish(s->fd);
+    nv_net_release(s);
+}
+/* Closes at once for every call that comes after; a task that is inside one is woken, where the system
+   wakes it, and the socket is closed when the last of them has left. */
+void nv_net_close(NvStr *h) {
+    NetSock *s = nv_handle_take(h);
+    if (!s || s->fd < 0) return;
+    atomic_fetch_add(&s->users, 1);
+    /* An encrypted connection says goodbye, if no other task is in the middle of using it. */
+    if (s->tls && atomic_load(&s->users) == 1) s->ops->finish(s->tls);
+    int64_t fd = s->fd;
+    atomic_store(&s->ending, fd);
+    s->fd = -1;
+    if (atomic_load(&s->users) > 1) nv_plat_net_finish(fd);
+    nv_net_release(s);
+}
 
 /* ── file system (std.fs) ───────────────────────────────────────────────── */
 
@@ -236,6 +462,7 @@ void    nv_process_exit(int64_t code) { fflush(stdout); exit((int)code); }
 NvStr  *nv_process_getenv(NvStr *n) { char *v = nv_plat_getenv(n->data); return v ? take_c(v) : NULL; }
 void    nv_process_setenv(NvStr *n, NvStr *v) { nv_plat_setenv(n->data, v->data); }
 int64_t nv_process_pid(void) { return nv_plat_pid(); }
+NvStr  *nv_process_exe_path(void) { char *p = nv_plat_exe_path(); return p ? take_c(p) : NULL; }
 
 /* ── time (std.time) ────────────────────────────────────────────────────── */
 
@@ -399,14 +626,17 @@ NvStr *nv_hash_md5(NvStr *s) {
     unsigned char out[16]; for (int i = 0; i < 16; i++) out[i] = (unsigned char)(h[i / 4] >> (8 * (i % 4)));
     return hex(out, 16);
 }
-NvStr *nv_hash_sha256(NvStr *s) {
+/* SHA-256 of n bytes. */
+static void sha256(const unsigned char *d, size_t n, unsigned char out[32]) {
     static const uint32_t K[64] = {
         0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
         0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
         0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
         0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2 };
     uint32_t h[8] = { 0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19 };
-    size_t total; unsigned char *m = md_pad(s, true, &total);
+    size_t total = ((n + 8) / 64 + 1) * 64;
+    unsigned char *m = calloc(total, 1); if (n) memcpy(m, d, n); m[n] = 0x80;
+    for (int i = 0; i < 8; i++) m[total - 8 + i] = (unsigned char)((uint64_t)n * 8 >> (56 - 8 * i));
     for (size_t off = 0; off < total; off += 64) {
         uint32_t w[64];
         for (int i = 0; i < 16; i++) w[i] = (uint32_t)m[off + 4 * i] << 24 | (uint32_t)m[off + 4 * i + 1] << 16 | (uint32_t)m[off + 4 * i + 2] << 8 | m[off + 4 * i + 3];
@@ -425,7 +655,10 @@ NvStr *nv_hash_sha256(NvStr *s) {
         for (int i = 0; i < 8; i++) h[i] += v[i];
     }
     free(m);
-    unsigned char out[32]; for (int i = 0; i < 32; i++) out[i] = (unsigned char)(h[i / 4] >> (24 - 8 * (i % 4)));
+    for (int i = 0; i < 32; i++) out[i] = (unsigned char)(h[i / 4] >> (24 - 8 * (i % 4)));
+}
+NvStr *nv_hash_sha256(NvStr *s) {
+    unsigned char out[32]; sha256((const unsigned char *)s->data, (size_t)s->len, out);
     return hex(out, 32);
 }
 
@@ -848,6 +1081,149 @@ static int64_t b64_bytes(NvStr *s, unsigned char *out, int64_t cap) {
         if (bits >= 8) { bits -= 8; if (n >= cap) return -1; out[n++] = (unsigned char)(acc >> bits); }
     }
     return n;
+}
+
+/* ── keyed hashes, secrets and RSA signatures (std.crypto) ────────────────── */
+
+/* Base64 with - and _ and no padding, as a cookie, an address and a token (RFC 7515) carry it. */
+static NvStr *b64url(const unsigned char *d, int64_t n) {
+    static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    char *out = malloc((size_t)(n / 3 + 1) * 4); int64_t k = 0;
+    for (int64_t i = 0; i < n; i += 3) {
+        uint32_t v = (uint32_t)d[i] << 16 | (i + 1 < n ? (uint32_t)d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
+        out[k++] = T[v >> 18]; out[k++] = T[v >> 12 & 63];
+        if (i + 1 < n) out[k++] = T[v >> 6 & 63];
+        if (i + 2 < n) out[k++] = T[v & 63];
+    }
+    NvStr *s = nv_str_new(out, k); free(out);
+    return s;
+}
+
+/* HMAC-SHA256 (RFC 2104): the hash of the message under a key that both sides hold. */
+static void hmac_sha256(NvStr *key, NvStr *message, unsigned char out[32]) {
+    unsigned char k[64] = {0}, inner[32];
+    if (key->len > 64) sha256((const unsigned char *)key->data, (size_t)key->len, k); else memcpy(k, key->data, (size_t)key->len);
+    size_t n = (size_t)message->len;
+    unsigned char *buf = malloc(64 + (n > 32 ? n : 32));
+    for (int i = 0; i < 64; i++) buf[i] = k[i] ^ 0x36;
+    memcpy(buf + 64, message->data, n);
+    sha256(buf, 64 + n, inner);
+    for (int i = 0; i < 64; i++) buf[i] = k[i] ^ 0x5c;
+    memcpy(buf + 64, inner, 32);
+    sha256(buf, 96, out);
+    free(buf);
+}
+NvStr *nv_crypto_hmac_sha256(NvStr *key, NvStr *message) { unsigned char m[32]; hmac_sha256(key, message, m); return hex(m, 32); }
+NvStr *nv_crypto_hmac_sha256_url(NvStr *key, NvStr *message) { unsigned char m[32]; hmac_sha256(key, message, m); return b64url(m, 32); }
+
+/* True if two strings are the same, in a time that depends on their lengths only: where they first
+   differ is not told by how long the answer took. */
+bool nv_crypto_same(NvStr *a, NvStr *b) {
+    volatile unsigned char differ = (unsigned char)(a->len != b->len);
+    int64_t n = a->len < b->len ? a->len : b->len;
+    for (int64_t i = 0; i < n; i++) differ |= (unsigned char)(a->data[i] ^ b->data[i]);
+    return differ == 0;
+}
+
+/* count bytes from the system's source, which a secret may be made of; the program stops where there is none. */
+static unsigned char *random_bytes(int64_t count) {
+    if (count < 0 || count > 1 << 20) nv_panic("a secret of between 0 and 1048576 bytes can be asked for");
+    unsigned char *b = malloc((size_t)count + 1);
+    if (!nv_plat_random(b, count)) { free(b); nv_panic("the system gave no random bytes for a secret"); }
+    return b;
+}
+NvArray *nv_crypto_random_bytes(int64_t count) {
+    unsigned char *b = random_bytes(count);
+    NvArray *a = nv_array_new(count, &nv_desc_int);
+    for (int64_t i = 0; i < count; i++) nv_array_push(a, b[i]);
+    free(b);
+    return a;
+}
+NvStr *nv_crypto_random_token(int64_t count) { unsigned char *b = random_bytes(count); NvStr *s = b64url(b, count); free(b); return s; }
+NvStr *nv_crypto_random_hex(int64_t count) {
+    unsigned char *b = random_bytes(count); char *h = malloc((size_t)count * 2 + 1);
+    for (int64_t i = 0; i < count; i++) snprintf(h + 2 * i, 3, "%02x", b[i]);
+    NvStr *s = nv_str_new(h, count * 2); free(b); free(h);
+    return s;
+}
+
+/* RSA signatures are checked with numbers of up to 8192 bits: 32-bit limbs, the least first. The key and
+   the signature are public, so nothing here needs to take the same time for every value. */
+#define RSA_LIMBS 256
+typedef struct { uint32_t v[RSA_LIMBS]; int n; } Big;       /* n limbs are in use, the same for every number of one check */
+
+static void big_from(Big *x, const unsigned char *bytes, int64_t count, int limbs) {
+    memset(x, 0, sizeof *x); x->n = limbs;
+    for (int64_t i = 0; i < count; i++) x->v[i / 4] |= (uint32_t)bytes[count - 1 - i] << (8 * (i % 4));
+}
+static int big_cmp(const Big *a, const Big *b) {
+    for (int i = a->n - 1; i >= 0; i--) if (a->v[i] != b->v[i]) return a->v[i] < b->v[i] ? -1 : 1;
+    return 0;
+}
+static void big_sub(Big *a, const Big *b) {
+    uint64_t borrow = 0;
+    for (int i = 0; i < a->n; i++) { uint64_t d = (uint64_t)a->v[i] - b->v[i] - borrow; a->v[i] = (uint32_t)d; borrow = d >> 63; }
+}
+/* r = a * b mod m, for a and b below m: one bit of b at a time, doubling what there is and adding a. */
+static void big_mulmod(Big *r, const Big *a, const Big *b, const Big *m) {
+    Big acc; memset(&acc, 0, sizeof acc); acc.n = m->n;
+    for (int bit = m->n * 32 - 1; bit >= 0; bit--) {
+        uint32_t carry = 0;
+        for (int i = 0; i < acc.n; i++) { uint32_t top = acc.v[i] >> 31; acc.v[i] = acc.v[i] << 1 | carry; carry = top; }
+        if (carry || big_cmp(&acc, m) >= 0) big_sub(&acc, m);
+        if (b->v[bit / 32] >> (bit % 32) & 1) {
+            uint64_t c = 0;
+            for (int i = 0; i < acc.n; i++) { c += (uint64_t)acc.v[i] + a->v[i]; acc.v[i] = (uint32_t)c; c >>= 32; }
+            if (c || big_cmp(&acc, m) >= 0) big_sub(&acc, m);
+        }
+    }
+    *r = acc;
+}
+
+/* All of a Base64 text as bytes (malloc'd), or NULL if it is not Base64. */
+static unsigned char *b64_all(NvStr *s, int64_t *count) {
+    unsigned char *out = malloc((size_t)s->len + 1);
+    *count = b64_bytes(s, out, s->len);
+    if (*count < 0) { free(out); return NULL; }
+    return out;
+}
+
+/* RS256, which is RSASSA-PKCS1-v1_5 with SHA-256 (RFC 8017, 8.2.2): the signature to the power of the
+   exponent must be the whole padded hash, byte for byte, which is built here and compared; nothing of
+   what the signature gives is read as a structure, which is where such checks have gone wrong. */
+bool nv_crypto_rsa_verify_sha256(NvStr *modulus, NvStr *exponent, NvStr *message, NvStr *signature) {
+    static const unsigned char INFO[19] = { 0x30,0x31,0x30,0x0d,0x06,0x09,0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x01,0x05,0x00,0x04,0x20 };
+    int64_t nn, en, sn; bool ok = false;
+    unsigned char *nb = b64_all(modulus, &nn), *eb = b64_all(exponent, &en), *sb = b64_all(signature, &sn);
+    const unsigned char *np = nb; const unsigned char *ep = eb;
+    if (nb) while (nn > 0 && *np == 0) { np++; nn--; }          /* a number may be written with zeros in front */
+    if (eb) while (en > 0 && *ep == 0) { ep++; en--; }
+    /* A key of 2048 to 8192 bits, an odd exponent of at least 3 that fits 64 bits, a signature as long as the key. */
+    if (nb && eb && sb && nn >= 256 && nn <= RSA_LIMBS * 4 && (np[0] & 0x80 || nn > 256) && (np[nn - 1] & 1)
+        && en >= 1 && en <= 8 && (ep[en - 1] & 1) && !(en == 1 && ep[0] < 3) && sn == nn) {
+        int limbs = (int)((nn + 3) / 4);
+        Big *m = malloc(sizeof(Big)), *s = malloc(sizeof(Big)), *r = malloc(sizeof(Big));
+        big_from(m, np, nn, limbs); big_from(s, sb, sn, limbs);
+        if (big_cmp(s, m) < 0) {
+            uint64_t e = 0; for (int64_t i = 0; i < en; i++) e = e << 8 | ep[i];
+            int top = 63; while (!(e >> top & 1)) top--;
+            *r = *s;
+            for (int bit = top - 1; bit >= 0; bit--) {
+                big_mulmod(r, r, r, m);
+                if (e >> bit & 1) big_mulmod(r, r, s, m);
+            }
+            unsigned char *want = malloc((size_t)nn), *got = malloc((size_t)nn);
+            memset(want, 0xff, (size_t)nn); want[0] = 0; want[1] = 1; want[nn - 52] = 0;
+            memcpy(want + nn - 51, INFO, 19);
+            sha256((const unsigned char *)message->data, (size_t)message->len, want + nn - 32);
+            for (int64_t i = 0; i < nn; i++) got[nn - 1 - i] = (unsigned char)(r->v[i / 4] >> (8 * (i % 4)));
+            ok = memcmp(want, got, (size_t)nn) == 0;
+            free(want); free(got);
+        }
+        free(m); free(s); free(r);
+    }
+    free(nb); free(eb); free(sb);
+    return ok;
 }
 
 bool nv_ed25519_verify(NvStr *key, NvStr *message, NvStr *signature) {

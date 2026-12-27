@@ -1,0 +1,56 @@
+// std.value: a value whose shape is known when the program runs. The variants
+// are matched like those of any sealed class; lookups by path give T?.
+
+import std.value
+import std.json
+
+fn describe(v: Value) → str
+    match v
+        Nil: → "nothing"
+        Bool(b): → if b then "yes" else "no"
+        Int(n): → "the int {n}"
+        Float(x): → "the float {x}"
+        Str(s): → "the text '{s}'"
+        Date(text): → "the date {text}"
+        List(items): → "{len(items)} items"
+        Map(entries): → "a map of " + entries.keys().join(", ")
+
+fn main()
+    let config = Map([
+        "name": Str("demo"),
+        "server": Map(["host": Str("localhost"), "ports": List([Int(80), Int(443)]), "tls": Bool(false)]),
+        "started": Date("2026-12-27T07:32:00Z"),
+        "ratio": Float(0.5)])
+    for key in ["name", "server", "server.ports", "server.ports.1", "server.tls", "started", "ratio", "server.missing"]
+        println(key, "=", config.at(key) ?▷ describe(_) ?? "not there")
+
+    println(config.strAt("server.host") ?? "?", config.intAt("server.ports.0") ?? 0, config.intAt("name") ?? -1)
+    println(config.floatAt("ratio") ?? 0.0, config.floatAt("server.ports.0") ?? 0.0, config.boolAt("server.tls") ?? true)
+
+    // put makes the maps on the way; merged lays one value over another.
+    println(config.put("server.limits.max", Int(10)), config.put("name.x", Nil))
+    let over = Map(["server": Map(["host": Str("example.com"), "tls": Bool(true)]), "debug": Bool(true)])
+    let both = config.merged(over)
+    println(both.at("server")!.toJson())
+    println(config.strAt("server.host") ?? "?", both.boolAt("debug") ?? false)
+
+    // Equal when they hold the same, whatever the order of a map's keys.
+    println(Map(["a": Int(1), "b": List([Nil])]) == Map(["b": List([Nil]), "a": Int(1)]), config.at("ratio") == Float(0.5), config.at("ratio") == Int(0))
+    println(["x": [1, 2]] == ["x": [1, 2]], ["x": 1] == ["x": 2], ["x": 1] == ["y": 1])
+
+    println(Str("plain").text(), Float(2.0).text(), List([Str("a\tb"), Nil]).text())
+    println(Map(["k": List([Int(1), Map([:])]), "s": Str("q\"")]).toJson(indent: 2))
+    println(Map(["a.b": Map(["c": Int(1)])]).intAt("\"a.b\".c") ?? 0)
+
+    // JSON read straight into a Value, in one pass.
+    let text = r"""{"name": "blåbær \u00e9\ud83d\ude00 \"q\" \/ \n", "n": [1, -2, 3.5, 1e3, 9223372036854775808, -0],
+        "deep": {"a": {"b": [true, false, null]}}, "empty": [{}, [], ""], "n": "last"}"""
+    let read = Json.read(text)!
+    println(read.strAt("name") ?? "?", read.at("deep.a.b.2") == Nil, read.strAt("n") ?? "?", read == Json.parse(text)!.toValue())
+    println(read.toJson())
+    let many = "[" + ", ".join(["\{\"id\": {i}, \"tags\": [\"a\", \"b{i}\"], \"ok\": {i % 2 == 0}}" for i in [0, 400[]) + "]"
+    println(many.byteLength, Json.read(many)!.intAt("399.id") ?? -1, Json.read(many)!.strAt("7.tags.1") ?? "?")
+    let wrong = ["", "[1,]", r"""{"a":}""", "[1 2]", "tru", "\"open", "1.", "-", "01", "[".repeat(600), r""" "\x" """, r""" "\ud800" """, r"""{1: 2}""", "1 2", "\"a\tb\""]
+    for bad in wrong
+        println(Json.read(bad).error() ?? "accepted")
+

@@ -4,6 +4,7 @@
  *     an environment variable   Env.of("HOME") → str?, Env.orElse(name, fallback), Env.require(name)?
  *     arguments                 args()                       → [str]
  *     run a command             run(cmd) → int (its status), capture(cmd) → str (its output)
+ *     where the program is      executablePath() → str?, cwd()
  *     leave                     exit(code)
  */
 module std.process
@@ -22,6 +23,15 @@ module std.process
 @extern(fn: "nv_process_exit")    pub fn exit(code: int)
 /** The process id. */
 @extern(fn: "nv_process_pid")     pub fn pid() → int
+/**
+ * The file this program was started from, as a whole path with links followed: what stands beside
+ * the program (its pages, its data) is found from `parentDir` of it, wherever the program is run from.
+ *
+ * nil: the system does not say.
+ * aka: exePath, currentExe, argv0, selfPath
+ */
+@since("0.2.0")
+@extern(fn: "nv_process_exe_path") pub fn executablePath() → str?
 /** The working directory. */
 @extern(fn: "nv_process_cwd")     pub fn cwd() → str
 /** Change the working directory. 0 on success. */

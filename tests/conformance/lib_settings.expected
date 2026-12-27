@@ -1,0 +1,32 @@
+["port", "verbose", "out", "copy", "wait", "server.host", "server.max-size"]
+port 8080, verbose false, out site, copy ["png", "css"], wait 1.5, host localhost, max 1024
+Ok(true)
+port 9000, verbose false, out site, copy ["png", "css"], wait 2.0, host example.com, max 1024
+Ok(false)
+Ok(true)
+port 9000, verbose true, out site, copy ["jpg", "gif"], wait 2.0, host example.com, max 4096
+Ok(["build", "pages", "-x"])
+port 80, verbose false, out public, copy ["svg"], wait 2.0, host 0.0.0.0, max 4096 false
+Ok(["-7"]) true public2 true
+      --port <int>              Port to listen on (default 8080)
+  -v, --verbose                 Say what is being done
+  -o, --out <str>               Where the pages are written (default "site")
+      --copy <list>             Kinds of file to copy as they are (default ["png", "css"])
+      --wait <float>            Seconds before a page is built again (default 1.5)
+      --server.host <str>       Name to answer to (default "localhost")
+      --server.max-size <int>   (default 1024)
+      --help                    Show this text
+
+--prot: there is no option 'prot'; did you mean 'port'?
+--port: 'port' takes an int (its default is 8080), and 'eighty' is not one
+--port needs a value
+--server: there is no option 'server'
+-x: there is no such option
+--verbose: 'verbose' takes a bool (its default is false), and 'maybe' is not one
+--wait: 'wait' takes a float (its default is 1.5), and 'soon' is not one
+--server.host.name: there is no option 'server.host.name'
+site.toml: there is no option 'server.hots'; did you mean 'server.host'?
+site.toml: 'copy' takes a list (its default is ["png", "css"]), not the str "png"
+site.toml: toml: line 1: a value is missing
+SITE_PORT: 'port' takes an int (its default is 8080), and 'http' is not one
+port 80, verbose true, out public2, copy ["svg"], wait 2.0, host 0.0.0.0, max 4096

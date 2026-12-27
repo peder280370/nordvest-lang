@@ -1,4 +1,4 @@
-// std.crypto: checking an Ed25519 signature, and SHA-512 of std.hash.
+// std.crypto: checking an Ed25519 signature, a keyed hash, secrets, an RSA signature; and SHA-512 of std.hash.
 import std.crypto
 import std.hash
 
@@ -13,3 +13,22 @@ fn main()
     print(Ed25519.verify("", "r", ""))
     print(sha512("").size())
     print(sha512("abc")[0, 15])
+
+    // HMAC-SHA256: the second test of RFC 4231, and a key longer than a block, which is hashed first.
+    println(Hmac.sha256("Jefe", "what do ya want for nothing?"))
+    println(Hmac.sha256Url("Jefe", "what do ya want for nothing?"))
+    println(Hmac.sha256("k".repeat(131), "Test Using Larger Than Block-Size Key - Hash Key First"))
+    let cookie = "user=7"
+    let secret = Secret.token()
+    let mac = Hmac.sha256Url(secret, cookie)
+    println(Hmac.verify(secret, cookie, mac), Hmac.verify(secret, "user=8", mac), Hmac.verify(Secret.token(), cookie, mac))
+
+    // Secrets: never twice the same, and compared without telling where they differ.
+    println(secret.length, Secret.hex().length, Secret.bytes(16).length, Secret.token() == Secret.token())
+    println(Secret.same("abc", "abc"), Secret.same("abc", "abd"), Secret.same("abc", "ab"), Secret.same("", ""))
+
+    // RS256: a signature that openssl made with a key of 2048 bits, over the two first parts of a token.
+    let n = "pt1eApphYWe1FA2BrELvik1ka2VztcRxnLQqeUI4syTZ8WotEZRD250zhWbgQ2-NDaOSFhpO9HXlWwTBNK9VohwYqeDb2AiVJxBBG-V_wAgm5yGFhIS_U0mCcHs7cEu_CcXAF0P42S7HI_byLGVOfs_j4Usmu07e4GeIZehgwGCHf8NR2ZHAtmxu3xQ5ud4cXUEp3h0WnRThyYX-l5im2TtmwdbDdza_5S6_vzzLgo2OaofnEEiCswu-WYpQixmDiI7eQmhxL66F20uBjKyAeGax_t3xcxcF2Inj53sKT8FGQM4v4sah9cEGMARzDhXjShPejISUajArZ7TggFO8AQ"
+    let rs = "nGhEKrwTg6k2O7zxxueRy7ZQL4cx_x8XuupwNuKPALDVuWVW6sznHDCS6HgZgN2dlAUTFfahrBgG8bxQk8x70X-S4vCWLoS4qyAq-wFj7k3g73nf_GjH7_onZOspZ0Ot4WrN_oKm9XUqR7q_wX76l2KzLsS_1H26spxzBjRz3nuyPT4qyG5jPzHlvjKi4Ldu0pgvbWDGvHFHwK9QYUDjqNtatGJWudBu5mV07O0qLlOhPrt87R4JxyYGpkF1Vt0xb-t_sqeh6S-iIbNf7nsF9yf8mgvWCuLwNbklwScCR_HbTOKL62Q2NYoJBPtAlocO-lRZjPvhxbbfgntZVUdt-g"
+    println(Rsa.verifySha256(n, "AQAB", "header.payload", rs), Rsa.verifySha256(n, "AQAB", "header.payloae", rs))
+    println(Rsa.verifySha256(n, "Aw", "header.payload", rs), Rsa.verifySha256(rs, "AQAB", "header.payload", n), Rsa.verifySha256("", "", "", ""))

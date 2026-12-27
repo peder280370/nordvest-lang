@@ -1,0 +1,40 @@
+// Expression (std.template): an expression as data. It is written as in the
+// language and reads nothing but the value it is given.
+
+import std.template
+import std.value
+
+fn main()
+    let order = Map([
+        "customer": Map(["name": Str("Ada Lovelace"), "member": Bool(true), "since": Date("2019-03-01")]),
+        "lines": List([
+            Map(["sku": Str("A-1"), "price": Float(12.5), "count": Int(4)]),
+            Map(["sku": Str("B-7"), "price": Float(99.0), "count": Int(1)]),
+            Map(["sku": Str("A-9"), "price": Float(3.0), "count": Int(10)])]),
+        "coupon": Nil, "country": Str("DK")])
+    let texts = [
+        "customer.name", "customer.name.split(\" \")[1].upper()", "lines.length", "lines[1].sku", "lines.map(l → l.price * l.count)",
+        "lines.map(l → l.price * l.count).sum() ≥ 150", "lines.filter(l → l.sku.startsWith(\"A\")).map(l → l.sku).join(\"+\")",
+        "lines.sortedBy(l → l.price).first.sku", "lines.any(l → l.count > 5) ∧ ¬lines.all(l → l.count > 5)", "lines.groupBy(l → l.sku.slice(0, 1)).keys",
+        "coupon ?? \"none\"", "coupon?.code ?? customer.name.length", "country ∈ [\"DK\", \"NO\", \"SE\"]", "country !in [\"DK\"] || customer.member",
+        "if customer.member then 0.9 else 1.0", "customer.since < \"2020-01-01\"", "1 + 2 * 3 ^ 2", "-2 ^ 2", "(1 + 2) * 3 / 4", "7 ÷ 2", "7 div 2 + 7 % 2",
+        "2 ^ -1", "10 - 4 - 3", "\"n=\" + 3 + [1] + [2]", "[1, 2, 3].reversed()", "[\"a\": 1, \"b\": [true, nil]]", "[:].isEmpty", "[0, 4[",
+        "lines.count(l → l.price > 5)", "lines.find(l → l.count == 1).sku", "lines.find(l → l.count == 99)", "3.7.round() + 3.2.ceil() + (0 - 3.5).abs()",
+        "1 == 1.0", "\"abc\".truncate(2)", "customer.name ▷ len", "lines ▷ _.length * 2", "json(lines[0])", "price(lines[2])", "lines[9]", "nil == coupon"]
+    for text in texts
+        match Expression.parse(text)
+            Err(m): println("{text}  ✗  {m}")
+            Ok(e):
+                e.helper("price", args → Float((args[0].floatAt("price") ?? 0.0) * (args[0].floatAt("count") ?? 0.0)))
+                match e.eval(order)
+                    Ok(v): println("{text}  ⇒  {v.toJson()}")
+                    Err(m): println("{text}  ✗  {m}")
+
+    // A rule kept as data decides without being code.
+    let rule = Expression.parse("customer.member ∧ lines.map(l → l.price * l.count).sum() > 100 ∧ country ∈ free")!
+    println(rule.test(order.merged(Map(["free": List([Str("DK")])]))), rule.test(order.merged(Map(["free": List([])]))))
+
+    for text in ["1 +", "(1", "a..b", "x.map(y →)", "[1, 2", "'open", "1 2", "if a then b", "lines.sum(1)", "customer.name * 2", "customer.nope()", "x → 1"]
+        match Expression.parse(text)
+            Err(m): println("{text}  ✗  {m}")
+            Ok(e): println("{text}  ✗✗  {e.eval(order).error() ?? "accepted"}")

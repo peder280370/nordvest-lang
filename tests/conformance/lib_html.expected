@@ -1,0 +1,191 @@
+html en ["head", "body"] ["wide", "dark"]
+Fish & Chips — menu
+["meta", "title", "style", "script"]
+if (a < b && c > d) { document.write("<p>not a tag</p>") }
+["Fresh every day", "Café open 9–17, 5 < 7 & AT&T &unknown; €4 ☺", "last
+
+
+trailing"]
+Cod /cod?size=1&sort=2 -
+Plaice /plaice It's "fresh"
+No link - -
+3 1 1 top
+["th=Day,th=Open", "td=Mon,td=9", "td=Tue,td=10"]
+["type+checked+disabled", "value", "selected"] ["One", "Two"] false
+<b>not bold</b> & so on | A fish | ["circle", "rect"]
+  kept
+    as is
+["last
+
+
+trailing"]
+---
+Menu
+Fresh every day
+Café open 9–17, 5 < 7 & AT&T &unknown; €4 ☺
+Cod
+Plaice
+No link
+Day
+Open
+Mon
+9
+Tue
+10
+One
+Two
+<b>not bold</b> & so on
+kept
+as is
+last trailing
+---
+<ul class="menu">
+    <li class="item hot"><a href="/cod?size=1&amp;sort=2">Cod</a>
+    </li><li class="item"><a href="/plaice" title="It's &quot;fresh&quot;">Plaice</a>
+    </li><li class="item"><a>No link</a><br>
+  </li></ul>
+<table>
+  <tbody>
+    <tr>
+      <th>Day</th>
+      <th>Open
+    </th>
+    </tr>
+    <tr>
+      <td>Mon</td>
+      <td>9
+    </td>
+    </tr>
+    <tr>
+      <td>Tue</td>
+      <td>10
+  </td>
+    </tr>
+  </tbody>
+</table>
+<input type="checkbox" checked disabled><select><option value="1">One</option><option selected>Two</option></select>
+  <textarea>&lt;b&gt;not bold&lt;/b&gt; &amp; so on</textarea>
+---
+true true true
+<li>a<li>b   ⇒   <li>a</li><li>b</li>
+<p>one<div>two</div>three   ⇒   <p>one</p><div>two</div>three
+<b>bold <i>both</b> italic?</i>   ⇒   <b>bold <i>both</i></b><i> italic?</i>
+a < b and <3   ⇒   a &lt; b and &lt;3
+<a href=x>unclosed   ⇒   <a href="x">unclosed</a>
+</p>stray   ⇒   <p></p>stray
+<dl><dt>t<dd>d<dt>t2   ⇒   <dl><dt>t</dt><dd>d</dd><dt>t2</dt></dl>
+<p>a<table><tr><td><p>b</table>c   ⇒   <p>a</p><table><tbody><tr><td><p>b</p></td></tr></tbody></table>c
+<br/><hr><div/>x   ⇒   <br><hr><div>x</div>
+<!-- open   ⇒   <!-- open-->
+<a b='c   ⇒   
+<SCRIPT>1<2</script >x   ⇒   <script>1<2</script>x
+<div   ⇒   
+<p>x</p>&copy   ⇒   <p>x</p>©
+<?php echo 1 ?>y   ⇒   <!--?php echo 1 ?-->y
+<td>alone   ⇒   <td>alone</td>
+<h1>a<h2>b   ⇒   <h1>a</h1><h2>b</h2>
+<html><head></head><body></body></html> <html><head></head><body>just text</body></html> <html><head></head><body id="b"><p>x</p></body></html>
+<html><head><title>t</title><link rel="x"></head><body><p>p</p><meta name="late"></body></html>
+<!DOCTYPE html>
+<html lang="da">
+  <head>
+    <title>Blåbær &amp; fløde</title>
+  </head>
+  <body><ul class="tags">
+      <li>a&amp;b</li>
+      <li>&lt;c&gt;</li>
+      <li>d"e</li>
+    </ul><input disabled value="a &quot;b&quot;"></body>
+</html>
+
+&lt;a href=&quot;x&quot;&gt;&#39;q&#39; &amp; co&lt;/a&gt; true
+<b><i>x</b>y</i>   ⇒   <b><i>x</i></b><i>y</i>
+<a>1<p>2</a>3</p>   ⇒   <a>1</a><p><a>2</a>3</p>
+<b>1<p>2</b>3</p>   ⇒   <b>1</b><p><b>2</b>3</p>
+<i>one<p>two<p>three</i>four   ⇒   <i>one<p>two</p></i><p><i>three</i>four</p>
+<a href=1>x<a href=2>y   ⇒   <a href="1">x</a><a href="2">y</a>
+<b><b><b><b>x</b></b></b></b>y   ⇒   <b><b><b><b>x</b></b></b></b>y
+<div><a><b><u><i><code><div></a>   ⇒   <div><a><b><u><i><code></code></i></u></b></a><u><i><code><div><a></a></div></code></i></u></div>
+<nobr>1<nobr>2   ⇒   <nobr>1</nobr><nobr>2</nobr>
+<font><p>hello<b>cruel</font>world   ⇒   <font></font><p><font>hello<b>cruel</b></font><b>world</b></p>
+<p>a<ul><li>b<li>c</ul>d   ⇒   <p>a</p><ul><li>b</li><li>c</li></ul>d
+<ul><li>a<ul><li>b</ul><li>c</ul>   ⇒   <ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>
+</br>x   ⇒   <br>x
+<form><div></form><span>y</span></div>   ⇒   <form><div><span>y</span></div></form>
+<form>a<form>b   ⇒   <form>ab</form>
+<button>a<button>b   ⇒   <button>a</button><button>b</button>
+<select><option>a<option>b<optgroup><option>c<hr><option>d</select>e   ⇒   <select><option>a</option><option>b</option><optgroup><option>c</option></optgroup><hr><option>d</option></select>e
+<ruby>a<rt>b<rp>c</ruby>   ⇒   <ruby>a<rt>b</rt><rp>c</rp></ruby>
+<pre>
+kept</pre><textarea>
+
+two</textarea>   ⇒   <pre>kept</pre><textarea>
+
+two</textarea>
+<plaintext><b>no</b> more tags   ⇒   <plaintext><b>no</b> more tags</plaintext>
+<table><td>a<td>b<tr><td>c</table>   ⇒   <table><tbody><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></tbody></table>
+<table><col><tr><th>h</table>   ⇒   <table><colgroup><col></colgroup><tbody><tr><th>h</th></tr></tbody></table>
+<table>text<tr><td>cell</table>   ⇒   text<table><tbody><tr><td>cell</td></tr></tbody></table>
+<table><b><tr><td>aaa</td></tr>bbb</table>ccc   ⇒   <b></b><b>bbb</b><table><tbody><tr><td>aaa</td></tr></tbody></table><b>ccc</b>
+<table><tr><td><table><tr><td>in</table>out</table>   ⇒   <table><tbody><tr><td><table><tbody><tr><td>in</td></tr></tbody></table>out</td></tr></tbody></table>
+<table><caption>c<tr><td>d</table>   ⇒   <table><caption>c</caption><tbody><tr><td>d</td></tr></tbody></table>
+<table><tr>x<td>y</td>z</tr></table>   ⇒   xz<table><tbody><tr><td>y</td></tr></tbody></table>
+<table><input type=hidden><input><style>td {}</style></table>   ⇒   <input><table><input type="hidden"><style>td {}</style></table>
+<table><td></table><table>   ⇒   <table><tbody><tr><td></td></tr></tbody></table><table></table>
+<!--a--!>b   ⇒   <!--a-->b
+<!-->c   ⇒   <!---->c
+<!--d--   ⇒   <!--d-->
+</>e   ⇒   e
+</ f>g   ⇒   <!-- f-->g
+<!x>h   ⇒   <!--x-->h
+a <1 b   ⇒   a &lt;1 b
+<div a=1 a=2 B=3>   ⇒   <div a="1" b="3"></div>
+<p/>x   ⇒   <p>x</p>
+<br></br>   ⇒   <br><br>
+&amp &lt;&gt &copy; &copy &copyx &notit; &notin; &#65;&#x42 &#0; &#128; &#xD800; &#x110000; &bogus; &   ⇒   &amp; &lt;&gt; © © ©x ¬it; ∉ AB � € � � &amp;bogus; &amp;
+<a href='?a=1&copy=2&reg;'>l</a>   ⇒   <a href="?a=1&amp;copy=2®">l</a>
+<svg viewbox='0 0 1 1'><clippath/><foreignobject><p>html</p></foreignobject><path d=M0/></svg>after   ⇒   <svg viewBox="0 0 1 1"><clipPath></clipPath><foreignObject><p>html</p></foreignObject><path d="M0/"></path></svg>after
+<svg><b>out</b>   ⇒   <svg></svg><b>out</b>
+<math><mi>x</mi><annotation-xml encoding=text/html><p>y</annotation-xml></math>   ⇒   <math><mi>x</mi><annotation-xml encoding="text/html"><p>y</p></annotation-xml></math>
+<svg><![CDATA[a<b]]></svg><![CDATA[c]]>   ⇒   <svg>a&lt;b</svg><!--[CDATA[c]]-->
+<template><tr><td>cell</td></tr><div>x</div></template>   ⇒   <template><tr><td>cell</td></tr><div>x</div></template>
+<template><li>a<template><td>b</template></template>   ⇒   <template><li>a<template><td>b</td></template></li></template>
+["http://www.w3.org/2000/svg", "http://www.w3.org/1998/Math/MathML"] http://www.w3.org/2000/svg true
+<!-- before --><!DOCTYPE html><html lang=en><!-- in --><title>t</title></head> <p>x</body><!-- after --></html><!-- last -->   ⇒   <!-- before --><!DOCTYPE html><html lang="en"><!-- in --><head><title>t</title></head> <body><p>x</p></body><!-- after --></html><!-- last -->
+<head></head><meta name=late>text   ⇒   <html><head><meta name="late"></head><body>text</body></html>
+<html a=1><body b=2><html a=9 c=3><body b=9 d=4>   ⇒   <html a="1" c="3"><head></head><body b="2" d="4"></body></html>
+<p>x</p></body></html><p>y   ⇒   <html><head></head><body><p>x</p><p>y</p></body></html>
+ <!DOCTYPE html> 
+<title>t</title> 
+ body   ⇒   <!DOCTYPE html><html><head><title>t</title> 
+ </head><body>body</body></html>
+<noscript><meta><p>in body</noscript>   ⇒   <html><head><noscript><meta></noscript></head><body><p>in body</p></body></html>
+<script><!--<script>x</script>--></script><p>   ⇒   <html><head><script><!--<script>x</script>--></script></head><body><p></p></body></html>
+<title>a</title><title>b</title></head><title>c</title>   ⇒   <html><head><title>a</title><title>b</title><title>c</title></head><body></body></html>
+<frameset cols=1><frame src=a><noframes>none</noframes></frameset>   ⇒   <html><head></head><frameset cols="1"><frame src="a"><noframes>none</noframes></frameset></html>
+<p>shown</p><frameset><frame>   ⇒   <html><head></head><body><p>shown</p></body></html>
+<div></div><frameset><frame>   ⇒   <html><head></head><frameset><frame></frameset></html>
+<p><table></table>   ⇒   <html><head></head><body><p><table></table></p></body></html>
+<!DOCTYPE html><p><table></table>   ⇒   <!DOCTYPE html><html><head></head><body><p></p><table></table></body></html>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN"><p><table></table>   ⇒   <!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN"><html><head></head><body><p><table></table></p></body></html>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd"><p><table></table>   ⇒   <!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd"><html><head></head><body><p></p><table></table></body></html>
+<td>1<td>2 in nothing   ⇒   <td>1</td><td>2</td>
+<td>1<td>2 in tr   ⇒   <td>1</td><td>2</td>
+<td>1<td>2 in table   ⇒   <tbody><tr><td>1</td><td>2</td></tr></tbody>
+<td>1<td>2 in div   ⇒   12
+<tr><td>x in tbody   ⇒   <tr><td>x</td></tr>
+<col><col> in colgroup   ⇒   <col><col>
+<b>x</b>&amp; in title   ⇒   &lt;b&gt;x&lt;/b&gt;&amp;
+<b>x</b>&amp; in script   ⇒   &lt;b&gt;x&lt;/b&gt;&amp;amp;
+<option>a<option>b<input> in select   ⇒   <option>a</option><option>b</option>
+<title>t</title><p>x in html   ⇒   <head><title>t</title></head><body><p>x</p></body>
+<circle/><foreignObject><p>h</foreignObject> in svg   ⇒   <circle></circle><foreignObject><p>h</p></foreignObject>
+<mi>x</mi><b>out</b> in math   ⇒   <mi>x</mi><b>out</b>
+</tr>text<td>cell in tr   ⇒   text<td>cell</td>
+[true, true, true]
+UTF-8   ⇒   blåbær ∀ 😀
+windows-1252, unsaid   ⇒   blåbær
+ISO 8859-1, said   ⇒   Ã©
+UTF-16   ⇒   høj ∀
+broken UTF-8, said   ⇒   �é
+html: the page is in euc-kr, an encoding that is not read html: the page is in Big5, an encoding that is not read html: cannot read nowhere.html

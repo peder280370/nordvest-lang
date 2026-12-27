@@ -159,7 +159,7 @@ private fun Elaborator.ident(e: IdentExpr, expected: Ty?): X {
         if (self != null) return member(XLocal(self), name, e.span)
     }
     (expected?.head() as? TEnum)?.let { en -> val i = en.info.cases.indexOf(name); if (i >= 0) return XInt(i.toLong(), en) }
-    globals[name]?.let { return XGlobal(it) }
+    globals[name]?.let { return XGlobal(read(it)) }
     fns[name]?.let { recordUse(e.span, name, it); return fnRef(it, e.span) }
     enumCases[name]?.let { list ->
         if (list.size > 1) throw ElabError("'$name' is a case of ${list.joinToString(" and ") { it.name }}; write the enum name in front", e.span, code = "ambiguous-name")
@@ -389,6 +389,9 @@ private fun Elaborator.binaryExpr(e: BinaryExpr, expected: Ty?): X {
             }
             if (e.op == BinaryOp.PIPELINE) return into(l, expected)
             // `a ?▷ f(_)`: nil passes by; a value goes into f, and what f gives is the result (a `T?` either way).
+            // A Result is not passed by `?▷`: say how its value is reached.
+            if (l.ty.head() is TResult) throw ElabError("the left side of `?▷` is a ${l.ty.zonk().show()}, which is never nil: take its value first, " +
+                "with `let v = r ?? → …` (leave when it failed), `r?` in a function that returns a Result, or a `match` on `Ok` and `Err`", e.left.span)
             if (l.ty.head() !is TNullable) throw ElabError("the left side of `?▷` is ${l.ty.zonk().show()}, which is never nil: write `▷`", e.left.span,
                 code = "may-be-nil".takeIf { false })
             return safeNavOf(l) { into(it, null) }
@@ -576,7 +579,12 @@ private fun Elaborator.coalesce(e: BinaryExpr, expected: Ty?): X {
     }
 }
 
-internal fun Elaborator.safeNav(recv: Expr, access: (X) -> X): X = safeNavOf(expr(recv, null), access)
+internal fun Elaborator.safeNav(recv: Expr, access: (X) -> X): X {
+    val r = expr(recv, null)
+    // `f()?.name` reads as `?.`, never as `?` and then a member: say what to write for the second.
+    if (r.ty.head() is TResult) err("`?.` needs a nullable value, and this is a ${r.ty.zonk().show()}: to pass its error on to the caller and use the value, put the `?` inside brackets, as in `(f()?).name`", recv.span)
+    return safeNavOf(r, access)
+}
 
 internal fun Elaborator.safeNavOf(r: X, access: (X) -> X): X {
     val inner = (r.ty.head() as? TNullable)?.inner ?: return access(r)

@@ -4,9 +4,9 @@ What runs today, feature by feature. Each row names the program in [`tests/confo
 
 | | Passing | Run by |
 |---|---|---|
-| Conformance programs | 154 of 154 | `tests/conformance/run.sh` |
-| Unit tests | 1352 | `./gradlew build` |
-| Examples | 29 of 29 | `examples/run.sh` |
+| Conformance programs | 169 of 169 | `tests/conformance/run.sh` |
+| Unit tests | 1397 | `./gradlew build` |
+| Examples | 30 of 30 | `examples/run.sh` |
 
 Last measured on 2026-12-27, on macOS arm64 with Apple Clang 21. [Platforms](#platforms) says what has run elsewhere. These counts are kept here and nowhere else.
 
@@ -29,6 +29,7 @@ To update this page, run `tests/conformance/run.sh`, change the rows whose resul
 |---|---|---|
 | ok | let / var, int, float, bool, str | `var_float` |
 | ok | Top-level let | `var_top_level_let` |
+| ok | The order top-level lets are set in<br>Each after the ones its initialiser reads, itself or through the functions it reaches, wherever in the file each is written (as in Go); among those that are ready, in the order written. Two that need each other first are the error `initialisation-cycle`. | `var_init_order` |
 | ok | String interpolation, format specifiers | `str_concat_eq`, `str_format_spec` |
 | ok | + - \* / ÷ % and bitwise & \| ⊕ << >><br>>> keeps the sign. Shifts bind tighter than & and \|. | `ops_intdiv_bitwise` |
 | ok | ∧ ∨ ¬ and comparisons | `ops_logic_unicode` |
@@ -143,6 +144,7 @@ Every contract clause is left out of a release build, and the contract words are
 | ok | Matrix literals | `arr_matrix` |
 | ok | sort() in place and sorted(): ints by an in-place radix sort, the rest by merge sort | `arr_sort` |
 | ok | Maps | `map_literal_index` |
+| ok | Two maps are equal when they hold the same keys with equal values, in whatever order they were put | `lib_value` |
 | ok | A comprehension that builds a map, `[k: v for …]`, and a filter after each `for` of a comprehension | `coll_building` |
 | ok | pushAll, chunked, groupBy, minBy, maxBy; setAll, copy, mapValues on a map | `coll_building` |
 
@@ -150,7 +152,7 @@ Every contract clause is left out of a release build, and the contract words are
 
 | | Feature | Program |
 |---|---|---|
-| ok | Concatenation, ==, length, methods | `str_upper`, `str_contains` |
+| ok | Concatenation, ==, length, methods<br>`removePrefix` and `removeSuffix` take a beginning or an end away once, and give the string as it is where it has none | `str_upper`, `str_contains`, `str_remove_prefix` |
 | ok | Closed slice s[i, j]<br>`{` in a string always starts interpolation. Write `\{` for a brace, or use a raw string. An empty `{}` is a parse error. | `str_slice_closed` |
 | ok | A quantifier in an interpolation, with a format after it: `"{∑ x ∈ xs: x:5}"`<br>A method named without its brackets in an interpolation or as an argument of print is the error method-not-called, with the fix. | `str_interp_quantifier` |
 
@@ -268,21 +270,38 @@ Library modules are Nordvest source in stdlib/std/, shipped inside the compiler 
 
 | | |
 |---|---|
-| Modules | core, string, math, collections, iter, fmt, io, fs, process, time, rand, hash, json, regex, log, test, concurrent, encoding, bytes, stats, csv, crypto |
-| Classes | File, Path, Duration, Instant, Regex, Match, Json, Logger, Env, Stack, Queue, Set, BitSet, Mutex, WaitGroup, Base64, Base32, Hex, Percent, Utf8, Utf16, Bytes, ByteReader, Csv, CsvReader, CsvWriter, CsvTable, Histogram, Ed25519 |
+| Modules | core, string, math, collections, iter, fmt, io, fs, process, time, rand, hash, json, regex, log, test, concurrent, encoding, bytes, stats, csv, crypto, value, mime, toml, template, xml, html |
+| Classes | File, Path, Duration, Instant, Regex, Match, Json, Logger, Env, Stack, Queue, Set, BitSet, Mutex, WaitGroup, Base64, Base32, Hex, Percent, Utf8, Utf16, Charset, Bytes, ByteReader, Csv, CsvReader, CsvWriter, CsvTable, Histogram, Ed25519, Scanner, Value, Mime, MediaType, Toml, Settings, Template, Templates, Expression, Xml, Node, XmlReader, XmlWriter, Selector, Html |
 
 | | Feature | Program |
 |---|---|---|
-| ok | std.encoding<br>Base64 (both alphabets), Base32, hex, percent-encoding, UTF-8 and UTF-16. A byte is an int in [0, 255] and binary data a [int]; encoders require that, decoders return a Result. | `lib_encoding` |
+| ok | std.encoding<br>Base64 (both alphabets), Base32, hex, percent-encoding, UTF-8 and UTF-16. A byte is an int in [0, 255] and binary data a [int]; encoders require that, decoders return a Result. `Charset.decode(bytes, name)` reads UTF-8, UTF-16 in either order and windows-1252 (ISO 8859-1, ASCII) by the names the web gives them, and `Charset.marked` says what a byte order mark says; `lib_xml` and `lib_html` read files through it. | `lib_encoding` |
 | ok | std.bytes<br>Bytes: a buffer that grows, with integers of 1 to 8 bytes in either byte order, slices and search. ByteReader reads one from the front and gives nil when too few bytes are left. | `lib_bytes` |
 | ok | std.stats<br>mean, median, percentile, variance and stddev (sample and population), covariance, correlation, histogram, over [float]. Too little data is a broken `requires`. | `lib_stats` |
-| ok | std.crypto<br>Ed25519.verify(key, message, signature) and verifyBytes: is this what the holder of the key signed (RFC 8032; key and signature in Base64). Verification only. sha512 in std.hash. Held against the JDK's Ed25519 and SHA-512 by the unit tests. | `lib_crypto` |
+| ok | std.crypto<br>`Hmac.sha256`, `sha256Url` and `verify`: HMAC-SHA256, the keyed hash of a signed cookie and of `HS256`. `Secret.token`, `hex` and `bytes`: random values from the system's source, fit for secrets; `Secret.same` compares two in a time that does not tell where they differ. `Ed25519.verify` and `verifyBytes` (RFC 8032; key and signature in Base64). `Rsa.verifySha256`: `RS256` with the modulus and exponent of a JWK, keys of 2048 to 8192 bits, some 3 ms a check at 2048. Signatures are checked only, and nothing encrypts. sha512 in std.hash. Held against the JDK's HMAC, SHA-256, SHA-512, RSA and Ed25519 by the unit tests. | `lib_crypto` |
 | ok | std.csv<br>RFC 4180: quoted fields with separators, quotes and line breaks; a separator of choice; a table with a header row; a reader and a writer a row at a time. Text in memory only, not a file stream. | `lib_csv` |
+| ok | Scanner in std.string<br>Reads a text from front to back by byte offset: peek, take, word, span, upTo, until, through, line and column. The searches are `memchr` in the runtime, so a parser pays for a text once and not once for each character it indexes; the line is counted on from where it was asked last. What the parsers below are written with. | `lib_scanner` |
+| ok | std.value<br>Value: nil, bool, int, float, str, date, list and map as one sealed class, for data whose shape is known when the program runs. Lookup by path (`at("servers.0.name")`, `intAt`, `strAt`), `put`, `merged`, `toJson`. `Json.read(text)` reads JSON into one in a single pass over the text, with the line and column of what is wrong, and `Json.toValue()` is the same from a `Json`. What TOML is read into and what a template is filled from. | `lib_value` |
+| ok | std.mime<br>The media type of a file from its extension or its first bytes (`Mime.ofPath`, `sniff`, `detect`), the extensions of a type, a Content-Type read and written (`MediaType`: parameters, charset, `matches("text/*")`), and the best of what is offered against an Accept header (`Mime.negotiate`, with q values). | `lib_mime` |
+| ok | std.toml<br>TOML 1.0 read into a Value and written from one; an error names its line. Dates and times are kept as they are written. Held against the 717 cases of the toml-test suite for 1.0, and what `Toml.format` writes reads back the same. | `lib_toml` |
+| ok | Settings in std.toml: the options of a program<br>The defaults, written as TOML, are the schema: a key is an option of the kind of its default, and the comment above it its line in `usage()`. Over them are laid a file (`file`, `toml`), the environment (`env("APP")`: APP_SERVER_PORT) and the command line (`args`: `--server.port=9090`, `--port 9090`, `--verbose`, `--no-verbose`, `-v`, `--`, `--help`), each checked against the defaults, with "did you mean" for a key that is not one. Reading an option then cannot fail. | `lib_settings` |
+| ok | std.template<br>`{{ expression }}` and the tags if / else if / else, for (over a list, a map, an interval, with a filter and an else), let, include … with, extends and block; a tag alone on its line leaves no empty line. `Template.html` escapes what it writes unless it is `raw(…)`. `Templates` holds a set that include and extend each other, loaded from a directory, with helpers written in Nordvest. `strict` makes a name the data lacks an error. | `lib_template` |
+| ok | Expressions in std.template<br>Written as in Nordvest, with either spelling of each operator: arithmetic, comparison, ∧ ∨ ¬ ⇒, ∈ ∉, ??, `if then else`, ▷, indexing, intervals, list and map literals, the methods of strings, lists and maps under their own names, and lambdas for map, filter, any, all, count, find, sortedBy and groupBy. `Expression.parse(text)?.eval(data)` is one by itself: a rule or a formula kept outside the program. An expression reaches the data, those methods and the helpers it was given, and nothing else. | `lib_expression` |
+| ok | std.xml<br>`Xml.parse` gives the root as a Node (Element, Text, CData, Comment, Instruction, Doctype), which is walked (`child`, `all`, `text`, `attr`), changed and written (`toXml`, with indentation that changes no text). `XmlReader` gives a document event by event without the tree; `XmlWriter` writes one piece by piece. Well-formedness is required and an error names line and column. Namespaces are resolved: an element and an attribute have a `namespace()` and a `localName()`, `childNs`, `allNs` and `attrNs` find by them, a part taken out of a document carries the declarations it needs, and `XmlWriter` refuses a prefix that nothing declares. The entities a document declares in its doctype are expanded, to a bound, and one kept outside the document is refused. `Xml.read(path)` and `XmlReader.open(path)` read a file a piece at a time, so a document larger than memory is gone through; a file in UTF-16 or windows-1252, by its mark or its declaration, is read as well. | `lib_xml` |
+| ok | CSS selectors over a Node<br>`node.query("ul.menu > li a[href^=http]")`, `first`, and `Selector.parse` for one used many times: names, `*`, `#id`, `.class`, the six attribute tests, the four combinators, a list with commas, and :first-child, :last-child, :only-child, :nth-child, :first-of-type, :last-of-type, :empty, :root, :not and :contains. With `namespaces: ["s": uri]` a name is asked for by namespace: `s|rect`, `*|rect`, `|rect`, `[s|href]`. | `lib_xml`, `lib_html` |
+| ok | std.html<br>`Html.parse` reads a page into the tree a browser builds from it, by the rules of HTML, and never fails; `parseAll` keeps the doctype and the comments around the page, and `fragment(text, inside)` reads a piece as what an element holds. Names in lower case, attributes without quotes or values, void elements, `<p>`, `<li>`, `<td>` and their like ended by the next, `script` and `style` as written, `head` and `body` made where they are missing; formatting closed out of turn or left open is closed and opened again; rows, `tbody` and `colgroup` are put in where a table leaves them out, and what a table cannot hold goes in front of it; `<svg>` and `<math>` hold elements in their namespaces; `<template>`, pages of frames, and the old kinds of page whose table stays in its paragraph. Every named entity is read. `Html.read(path)` and `Html.decode(bytes)` find the encoding (mark, `<meta charset>`, else UTF-8 or windows-1252). The tree is the Node of std.xml. `toHtml` writes it back, `plainText` is what a reader sees, `Html.escape` and `unescape`. Held to the tree-construction tests of html5lib: `tests/html5lib/run.sh` fetches them and compares, and all 1778 cases gave the expected tree when it was last run, on 2026-12-27 (left out: the cases that need scripts to run, `selectedcontent`, and one with no input). It is not part of the build or of CI, and is to be run again after a change to `html.nv`, `xml.nv` or `Scanner`. Scripts do not run. | `lib_html` |
 | ok | std.fs: a file as bytes<br>readBytes(path) and Path(p).readBytes() give Bytes?, nil when the file cannot be opened; writeBytes(path, bytes) and Path(p).writeBytes(bytes) say whether the file was written. The whole file at once, and a Bytes holds a word for each byte, so a file takes eight times its size in memory. | `lib_file_bytes` |
 
-`encoding`, `bytes`, `stats` and `csv` are written in Nordvest with no runtime code of their own. `lib_file_path` and `lib_regex_json` exercise File, Path, Regex and Json, and `lib_bitset` exercises BitSet; `lib_autoload` uses library classes with no import. The rest is covered by the `*RuntimeTest` unit tests and by the examples.
+| ok | std.net<br>TCP over IPv4 and IPv6: `Connection.connect(host, port, timeout)`, `Listener.bind(host, port)` with `accept` and `connections()`, `read`, `readExactly`, `readText`, `readLine` (with a limit), `readAll`, `write`, `writeBytes`, `finish`, `close`, and a time limit on every wait. A failure is a `NetError` (TimedOut, Refused, UnknownHost, AddressInUse, Closed, Other). A call blocks its task. Not encrypted; no UDP; looking up a name has no time limit. | `lib_net` |
 
-Planned and not written ([roadmap](roadmap.md)); importing one is the compile error `unknown-module`, which says so: archive, bignum, debug, html, mime, net, signal, sql, template, toml, unicode, xml.
+| ok | std.url<br>`Url.parse` gives scheme, host, port, path, query, fragment and user (IPv6 in brackets; `mailto:` and its like without `//`); `resolve` works out a reference against a URL and is held to every example of RFC 3986, 5.4; `with` makes a changed copy; `segments`, `target`, `origin`, `portOrDefault`. `Query` reads and writes a query string or a form body: names more than once, `+` and `%XX`, `int`. | `lib_url` |
+| ok | std.http: the server and the router<br>`Router`: `get`, `post`, `put`, `patch`, `delete` with `:name` and `*rest` in a pattern (the route that writes more out wins), 404, 405 with `Allow`, HEAD by the GET route, `use` for middleware, `group` for a prefix with middleware of its own, `files` for a directory (each file with an `ETag`, and 304 to a browser that has it), `handle` to try it without a server. `Server`: HTTP/1.1 with keep-alive, bodies by length and in chunks, `Expect: 100-continue`, limits on head and body, a time limit on silence, a limit on connections, each connection a task; a handler that panics is a 500; `start`, `stop`, `wait`. `Request`: route parameters, query, headers, cookies, JSON as a `Value`, a form, `multipart/form-data` with files. `Response`: `text`, `html`, `json`, `redirect`, `file`, `binary`, `error`, headers and `Cookie`. Not encrypted; a body is held whole in memory; no HTTP/2, no WebSocket, no compression. | `lib_http` |
+| ok | std.http: the client<br>`Http.get`, `post` and `send`: one request on a connection of its own, redirects followed (GET after 301 to 303), a time limit, the answer a `Response`. `https:` over TLS, with `trust:` and `pin:` for a certificate of one's own making. `Server.identity` has a server answer over https. | `lib_http` |
+| ok | std.net: TLS<br>`Connection.secure(host, port)` is a connection encrypted with TLS 1.2 or 1.3 (Mbed TLS, carried with the compiler and built the first time a program encrypts, [ADR-013](decisions/ADR-013-tls.md)); `encrypt` and `encryptAs(identity)` encrypt one that is open, as client and as server; `TlsIdentity.load(certificate, key)`. The host must show a certificate for its name, in date, signed by an authority of the JDK that compiled the program or of the system's file (`SSL_CERT_FILE` names another); else the error is `Untrusted`, and says the certificate's SHA-256. `trust:` adds authorities (a file or PEM text), `pin:` accepts one certificate by its SHA-256, and nothing accepts whatever is shown. One task at a time uses an encrypted connection. No client certificates. | `lib_tls` |
+
+`encoding`, `bytes`, `stats`, `csv`, `value`, `mime`, `toml`, `template`, `xml`, `html`, `url` and `http` are written in Nordvest with no runtime code of their own (`http` is over `net`, which has); the last five read their text through `Scanner`, whose searches are runtime C. `lib_file_path` and `lib_regex_json` exercise File, Path, Regex and Json, and `lib_bitset` exercises BitSet; `lib_autoload` uses library classes with no import. The rest is covered by the `*RuntimeTest` unit tests and by the examples.
+
+Planned and not written ([roadmap](roadmap.md)); importing one is the compile error `unknown-module`, which says so: archive, bignum, debug, signal, sql, unicode.
 
 ## Tools
 
@@ -349,6 +368,10 @@ What is known not to work, or to work slowly, and is not waiting to be mended: e
 
 - A one-line body `fn f() → T → expr` does not parse; the body goes on the next line.
 - A comparison is not chained: `0 ≤ i < n` is the error chained-comparison, which says to write `0 ≤ i ∧ i < n` or `i ∈ [0, n[`.
+- A sealed class holds only its variants: its methods are written in `extend Name` below it (the error sealed-member says so), and an `extend` takes no `static fn` (static-in-extension), so a function that makes one is a top-level function or a method of another class.
+- A variant is not taken for its sealed class where two values meet: `if c then Circle(1.0) else Square(2.0)`, `x ?? Circle(1.0)` and `[Circle(1.0), Square(2.0)]` are type errors unless the place says the type (`let s: Shape = …`, a function that returns Shape).
+- A string has no escape for a character by its number (`\u{E9}`): `233.toChar().toString()`.
+- After `?.` each further call needs its own: `a?.b()?.c()`, where `a?.b().c()` is the error may-be-nil.
 - `guard` takes only `let`; `guard cond else` is an error that says to write `if`.
 - `if let (w, h) = pair()` is a syntax error: a nullable tuple is bound to a name and taken apart below.
 - `then` and the other reserved words cannot be member names (`a.then(b)`).

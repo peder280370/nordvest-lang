@@ -1,0 +1,1206 @@
+/**
+ * Text templates: a text with places for values, filled from a `Value`.
+ *
+ *     one template          Template.parse("Hello {{ name }}!")?.render(Map(["name": Str("Ada")]))?
+ *     for HTML              Template.html(text)?          values are escaped; {{ raw(x) }} is not
+ *     a set of them         let t = Templates(); t.add("page.html", text)?; t.load("templates")?; t.render("page.html", data)?
+ *     your own function     t.helper("money", args → Str(…)), then {{ money(price) }} or {{ price ▷ money }}
+ *     an expression alone   Expression.parse("total > 100 ∧ ¬member")?.eval(data)?
+ *
+ * In a template, `{{ … }}` holds an expression, whose value is written, or one of
+ *
+ *     {{ if e }} … {{ else if e }} … {{ else }} … {{ end }}
+ *     {{ for x in xs }} … {{ else }} (nothing to loop over) … {{ end }}
+ *     {{ for (key, value) in map }}, {{ for i in [1, n] }}, {{ for x in xs if x.shown }}
+ *     {{ let total = price * count }}
+ *     {{ include "name" }}, {{ include "name" with item }}
+ *     {{ extends "layout" }} with {{ block title }} … {{ end }} in both
+ *     {{# a comment }}
+ *
+ * Inside a `for`, `loop.index` counts from 0 and `loop.number` from 1, and
+ * `loop.first`, `loop.last` and `loop.length` say where the loop is. A line that
+ * holds nothing but one of these tags leaves no empty line behind; `{{-` and `-}}`
+ * also take away the white space before and after a tag.
+ *
+ * An expression is written as in Nordvest: `user.name`, `items[0]`, `a + b * 2`,
+ * `x ≥ 1 ∧ ¬done` (or `x >= 1 && !done`), `name ?? "nobody"`, `k ∈ allowed`,
+ * `if n == 1 then "item" else "items"`, `[1, 2]`, `["k": v]`, `price ▷ money`,
+ * and methods with the names they have on strings, arrays and maps: `name.upper()`,
+ * `tags.join(", ")`, `items.length`, `users.filter(u → u.active).map(u → u.name)`.
+ * A name that the data does not have is `nil`, which is written as nothing and is
+ * false in an `if`; with `strict` set it is an error. So are nil, false, 0, "" and
+ * an empty list or map false, and everything else true.
+ *
+ * An expression reads the data and calls the methods above and the helpers it was
+ * given. It cannot reach anything else of the program, so a template from outside
+ * the program can do no more than the helpers allow.
+ */
+module std.template
+
+import std.value
+import std.string
+import std.fs
+
+// ── Expressions ───────────────────────────────────────────────────────────────
+
+/** An expression as a tree. */
+sealed class Ex
+    Lit(v: Value)
+    Name(name: str)
+    Member(of: Ex, name: str)
+    Index(of: Ex, key: Ex)
+    Call(name: str, args: [Ex])
+    Method(of: Ex, name: str, args: [Ex])
+    Lambda(param: str, body: Ex)
+    Unary(op: str, e: Ex)
+    Binary(op: str, l: Ex, r: Ex)
+    Cond(c: Ex, a: Ex, b: Ex)
+    ListOf(items: [Ex])
+    MapOf(keys: [Ex], values: [Ex])
+    Range(lo: Ex, hi: Ex, open: bool)
+    Pipe(l: Ex, r: Ex)
+
+let DIGITS = "0123456789"
+
+/** The operators with two sides, those that bind loosest first. */
+let LEVELS: [[str]] = [["??", "▷"], ["∨"], ["∧"], ["==", "≠", "<", "≤", ">", "≥", "∈", "∉"], ["+", "-"], ["*", "/", "÷", "%"]]
+
+/** How each operator may be written, a longer spelling before one that begins it. */
+let SPELLINGS: [(str, str)] = [
+    ("==", "=="), ("!=", "≠"), ("≠", "≠"), ("<=", "≤"), ("≤", "≤"), (">=", "≥"), ("≥", "≥"), ("&&", "∧"), ("∧", "∧"),
+    ("||", "∨"), ("∨", "∨"), ("??", "??"), ("|>", "▷"), ("▷", "▷"), ("∉", "∉"), ("∈", "∈"), ("<", "<"), (">", ">"),
+    ("+", "+"), ("-", "-"), ("*", "*"), ("/", "/"), ("÷", "÷"), ("%", "%")]
+
+/** Reads an expression from where a scanner stands, and leaves the scanner after it. */
+class ExReader(s: Scanner)
+    /** How many bytes the operator that `operator` found takes. */
+    var width: int = 0
+    /** How many `[` of lists are open: inside one, a `[` may be the end of an interval such as `[0, n[`. */
+    var open: int = 0
+
+    fn fail(message: str) → str
+        → "{message} at {s.place()}"
+
+    /** The name that stands here, which is left. */
+    fn word() → str
+        let mark = s.at
+        let w = s.word("_")
+        s.at = mark
+        → w
+
+    fn takeWord(w: str) → bool
+        s.skipSpace()
+        if word() ≠ w
+            → false
+        _ = s.word("_")
+        → true
+
+    fn expression() → Result<Ex>
+        if ¬takeWord("if")
+            → binary(0)
+        let c = expression()?
+        if ¬takeWord("then")
+            throw fail("expected `then` after the condition of `if`")
+        let a = expression()?
+        if ¬takeWord("else")
+            throw fail("`if … then …` needs an `else`")
+        → Ok(Cond(c, a, expression()?))
+
+    /** The operator with two sides that stands here, in its one spelling, or "". It is left, and `width` is its length. */
+    fn operator() → str
+        s.skipSpace()
+        if s.has("-}}") ∨ s.has("}}")
+            → ""
+        let w = word()
+        if w == "in" ∨ w == "div"
+            width = w.byteLength
+            → if w == "in" then "∈" else "÷"
+        if s.has("!in") ∧ ¬s.has("!int") ∧ ¬s.has("!in_")
+            width = 3
+            → "∉"
+        for (spelling, symbol) in SPELLINGS if s.has(spelling)
+            width = spelling.byteLength
+            → symbol
+        → ""
+
+    fn binary(level: int) → Result<Ex>
+        if level == len(LEVELS)
+            → unary()
+        var left = binary(level + 1)?
+        while true
+            let op = operator()
+            if op ∉ LEVELS[level]
+                → Ok(left)
+            s.at += width
+            let right = binary(level + 1)?
+            left = if op == "▷" then piped(left, right) else Binary(op, left, right)
+        → Ok(left)
+
+    /** `x ▷ f` calls f with x; `x ▷ e` with `_` in e is e with x in its place. */
+    fn piped(left: Ex, right: Ex) → Ex
+        match right
+            Name(name): → Call(name, [left])
+            _: → Pipe(left, right)
+
+    fn unary() → Result<Ex>
+        s.skipSpace()
+        if s.take("¬") ∨ (¬s.has("!=") ∧ s.take("!"))
+            → Ok(Unary("¬", unary()?))
+        if ¬s.has("-}}") ∧ s.take("-")
+            → Ok(Unary("-", unary()?))
+        let base = postfix()?
+        s.skipSpace()
+        // As in mathematics, a power binds tighter than the minus in front of it, and groups to the right.
+        → if s.take("^") then Ok(Binary("^", base, unary()?)) else Ok(base)
+
+    fn postfix() → Result<Ex>
+        var e = primary()?
+        while true
+            if open > 0 ∧ closesInterval()
+                → Ok(e)
+            if s.take("[")
+                e = Index(e, expression()?)
+                s.skipSpace()
+                if ¬s.take("]")
+                    throw fail("expected `]` after an index")
+                continue
+            if ¬(s.take("?.") ∨ s.take("."))
+                → Ok(e)
+            let name = s.word("_")
+            if name == ""
+                throw fail("expected a name after `.`")
+            e = if s.peek() == '(' then Method(e, name, arguments()?) else Member(e, name)
+        → Ok(e)
+
+    /** True if a `[` stands here with nothing after it that an index could begin with: the end of `[a, b[`. */
+    fn closesInterval() → bool
+        if s.peek() ≠ '['
+            → false
+        let mark = s.at
+        _ = s.next()
+        s.skipSpace()
+        let after = word()
+        let closes = s.atEnd() ∨ s.has("}") ∨ s.has("-}}") ∨ s.peek() ∈ [')', ']', ','] ∨ after ∈ ["if", "then", "else"]
+        s.at = mark
+        → closes
+
+    /** The arguments of a call, from its `(` through its `)`. */
+    fn arguments() → Result<[Ex]>
+        _ = s.take("(")
+        var args: [Ex] = []
+        while true
+            s.skipSpace()
+            if s.take(")")
+                → Ok(args)
+            args.push(argument()?)
+            s.skipSpace()
+            if ¬s.take(",") ∧ s.peek() ≠ ')'
+                throw fail("expected `,` or `)` in the arguments of a call")
+        → Ok(args)
+
+    /** An argument: `name → expression`, or an expression. */
+    fn argument() → Result<Ex>
+        s.skipSpace()
+        let mark = s.at
+        let name = s.word("_")
+        s.skipSpace()
+        if name ≠ "" ∧ (s.take("→") ∨ s.take("->"))
+            → Ok(Lambda(name, expression()?))
+        s.at = mark
+        → expression()
+
+    fn primary() → Result<Ex>
+        s.skipSpace()
+        let c = s.peek()
+        if c == '"' ∨ c == '\''
+            → Ok(Lit(Str(quoted()?)))
+        if c == '['
+            → bracket()
+        if c.isDigit()
+            → Ok(Lit(number()))
+        if s.take("(")
+            let e = expression()?
+            s.skipSpace()
+            → if s.take(")") then Ok(e) else Err(fail("expected `)`"))
+        let name = s.word("_")
+        if name == ""
+            throw fail(if s.atEnd() ∨ s.has("}}") ∨ s.has("-}}") then "an expression is missing" else "'{c}' cannot start an expression")
+        if name == "true" ∨ name == "false"
+            → Ok(Lit(Bool(name == "true")))
+        if name == "nil"
+            → Ok(Lit(Nil))
+        → if s.peek() == '(' then Ok(Call(name, arguments()?)) else Ok(Name(name))
+
+    /** A text in double or single quotes; `\n`, `\t`, and `\` before any other character for that character. */
+    fn quoted() → Result<str>
+        let quote = s.next().toString()
+        var out: [str] = []
+        while true
+            out.push(s.upTo(quote + "\\"))
+            if s.atEnd()
+                throw fail("a text in quotes is not closed")
+            if s.next().toString() == quote
+                → Ok(out.join(""))
+            let c = s.next()
+            out.push(if c == 'n' then "\n" else if c == 't' then "\t" else c.toString())
+        → Ok(out.join(""))
+
+    fn number() → Value
+        let whole = s.span(DIGITS)
+        if s.peek() ≠ '.' ∨ ¬s.peekAfter().isDigit()
+            → Int(whole.toInt() ?? 0)
+        _ = s.next()
+        → Float((whole + "." + s.span(DIGITS)).toFloat() ?? 0.0)
+
+    /** `[a, b]` a list, `["k": v]` a map, `[:]` an empty one, `[a, b[` the numbers from a up to b. */
+    fn bracket() → Result<Ex>
+        _ = s.take("[")
+        s.skipSpace()
+        if s.take(":")
+            s.skipSpace()
+            → if s.take("]") then Ok(MapOf([], [])) else Err(fail("expected `]` after `[:`"))
+        var keys: [Ex] = []
+        var items: [Ex] = []
+        open += 1
+        while ¬s.take("]")
+            let e = expression()?
+            s.skipSpace()
+            if s.take(":")
+                keys.push(e)
+                items.push(expression()?)
+            else
+                items.push(e)
+            s.skipSpace()
+            if len(items) == 2 ∧ len(keys) == 0 ∧ s.take("[")
+                open -= 1
+                → Ok(Range(items[0], items[1], true))
+            if ¬s.take(",") ∧ s.peek() ≠ ']'
+                throw fail("expected `,` or `]` in a list")
+            s.skipSpace()
+        open -= 1
+        if len(keys) > 0 ∧ len(keys) ≠ len(items)
+            throw fail("in a map every element is written key: value")
+        → if len(keys) > 0 then Ok(MapOf(keys, items)) else Ok(ListOf(items))
+
+/** What an `if` takes a value for: nil, false, 0, "" and an empty list or map are false. */
+fn truthy(v: Value) → bool
+    match v
+        Nil: → false
+        Bool(b): → b
+        Int(n): → n ≠ 0
+        Float(x): → x ≠ 0.0
+        Str(s): → s ≠ ""
+        Date(text): → true
+        List(items): → len(items) > 0
+        Map(entries): → len(entries) > 0
+
+fn isNumber(v: Value) → bool
+    → v.kind() == "int" ∨ v.kind() == "float"
+
+/** Equal as values; an int and a float are equal when they are the same number. */
+fn same(a: Value, b: Value) → bool
+    → if isNumber(a) ∧ isNumber(b) then a.asFloat() == b.asFloat() else a == b
+
+/** -1, 0 or 1 as a stands before, with or after b: numbers by size, texts and dates by their characters. nil if the two cannot be put in order. */
+fn order(a: Value, b: Value) → int?
+    if isNumber(a) ∧ isNumber(b)
+        let x = a.asFloat() ?? 0.0
+        let y = b.asFloat() ?? 0.0
+        → if x < y then -1 else if x > y then 1 else 0
+    // A date is compared as its text, with another or with a text that is written the same way.
+    if a.kind() ∉ ["str", "date"] ∨ b.kind() ∉ ["str", "date"]
+        → nil
+    → if a.text() < b.text() then -1 else if a.text() > b.text() then 1 else 0
+
+/** True if a is in b: an element of a list, a key of a map, a part of a text. */
+fn within(a: Value, b: Value) → bool
+    match b
+        List(items): → ∃ i ∈ items: same(a, i)
+        Map(entries): → entries.contains(a.text())
+        Str(s): → s.contains(a.text())
+        _: → false
+
+/** What a value is called in a message: its kind with an article, or `nil`. */
+fn called(v: Value) → str
+    → if v.kind() == "nil" then "nil" else if v.kind() == "int" then "an int" else "a " + v.kind()
+
+// A variant where either of two may stand: each as a Value, which is what both sides of an `if` must be.
+fn whole(n: int) → Value
+    → Int(n)
+
+fn real(x: float) → Value
+    → Float(x)
+
+fn nothing() → Value
+    → Nil
+
+/** Texts as values. */
+fn strs(texts: [str]) → [Value]
+    var out: [Value] = []
+    for t in texts
+        out.push(Str(t))
+    → out
+
+/** A key and what stands under it, as the two-element list that `for (key, value)` takes apart. */
+fn pairs(entries: [str: Value]) → [Value]
+    var out: [Value] = []
+    for (k, v) in entries
+        out.push(List([Str(k), v]))
+    → out
+
+fn textArg(args: [Value], k: int, method: str) → Result<str>
+    let v = args.get(k) ?? throw "'{method}' needs {k + 1} argument(s)"
+    → Ok(v.text())
+
+fn intArg(args: [Value], k: int, method: str) → Result<int>
+    let v = args.get(k) ?? throw "'{method}' needs {k + 1} argument(s)"
+    → Ok(v.asInt() ?? throw "'{method}' takes an int, not {called(v)}")
+
+/** The methods every value has. */
+fn anyMethod(v: Value, name: str) → Result<Value>
+    match name
+        "toString" | "text" | "str": → Ok(Str(v.text()))
+        "toJson" | "json": → Ok(Str(v.toJson()))
+        "kind": → Ok(Str(v.kind()))
+        "isNil": → Ok(Bool(v.isNil()))
+        _: throw "{called(v)} has no method '{name}'"
+
+fn strMethod(s: str, name: str, args: [Value]) → Result<Value>
+    match name
+        "length" | "len" | "size" | "count": → Ok(Int(s.length))
+        "isEmpty": → Ok(Bool(s == ""))
+        "upper" | "toUpper": → Ok(Str(s.upper()))
+        "lower" | "toLower": → Ok(Str(s.lower()))
+        "trim": → Ok(Str(s.trim()))
+        "capitalize": → Ok(Str(s.capitalize()))
+        "reversed": → Ok(Str(s.reversed()))
+        "lines": → Ok(List(strs(s.lines())))
+        "toInt": → Ok(s.trim().toInt() ?▷ whole(_) ?? nothing())
+        "toFloat": → Ok(s.trim().toFloat() ?▷ real(_) ?? nothing())
+        "contains": → Ok(Bool(s.contains(textArg(args, 0, name)?)))
+        "startsWith": → Ok(Bool(s.startsWith(textArg(args, 0, name)?)))
+        "endsWith": → Ok(Bool(s.endsWith(textArg(args, 0, name)?)))
+        "replace": → Ok(Str(s.replace(textArg(args, 0, name)?, textArg(args, 1, name)?)))
+        "split": → Ok(List(strs(s.split(textArg(args, 0, name)?))))
+        "repeat": → Ok(Str(s.repeat(intArg(args, 0, name)?)))
+        "slice": → Ok(Str(s.slice(intArg(args, 0, name)?, if len(args) > 1 then intArg(args, 1, name)? else s.length)))
+        "padLeft": → Ok(Str(s.padLeft(intArg(args, 0, name)?, if len(args) > 1 then textArg(args, 1, name)? else " ")))
+        "padRight": → Ok(Str(s.padRight(intArg(args, 0, name)?, if len(args) > 1 then textArg(args, 1, name)? else " ")))
+        "truncate":
+            let width = intArg(args, 0, name)?
+            → Ok(Str(if s.length ≤ width then s else s.slice(0, max(width - 1, 0)) + "…"))
+        _: → anyMethod(Str(s), name)
+
+fn listMethod(items: [Value], name: str, args: [Value]) → Result<Value>
+    match name
+        "length" | "len" | "size" | "count": → Ok(Int(len(items)))
+        "isEmpty": → Ok(Bool(len(items) == 0))
+        "first": → Ok(items.first() ?? Nil)
+        "last": → Ok(items.last() ?? Nil)
+        "reversed": → Ok(List(items.reversed()))
+        "sorted": → Ok(List(items.sorted((a, b) → (order(a, b) ?? 0) < 0)))
+        "distinct": → Ok(List(items.distinct()))
+        "enumerate": → Ok(List([List([Int(i), items[i]]) for i in [0, len(items)[]))
+        "join": → Ok(Str(items.map(i → i.text()).join(if len(args) > 0 then textArg(args, 0, name)? else "")))
+        "contains": → Ok(Bool(within(args.get(0) ?? Nil, List(items))))
+        "take": → Ok(List(items.take(intArg(args, 0, name)?)))
+        "drop": → Ok(List(items.drop(intArg(args, 0, name)?)))
+        "slice": → Ok(List(items.slice(intArg(args, 0, name)?, if len(args) > 1 then intArg(args, 1, name)? else len(items))))
+        "chunked":
+            var chunks: [Value] = []
+            for c in items.chunked(max(intArg(args, 0, name)?, 1))
+                chunks.push(List(c))
+            → Ok(List(chunks))
+        "sum": → total(items)
+        "map" | "filter" | "any" | "all" | "find" | "sortedBy" | "groupBy": throw "'{name}' takes a function of one element: `xs.{name}(x → …)`"
+        "min" | "max":
+            let want = if name == "min" then -1 else 1
+            var best = items.first() ?? → Ok(Nil)
+            for i in items if order(i, best) == want
+                best = i
+            → Ok(best)
+        _: → anyMethod(List(items), name)
+
+/** The sum of numbers: an int if all are ints. */
+fn total(items: [Value]) → Result<Value>
+    if ∃ i ∈ items: ¬isNumber(i)
+        throw "'sum' adds numbers, and the list holds {called(items.find(i → ¬isNumber(i)) ?? Nil)}"
+    if ∀ i ∈ items: i.kind() == "int"
+        → Ok(Int(∑ i ∈ items: i.asInt() ?? 0))
+    → Ok(Float(∑ i ∈ items: i.asFloat() ?? 0.0))
+
+fn mapMethod(entries: [str: Value], name: str, args: [Value]) → Result<Value>
+    match name
+        "length" | "len" | "size" | "count": → Ok(Int(len(entries)))
+        "isEmpty": → Ok(Bool(len(entries) == 0))
+        "keys": → Ok(List(strs(entries.keys())))
+        "values": → Ok(List(entries.values()))
+        "entries" | "items": → Ok(List(pairs(entries)))
+        "contains" | "has": → Ok(Bool(entries.contains(textArg(args, 0, name)?)))
+        _: → anyMethod(Map(entries), name)
+
+fn numberMethod(v: Value, name: str, args: [Value]) → Result<Value>
+    let x = v.asFloat() ?? 0.0
+    match name
+        "abs": → Ok(if v.kind() == "int" then whole((v.asInt() ?? 0).abs()) else real(x.abs()))
+        "round": → Ok(Int(x.round().toInt()))
+        "floor": → Ok(Int(x.floor().toInt()))
+        "ceil": → Ok(Int(x.ceil().toInt()))
+        "toInt": → Ok(Int(x.toInt()))
+        "toFloat": → Ok(Float(x))
+        "toFixed": → Ok(Str(x.toFixed(intArg(args, 0, name)?)))
+        _: → anyMethod(v, name)
+
+/** The names in scope while an expression is worked out: those bound by `for`, `let` and lambdas, over the data. */
+class Scope(data: Value)
+    var names: [str] = []
+    var values: [Value] = []
+
+    fn find(name: str) → Value?
+        var i = len(names) - 1
+        while i ≥ 0
+            if names[i] == name
+                → values[i]
+            i -= 1
+        → data.get(name)
+
+    fn bind(name: str, v: Value)
+        names.push(name)
+        values.push(v)
+
+    fn mark → int
+        → len(names)
+
+    /** Forgets what was bound since `mark` was taken. */
+    fn release(to: int)
+        while len(names) > to
+            _ = names.pop()
+            _ = values.pop()
+
+/** Works expressions out. */
+class Evaluator(helpers: [str: ([Value]) → Value])
+    var scope: Scope = Scope(Nil)
+    var strict: bool = false
+
+    fn eval(e: Ex) → Result<Value>
+        match e
+            Lit(v): → Ok(v)
+            Name(name): → named(name)
+            Member(of, name): → member(eval(of)?, name)
+            Index(of, key): → member(eval(of)?, (eval(key)?).text())
+            Call(name, args): → call(name, all(args)?)
+            Method(of, name, args): → method(eval(of)?, name, args)
+            Lambda(param, body): throw "a function (`{param} → …`) stands only as the argument of map, filter, any, all, find, count, sum, sortedBy or groupBy"
+            Unary(op, x): → unary(op, eval(x)?)
+            Binary(op, l, r): → binary(op, l, r)
+            Cond(c, a, b): → if truthy(eval(c)?) then eval(a) else eval(b)
+            ListOf(items): → Ok(List(all(items)?))
+            MapOf(keys, values): → Ok(Map([all(keys)?[k].text(): eval(values[k])? for k in [0, len(keys)[]))
+            Range(lo, hi, open): → numbers(eval(lo)?, eval(hi)?, open)
+            Pipe(l, r): → bound("_", eval(l)?, r)
+
+    fn all(exs: [Ex]) → Result<[Value]>
+        var out: [Value] = []
+        for e in exs
+            out.push(eval(e)?)
+        → Ok(out)
+
+    fn named(name: str) → Result<Value>
+        if let v = scope.find(name)
+            → Ok(v)
+        if strict
+            throw "there is no '{name}' in the data"
+        → Ok(Nil)
+
+    /** `v.name`: a key of a map or an index of a list; else what a method of that name without arguments gives. */
+    fn member(v: Value, name: str) → Result<Value>
+        if let found = v.get(name)
+            → Ok(found)
+        if name ∈ ["length", "len", "size", "count", "isEmpty", "first", "last", "keys", "values", "entries", "kind", "isNil"]
+            → method(v, name, [])
+        if strict ∧ v.kind() ≠ "map"
+            throw "{called(v)} has no '{name}'"
+        if strict
+            throw "there is no '{name}' in the map"
+        → Ok(Nil)
+
+    /** An expression worked out with one more name bound. */
+    fn bound(name: str, v: Value, body: Ex) → Result<Value>
+        let mark = scope.mark
+        scope.bind(name, v)
+        let result = eval(body)
+        scope.release(mark)
+        → result
+
+    /** The ints from lo up to hi, hi left out if `open`. */
+    fn numbers(lo: Value, hi: Value, open: bool) → Result<Value>
+        let a = lo.asInt() ?? throw "an interval is between ints, and its start is {called(lo)}"
+        let b = hi.asInt() ?? throw "an interval is between ints, and its end is {called(hi)}"
+        let last = if open then b - 1 else b
+        if last - a > 1000000
+            throw "an interval of more than a million numbers"
+        → Ok(List([Int(n) for n in [a, last]]))
+
+    fn call(name: str, args: [Value]) → Result<Value>
+        if let f = helpers[name]
+            → Ok(f(args))
+        match name
+            "raw": → Ok(args.get(0) ?? Nil)
+            "len": → member(args.get(0) ?? Nil, "length")
+            "json": → Ok(Str((args.get(0) ?? Nil).toJson(indent: (args.get(1) ?▷ _.asInt()) ?? 0)))
+            _: throw "there is no function '{name}': a template calls `raw`, `len`, `json` and the helpers it was given"
+
+    fn method(v: Value, name: str, args: [Ex]) → Result<Value>
+        if len(args) == 1
+            match args[0]
+                Lambda(param, body): → each(v, name, param, body)
+                _: pass()
+        let given = all(args)?
+        match v
+            Str(s): → strMethod(s, name, given)
+            List(items): → listMethod(items, name, given)
+            Map(entries): → mapMethod(entries, name, given)
+            Int(n): → numberMethod(v, name, given)
+            Float(x): → numberMethod(v, name, given)
+            _: → anyMethod(v, name)
+
+    /** A method of a list that takes a function: the function is worked out for every element first. */
+    fn each(v: Value, name: str, param: str, body: Ex) → Result<Value>
+        let items = v.asList() ?? throw "'{name}' with a function is a method of a list, and this is {called(v)}"
+        var results: [Value] = []
+        for item in items
+            results.push(bound(param, item, body)?)
+        let n = len(items)
+        match name
+            "map": → Ok(List(results))
+            "filter": → Ok(List([items[k] for k in [0, n[ if truthy(results[k])]))
+            "any": → Ok(Bool(∃ r ∈ results: truthy(r)))
+            "all": → Ok(Bool(∀ r ∈ results: truthy(r)))
+            "count": → Ok(Int(results.filter(r → truthy(r)).length))
+            "find": → Ok(([items[k] for k in [0, n[ if truthy(results[k])]).first() ?? Nil)
+            "sum": → total(results)
+            "sortedBy": → Ok(List([k for k in [0, n[].sorted((i, j) → (order(results[i], results[j]) ?? 0) < 0).map(k → items[k])))
+            "groupBy":
+                var groups: [str: Value] = [:]
+                for k in [0, n[
+                    let key = results[k].text()
+                    if ¬groups.contains(key)
+                        groups[key] = List([])
+                    (groups[key]!.asList() ?? []).push(items[k])
+                → Ok(Map(groups))
+            _: throw "'{name}' takes no function: map, filter, any, all, find, count, sum, sortedBy and groupBy do"
+
+    fn unary(op: str, v: Value) → Result<Value>
+        if op == "¬"
+            → Ok(Bool(¬truthy(v)))
+        match v
+            Int(n): → Ok(Int(-n))
+            Float(x): → Ok(Float(-x))
+            _: throw "'-' needs a number, and this is {called(v)}"
+
+    fn binary(op: str, l: Ex, r: Ex) → Result<Value>
+        if op == "??"
+            // What may be missing is looked up without complaint: that is what `??` is for.
+            let was = strict
+            strict = false
+            let left = eval(l)
+            strict = was
+            → if (left?).isNil() then eval(r) else left
+        if op == "∧" ∨ op == "∨"
+            // The right side is left unread when the left one decides.
+            → if truthy(eval(l)?) == (op == "∨") then Ok(Bool(op == "∨")) else Ok(Bool(truthy(eval(r)?)))
+        let a = eval(l)?
+        let b = eval(r)?
+        match op
+            "==": → Ok(Bool(same(a, b)))
+            "≠": → Ok(Bool(¬same(a, b)))
+            "∈": → Ok(Bool(within(a, b)))
+            "∉": → Ok(Bool(¬within(a, b)))
+            "<" | "≤" | ">" | "≥":
+                let o = order(a, b) ?? throw "'{op}' cannot compare {called(a)} with {called(b)}"
+                → Ok(Bool(if op == "<" then o < 0 else if op == "≤" then o ≤ 0 else if op == ">" then o > 0 else o ≥ 0))
+            _: → arithmetic(op, a, b)
+
+    fn arithmetic(op: str, a: Value, b: Value) → Result<Value>
+        if op == "+" ∧ (a.kind() == "str" ∨ b.kind() == "str")
+            → Ok(Str(a.text() + b.text()))
+        if op == "+" ∧ a.kind() == "list" ∧ b.kind() == "list"
+            → Ok(List((a.asList() ?? []) + (b.asList() ?? [])))
+        let x = a.asFloat() ?? throw "'{op}' needs numbers, and its left side is {called(a)}"
+        let y = b.asFloat() ?? throw "'{op}' needs numbers, and its right side is {called(b)}"
+        if op ∈ ["/", "÷", "%"] ∧ y == 0.0
+            throw "division by zero"
+        let m = a.asInt() ?? 0
+        let n = b.asInt() ?? 0
+        let ints = a.kind() == "int" ∧ b.kind() == "int"
+        // Between two ints the result is an int, except for `/` and a negative power, as in the language.
+        match op
+            "+": → Ok(if ints then whole(m + n) else real(x + y))
+            "-": → Ok(if ints then whole(m - n) else real(x - y))
+            "*": → Ok(if ints then whole(m * n) else real(x * y))
+            "/": → Ok(Float(x / y))
+            "÷": → Ok(if ints then whole(m ÷ n) else real((x / y).floor()))
+            "%": → Ok(if ints then whole(m % n) else real(x - y * (x / y).trunc()))
+            _: → Ok(if ints ∧ n ≥ 0 then whole(m ^ n) else real(x ^ y))
+
+fn pass()
+    return
+
+// ── Templates ─────────────────────────────────────────────────────────────────
+
+/** A piece of a template. `line` is where its tag stands, for messages. */
+sealed class Part
+    Text(s: str)
+    Out(e: Ex, line: int)
+    If(conds: [Ex], bodies: [[Part]], otherwise: [Part], line: int)
+    For(first: str, second: str, source: Ex, cond: Ex?, body: [Part], empty: [Part], line: int)
+    Let(name: str, e: Ex, line: int)
+    Include(name: Ex, scope: Ex?, line: int)
+    Block(name: str, body: [Part])
+
+/** A template that has been read: its parts, the template it extends if any, and the blocks it fills in. */
+class Parsed(name: str, escape: bool)
+    var parts: [Part] = []
+    var parent: Ex? = nil
+    var blocks: [str: [Part]] = [:]
+
+/** The text of a line from its last line break on: what stands before a tag on the tag's line. */
+fn lineTail(text: str) → str
+    let cut = text.lastIndexOf("\n")
+    → if cut < 0 then text else text.slice(cut + 1)
+
+fn blank(text: str) → bool
+    → text.trim() == ""
+
+/** Reads a template into its parts. */
+class TemplateReader(text: str, name: str, escape: bool)
+    let s: Scanner = Scanner(text)
+    let x: ExReader = ExReader(Scanner(""))
+    let result: Parsed = Parsed(name, escape)
+    /** The tag that ended the sequence read last: `end`, `else`, `else if`, or "" at the end of the text. */
+    var stop: str = ""
+    var stopCond: Ex? = nil
+    /** True if the text since the last tag began at the start of a line. */
+    var lineStart: bool = true
+    /** True if nothing but white space stands before the tag being read on its line. */
+    var leadBlank: bool = false
+
+    init
+        x.s = s
+
+    fn fail(message: str) → str
+        → "{name}:{s.line()}: {message}"
+
+    /** An expression of the tag being read. */
+    fn expression() → Result<Ex>
+        match x.expression()
+            Ok(e): → Ok(e)
+            Err(m): → Err("{name}:{s.line()}: {m}")
+
+    fn document() → Result<Parsed>
+        result.parts = sequence()?
+        if stop ≠ ""
+            throw fail("`\{\{ {stop} }}` has no `if`, `for` or `block` before it")
+        → Ok(result)
+
+    /** The parts up to the end of the text or to a tag that closes or divides a block; `stop` says which. */
+    fn sequence() → Result<[Part]>
+        var parts: [Part] = []
+        while true
+            let lead = s.until("\{\{") ?? s.rest()
+            if ¬s.has("\{\{")
+                parts.push(Text(lead))
+                s.at = s.text.byteLength
+                stop = ""
+                → Ok(parts)
+            leadBlank = blank(lineTail(lead)) ∧ (lead.contains("\n") ∨ lineStart)
+            lineStart = false
+            _ = s.take("\{\{")
+            parts.push(Text(if s.take("-") then lead.trimEnd() else lead))
+            if tag(parts)?
+                → Ok(parts)
+        → Ok(parts)
+
+    /** One tag, from after its braces. True if it ends the sequence it stands in. */
+    fn tag(parts: [Part]) → Result<bool>
+        let line = s.line()
+        if s.take("#")
+            _ = s.through("}}") ?? throw fail("a comment is not closed")
+            alone(parts)
+            → Ok(false)
+        s.skipSpace()
+        match x.word()
+            "end":
+                stop = "end"
+                _ = x.takeWord("end")
+            "else":
+                _ = x.takeWord("else")
+                stop = if x.takeWord("if") then "else if" else "else"
+                stopCond = if stop == "else if" then expression()? else nil
+            "if": → Ok(ifPart(parts, line)? ∧ false)
+            "for": → Ok(forPart(parts, line)? ∧ false)
+            "let": → Ok(letPart(parts, line)? ∧ false)
+            "include": → Ok(includePart(parts, line)? ∧ false)
+            "block": → Ok(blockPart(parts)? ∧ false)
+            "extends":
+                _ = x.takeWord("extends")
+                result.parent = expression()?
+                close(parts, true)?
+                → Ok(false)
+            _:
+                parts.push(Out(expression()?, line))
+                close(parts, false)?
+                → Ok(false)
+        close(parts, true)?
+        → Ok(true)
+
+    /** The end of a tag. A tag that writes nothing and stands alone on its line takes the line with it. */
+    fn close(parts: [Part], control: bool) throws str
+        s.skipSpace()
+        let trim = s.take("-")
+        if ¬s.take("}}")
+            throw fail(if s.atEnd() then "a tag is not closed with `}}`" else "expected `}}`, found '{s.upTo("}\n").trim()}'")
+        if trim
+            s.skipSpace()
+        else if control
+            alone(parts)
+
+    /** After a tag that writes nothing: if it is alone on its line, the line is taken out of the text. */
+    fn alone(parts: [Part])
+        let mark = s.at
+        s.skip(" \t")
+        if ¬leadBlank ∨ ¬(s.atEnd() ∨ s.take("\n") ∨ s.take("\r\n"))
+            s.at = mark
+            return
+        lineStart = true
+        let lead = match parts.last() ?? Text("")
+            Text(t): t
+            _: ""
+        if len(parts) > 0
+            parts[len(parts) - 1] = Text(lead.slice(0, lead.length - lineTail(lead).length))
+
+    fn ifPart(parts: [Part], line: int) → Result<bool>
+        _ = x.takeWord("if")
+        var conds: [Ex] = [expression()?]
+        if x.takeWord("then")
+            // `if c then a else b` is an expression, and its value is written.
+            let a = expression()?
+            if ¬x.takeWord("else")
+                throw fail("`if … then …` needs an `else`")
+            let written = Cond(conds[0], a, expression()?)
+            close(parts, false)?
+            parts.push(Out(written, line))
+            → Ok(true)
+        close(parts, true)?
+        var bodies: [[Part]] = [sequence()?]
+        while stop == "else if"
+            conds.push(stopCond ?? Lit(Nil))
+            bodies.push(sequence()?)
+        let otherwise = if stop == "else" then sequence()? else []
+        if stop ≠ "end"
+            throw fail("the `\{\{ if }}` on line {line} has no `\{\{ end }}`")
+        parts.push(If(conds, bodies, otherwise, line))
+        → Ok(true)
+
+    fn forPart(parts: [Part], line: int) → Result<bool>
+        _ = x.takeWord("for")
+        s.skipSpace()
+        let pair = s.take("(")
+        s.skipSpace()
+        let first = s.word("_")
+        s.skipSpace()
+        let second = if pair ∧ s.take(",") then (if x.takeWord("_") then "_" else s.word("_")) else ""
+        s.skipSpace()
+        if first == "" ∨ (pair ∧ ¬s.take(")")) ∨ ¬(x.takeWord("in") ∨ s.take("∈"))
+            throw fail("a loop is written `for x in xs` or `for (key, value) in map`")
+        let source = expression()?
+        let cond = if x.takeWord("if") then expression()? else nil
+        close(parts, true)?
+        let body = sequence()?
+        let empty = if stop == "else" then sequence()? else []
+        if stop ≠ "end"
+            throw fail("the `\{\{ for }}` on line {line} has no `\{\{ end }}`")
+        parts.push(For(first, second, source, cond, body, empty, line))
+        → Ok(true)
+
+    fn letPart(parts: [Part], line: int) → Result<bool>
+        _ = x.takeWord("let")
+        s.skipSpace()
+        let bound = s.word("_")
+        s.skipSpace()
+        if bound == "" ∨ ¬s.take("=")
+            throw fail("a name is bound with `let name = value`")
+        let e = expression()?
+        close(parts, true)?
+        parts.push(Let(bound, e, line))
+        → Ok(true)
+
+    fn includePart(parts: [Part], line: int) → Result<bool>
+        _ = x.takeWord("include")
+        let which = expression()?
+        let scope = if x.takeWord("with") then expression()? else nil
+        close(parts, true)?
+        parts.push(Include(which, scope, line))
+        → Ok(true)
+
+    fn blockPart(parts: [Part]) → Result<bool>
+        _ = x.takeWord("block")
+        s.skipSpace()
+        let line = s.line()
+        let block = s.word("_-")
+        if block == ""
+            throw fail("a block has a name: `block title`")
+        close(parts, true)?
+        let body = sequence()?
+        if stop ≠ "end"
+            throw fail("the `\{\{ block {block} }}` on line {line} has no `\{\{ end }}`")
+        result.blocks[block] = body
+        parts.push(Block(block, body))
+        → Ok(true)
+
+fn isRaw(e: Ex) → bool
+    match e
+        Call(name, args): → name == "raw"
+        _: → false
+
+/** Writes templates out. */
+class Renderer(templates: [str: Parsed], ev: Evaluator)
+    var out: [str] = []
+    /** The blocks that templates which extend the one being written have filled in. */
+    var filled: [str: [Part]] = [:]
+    var depth: int = 0
+
+    fn find(name: str) → Result<Parsed>
+        if let t = templates[name]
+            → Ok(t)
+        let known = templates.keys().filter(k → k ≠ "template").join(", ")
+        throw "there is no template '{name}'" + (if known == "" then "" else ": there are {known}")
+
+    /** A value of a tag, with the template and the line in the message when it cannot be worked out. */
+    fn value(e: Ex, t: Parsed, line: int) → Result<Value>
+        match ev.eval(e)
+            Ok(v): → Ok(v)
+            Err(m): → Err("{t.name}:{line}: {m}")
+
+    fn render(t: Parsed) throws str
+        depth += 1
+        if depth > 64
+            throw "{t.name}: templates include or extend each other without end"
+        if let parent = t.parent
+            // A template that extends another hands it its blocks: the innermost template's win.
+            let base = find((value(parent, t, 1)?).text())?
+            for (name, body) in t.blocks if ¬filled.contains(name)
+                filled[name] = body
+            render(base)?
+        else
+            parts(t.parts, t)?
+        depth -= 1
+
+    fn parts(ps: [Part], t: Parsed) throws str
+        let mark = ev.scope.mark
+        for p in ps
+            part(p, t)?
+        ev.scope.release(mark)
+
+    fn part(p: Part, t: Parsed) throws str
+        match p
+            Text(s): out.push(s)
+            Out(e, line):
+                let text = (value(e, t, line)?).text()
+                out.push(if t.escape ∧ ¬isRaw(e) then escaped(text) else text)
+            If(conds, bodies, otherwise, line): branch(conds, bodies, otherwise, line, t)?
+            For(first, second, source, cond, body, empty, line): loop(p, t)?
+            Let(name, e, line): ev.scope.bind(name, value(e, t, line)?)
+            Include(name, scope, line): include(name, scope, line, t)?
+            Block(name, body): parts(filled[name] ?? body, t)?
+
+    fn branch(conds: [Ex], bodies: [[Part]], otherwise: [Part], line: int, t: Parsed) throws str
+        for k in [0, len(conds)[
+            if truthy(value(conds[k], t, line)?)
+                parts(bodies[k], t)?
+                return
+        parts(otherwise, t)?
+
+    /** What a `for` goes through: the elements of a list, the entries of a map as pairs, the numbers of `[a, b]`. */
+    fn rows(source: Ex, t: Parsed, line: int) → Result<[Value]>
+        let v = value(source, t, line)?
+        match v
+            Nil: → Ok([])
+            Map(entries): → Ok(pairs(entries))
+            List(items):
+                // As in the language: where something is gone through, `[a, b]` of two ints is the interval.
+                let literal = match source
+                    ListOf(written): len(written) == 2
+                    _: false
+                if literal ∧ items[0].kind() == "int" ∧ items[1].kind() == "int"
+                    → Ok((ev.numbers(items[0], items[1], false)?).asList() ?? [])
+                → Ok(items)
+            _: throw "{t.name}:{line}: `for` goes through a list or a map, and this is {called(v)}"
+
+    /** Binds the names of a `for` to one of its elements. */
+    fn bindRow(first: str, second: str, row: Value, t: Parsed, line: int) throws str
+        if second == ""
+            ev.scope.bind(first, row)
+            return
+        let pair = row.asList() ?? []
+        if len(pair) ≠ 2
+            throw "{t.name}:{line}: `for ({first}, {second})` goes through a map, or a list of pairs, and an element is {called(row)}"
+        ev.scope.bind(first, pair[0])
+        ev.scope.bind(second, pair[1])
+
+    fn loop(p: Part, t: Parsed) throws str
+        match p
+            For(first, second, source, cond, body, empty, line):
+                var kept: [Value] = []
+                for row in rows(source, t, line)?
+                    let mark = ev.scope.mark
+                    bindRow(first, second, row, t, line)?
+                    if cond == nil ∨ truthy(value(cond, t, line)?)
+                        kept.push(row)
+                    ev.scope.release(mark)
+                for k in [0, len(kept)[
+                    let mark = ev.scope.mark
+                    bindRow(first, second, kept[k], t, line)?
+                    ev.scope.bind("loop", Map(["index": Int(k), "number": Int(k + 1), "first": Bool(k == 0), "last": Bool(k == len(kept) - 1), "length": Int(len(kept))]))
+                    parts(body, t)?
+                    ev.scope.release(mark)
+                if len(kept) == 0
+                    parts(empty, t)?
+            _: return
+
+    fn include(name: Ex, scope: Ex?, line: int, t: Parsed) throws str
+        let inner = match find((value(name, t, line)?).text())
+            Ok(found): found
+            Err(m): throw "{t.name}:{line}: {m}"
+        let outer = ev.scope
+        let outerFilled = filled
+        if let given = scope
+            ev.scope = Scope(value(given, t, line)?)
+        filled = [:]
+        render(inner)?
+        ev.scope = outer
+        filled = outerFilled
+
+/** A text with `&`, `<`, `>`, `"` and `'` written as HTML writes them in text and in attribute values. */
+fn escaped(text: str) → str
+    let s = Scanner(text)
+    let first = s.upTo("&<>\"'")
+    if s.atEnd()
+        → text
+    var out: [str] = [first]
+    while ¬s.atEnd()
+        let entity = match s.next()
+            '&': "&amp;"
+            '<': "&lt;"
+            '>': "&gt;"
+            '"': "&quot;"
+            _: "&#39;"
+        out.push(entity)
+        out.push(s.upTo("&<>\"'"))
+    → out.join("")
+
+/** True if the name of a template says it is markup, where values are escaped: .html, .htm, .xml, .svg, .xhtml. */
+fn isMarkup(name: str) → bool
+    → ∃ ending ∈ [".html", ".htm", ".xml", ".svg", ".xhtml"]: name.lower().endsWith(ending)
+
+/** Every file under a directory, each by its path from the directory, sorted. */
+fn filesUnder(dir: str, prefix: str, out: [str])
+    for entry in listDir(dir)
+        if Path(dir + "/" + entry).isDir()
+            filesUnder(dir + "/" + entry, prefix + entry + "/", out)
+        else
+            out.push(prefix + entry)
+
+/**
+ * Templates that know each other by name, so that one can `include` or `extend` another, and the helpers they call.
+ *
+ * aka: Environment, TemplateEngine, Handlebars, Jinja, Mustache, Engine
+ */
+@since("0.2.0")
+pub class Templates
+    var parsed: [str: Parsed] = [:]
+    var helpers: [str: ([Value]) → Value] = [:]
+
+    /** With this set, a name that the data does not have is an error and not nil. `x ?? fallback` still asks without complaint. */
+    pub var strict: bool = false
+
+    /**
+     * Adds a template under a name, which is how `include`, `extends` and `render` find it. In a template whose name
+     * ends in `.html`, `.htm`, `.xml`, `.svg` or `.xhtml` values are escaped for HTML; `addAs` says it outright.
+     *
+     * Err: the text is not a template: a tag or a block is not closed, or an expression is malformed. The message starts with the name and the line.
+     */
+    pub fn add(name: str, text: str) → Result<bool>
+        example Templates().add("a.html", "\{\{ if x }}").error() == "a.html:1: the `\{\{ if }}` on line 1 has no `\{\{ end }}`"
+        → addAs(name, text, isMarkup(name))
+
+    /**
+     * Adds a template under a name, with values escaped for HTML or not as `html` says.
+     *
+     * Err: the text is not a template; the message starts with the name and the line.
+     */
+    pub fn addAs(name: str, text: str, html: bool) → Result<bool>
+        parsed[name] = TemplateReader(text, name, html).document()?
+        → Ok(true)
+
+    /**
+     * Adds every file under a directory, each under its path from the directory (`pages/about.html`), and gives how many there were.
+     *
+     * Err: a file cannot be read, or is not a template; the message names it.
+     * aka: loadDir, fromDirectory, glob
+     */
+    pub fn load(dir: str) → Result<int>
+        var names: [str] = []
+        filesUnder(dir, "", names)
+        for name in names
+            let text = readText(dir + "/" + name) ?? throw "template: cannot read {dir}/{name}"
+            _ = add(name, text)?
+        → Ok(len(names))
+
+    /** True if there is a template of that name. */
+    pub fn has(name: str) → bool
+        → parsed.contains(name)
+
+    /**
+     * Gives the templates a function to call: `helper("shout", args → Str(args[0].text().upper()))` makes
+     * `\{\{ shout(name) }}` and `\{\{ name ▷ shout }}` work. It is handed its arguments as values and gives a value.
+     *
+     * aka: registerHelper, filter, function, addFilter
+     */
+    pub fn helper(name: str, f: ([Value]) → Value)
+        helpers[name] = f
+
+    /**
+     * Writes a template out with the data, which is the scope its names are looked up in: usually a `Map`.
+     *
+     * Err: there is no template of that name (or of a name it includes or extends), or an expression cannot be worked out: a method that the value does not have, arithmetic on what is not a number, a division by zero, and with `strict` a missing name. The message starts with the template and the line.
+     * aka: execute, apply, evaluate
+     */
+    pub fn render(name: str, data: Value) → Result<str>
+        example
+            let t = Templates()
+            t.add("row", "<li>\{\{ item }}</li>").isOk() ∧ t.add("list.html", "<ul>\{\{ for item in items }}\{\{ include \"row\" }}\{\{ end }}</ul>").isOk() ∧ t.render("list.html", Map(["items": List([Str("a"), Str("b")])])) == Ok("<ul><li>a</li><li>b</li></ul>")
+        example Templates().render("nope", Nil).error() == "there is no template 'nope'"
+        let ev = Evaluator(helpers)
+        ev.scope = Scope(data)
+        ev.strict = strict
+        let renderer = Renderer(parsed, ev)
+        renderer.render(renderer.find(name)?)?
+        → Ok(renderer.out.join(""))
+
+/**
+ * One template. `Template.parse` reads a text whose values are written as they are, `Template.html` one whose values are escaped for HTML.
+ *
+ * aka: Mustache, Handlebars, Jinja, format, StringTemplate
+ */
+@since("0.2.0")
+pub class Template(set: Templates)
+    /**
+     * Reads a template. Values are written as they are.
+     *
+     * Err: the text is not a template: a tag or a block is not closed, or an expression is malformed. The message gives the line.
+     * aka: compile, fromString
+     */
+    pub static fn parse(text: str) → Result<Template>
+        example Template.parse("Hello \{\{ name }}!")!.render(Map(["name": Str("Ada")])) == Ok("Hello Ada!")
+        example Template.parse("\{\{ n }} item\{\{ if n ≠ 1 }}s\{\{ end }}")!.render(Map(["n": Int(2)])) == Ok("2 items")
+        example Template.parse("\{\{ for (i, x) in xs.enumerate() }}\{\{ i }}=\{\{ x.upper() }} \{\{ end }}")!.render(Map(["xs": List([Str("a"), Str("b")])])) == Ok("0=A 1=B ")
+        example Template.parse("\{\{ name").error() == "template:1: a tag is not closed with `}}`"
+        let set = Templates()
+        _ = set.addAs("template", text, false)?
+        → Ok(Template(set))
+
+    /**
+     * Reads a template whose values are escaped for HTML: `<` is written `&lt;`, and so on. `\{\{ raw(x) }}` writes x as it is.
+     *
+     * Err: the text is not a template; the message gives the line.
+     */
+    pub static fn html(text: str) → Result<Template>
+        example Template.html("<p>\{\{ text }}</p>\{\{ raw(mark) }}")!.render(Map(["text": Str("a < b"), "mark": Str("<hr>")])) == Ok("<p>a &lt; b</p><hr>")
+        let set = Templates()
+        _ = set.addAs("template", text, true)?
+        → Ok(Template(set))
+
+    /** With this set, a name that the data does not have is an error and not nil. */
+    pub fn strict(on: bool)
+        set.strict = on
+
+    /** Gives the template a function to call, as `Templates.helper` does. */
+    pub fn helper(name: str, f: ([Value]) → Value)
+        set.helper(name, f)
+
+    /**
+     * Adds a template that this one can `include` or `extend` by name. Its values are escaped if this one's are.
+     *
+     * Err: the text is not a template; the message starts with the name and the line.
+     */
+    pub fn partial(name: str, text: str) → Result<bool>
+        → set.addAs(name, text, set.parsed["template"]?.escape ?? false)
+
+    /**
+     * Writes the template out with the data.
+     *
+     * Err: an expression cannot be worked out, or a template that is included is not there; the message gives the line.
+     * aka: execute, apply, format, substitute
+     */
+    pub fn render(data: Value) → Result<str>
+        example Template.parse("\{\{ 1 / 0 }}")!.render(Nil).error() == "template:1: division by zero"
+        → set.render("template", data)
+
+    /** A text with `&`, `<`, `>`, `"` and `'` written as HTML writes them, safe in text and in an attribute value in quotes. */
+    pub static fn escape(text: str) → str
+        example Template.escape("a < \"b\" & c") == "a &lt; &quot;b&quot; &amp; c"
+        → escaped(text)
+
+/**
+ * An expression on its own: a condition or a formula that is data and not code, such as a rule in a
+ * configuration file. It is written as in a template, and reads nothing but the value it is given.
+ *
+ * aka: SpEL, expr, eval, formula, rule
+ */
+@since("0.2.0")
+pub class Expression(ex: Ex)
+    var helpers: [str: ([Value]) → Value] = [:]
+
+    /**
+     * Reads an expression.
+     *
+     * Err: the text is not one expression; the message says what was expected and where.
+     * aka: compile
+     */
+    pub static fn parse(text: str) → Result<Expression>
+        example Expression.parse("price * count ≥ 100 ∧ ¬member")!.test(Map(["price": Float(12.5), "count": Int(8), "member": Bool(false)])) == Ok(true)
+        example Expression.parse("tags.filter(t → t.startsWith(\"a\")).length")!.eval(Map(["tags": List([Str("ab"), Str("b"), Str("ac")])])) == Ok(Int(2))
+        example Expression.parse("1 +").isErr()
+        let reader = ExReader(Scanner(text))
+        let ex = reader.expression()?
+        reader.s.skipSpace()
+        if ¬reader.s.atEnd()
+            → Err(reader.fail("'{reader.s.rest()}' follows the expression"))
+        → Ok(Expression(ex))
+
+    /** Gives the expression a function to call. */
+    pub fn helper(name: str, f: ([Value]) → Value)
+        helpers[name] = f
+
+    /**
+     * The value of the expression, its names looked up in the data.
+     *
+     * Err: the expression cannot be worked out: a method that the value does not have, arithmetic on what is not a number, a division by zero.
+     * aka: evaluate, getValue
+     */
+    pub fn eval(data: Value) → Result<Value>
+        example Expression.parse("if n > 1 then n + \" items\" else \"one\"")!.eval(Map(["n": Int(3)])) == Ok(Str("3 items"))
+        example Expression.parse("-2 ^ 2 + 7 ÷ 2")!.eval(Nil) == Ok(Int(-1))
+        example Expression.parse("x.missing ?? [1, 2].sum()")!.eval(Map(["x": Int(1)])) == Ok(Int(3))
+        let ev = Evaluator(helpers)
+        ev.scope = Scope(data)
+        → ev.eval(ex)
+
+    /**
+     * Whether the expression holds for the data: nil, false, 0, "" and an empty list or map are false.
+     *
+     * Err: the expression cannot be worked out.
+     */
+    pub fn test(data: Value) → Result<bool>
+        → Ok(truthy(eval(data)?))

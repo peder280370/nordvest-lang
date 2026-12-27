@@ -1,0 +1,3524 @@
+/**
+ * HTML read as browsers read it, searched with CSS selectors, and written out.
+ *
+ *     read a page           let page = Html.parse(text)                 → Node, the `html` element; never fails
+ *     read a file           let page = Html.read("index.html")?         in whatever encoding it says it is in
+ *     read a piece          let nodes = Html.fragment("<li>a<li>b")     → [Node], as written
+ *                           Html.fragment("<td>1<td>2", "tr")           as what a `tr` holds
+ *     find                  page.query("ul.menu > li a[href]"), page.first("#main"), page.first("title")?.text()
+ *     an element            e.name(), e.attr("href"), e.id(), e.classes(), e.hasClass("active"), e.elements()
+ *     text                  e.text()                                    every character inside
+ *                           e.plainText()                               as a reader sees it: no scripts, a line for each block
+ *     write                 page.toHtml(), page.toHtml(indent: 2), e.innerHtml(), Html.doctype() + page.toHtml()
+ *     escape                Html.escape("a < b"), Html.unescape("&eacute;")
+ *
+ * The tree is the `Node` of `std.xml` (`Element`, `Text`, `Comment`, `Doctype`), so everything a node
+ * has there it has here, and `Selector` is the same.
+ *
+ * Reading is tolerant, as HTML is, and nothing is an error: the tree is the one a browser builds
+ * from the same text, by the rules that HTML gives for it. Names of elements and attributes are made
+ * lower case; an attribute may stand without quotes or without a value (`disabled` is `disabled=""`);
+ * `<br>`, `<img>` and the other void elements hold nothing; `<p>`, `<li>`, `<td>`, `<option>` and
+ * their like end where the next one begins; a row is put in a `tbody` and a cell in a row where the
+ * text left them out, and what is written in a table where it cannot be goes in front of the table;
+ * formatting that is closed out of turn (`<b><i>x</b>y</i>`) or left open across paragraphs is closed
+ * and opened again; what is in `<script>` and `<style>` is kept as written; an end tag that closes
+ * nothing is passed by, and what is still open at the end is closed. `Html.parse` gives a whole page,
+ * with `head` and `body` made where the text left them out, or the `frameset` of a page of frames;
+ * a page that names an old kind of HTML in its doctype, or none, keeps a table inside its paragraph,
+ * as browsers do for such pages. Every named entity of HTML is read, the old ones also without their
+ * semicolon (`&copy 2024`), and a character reference to what is no character gives U+FFFD.
+ *
+ * An `<svg>` and a `<math>` begin SVG and MathML: their elements are in those namespaces
+ * (`e.namespace()`), keep the capitals of their names (`viewBox`, `foreignObject`), may end in `/>`,
+ * and hold HTML again where those languages say so. A `<template>` holds what is written in it.
+ *
+ * `Html.read` and `Html.decode` take bytes: the encoding is the one a byte order mark says, or the
+ * one given, or the one a `<meta charset>` among the first 1024 bytes names, and otherwise UTF-8 if
+ * the bytes are that, and windows-1252 if they are not. UTF-8, UTF-16 and windows-1252 (with
+ * ISO 8859-1 and ASCII) are read; a page that names another encoding is an `Err`.
+ *
+ * Scripts do not run: a `<noscript>` holds elements, and nothing a script would write is there.
+ */
+module std.html
+
+import std.xml
+import std.string
+import std.encoding
+import std.bytes
+import std.fs
+
+let VOID = ["area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link", "meta", "param",
+    "source", "track", "wbr"]
+/** Elements whose content is text as written, up to their own end tag. */
+let RAW = ["script", "style", "xmp", "iframe", "noembed", "noframes"]
+/** Elements whose content is text with entities, and no elements. */
+let TEXT_ONLY = ["textarea", "title"]
+let HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"]
+/** What a head holds: one of these written before anything else is of the head, and so is one that follows `</head>` at once. */
+let HEAD_ONLY = ["base", "basefont", "bgsound", "link", "meta", "noframes", "script", "style", "title"]
+/** What a `noscript` in a head holds. */
+let IN_NOSCRIPT = ["basefont", "bgsound", "link", "meta", "noframes", "style"]
+/** The elements that end by themselves where another begins or their parent ends. */
+let IMPLIED = ["dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc"]
+/** The parts of a table that mean nothing where there is no table. */
+let TABLE_ONLY = ["caption", "col", "colgroup", "frame", "tbody", "td", "tfoot", "th", "thead", "tr"]
+/** The white space of HTML: a text of these alone is no content. */
+let SPACE = " \t\n\r" + 12.toChar().toString()
+/** What ends the name of a tag. */
+let END_NAME = SPACE + "/>"
+let NUL = 0.toChar().toString()
+/** In front of the name of an open element that an end tag has taken out of turn: it holds what is written until what is open inside it ends. */
+let GONE = 1.toChar().toString()
+/** In front of the name of an open element of SVG or MathML: no rule for an element of HTML is for it, whatever it is called. */
+let ALIEN = 2.toChar().toString()
+/** The start tags after which a page can no longer be one of frames. */
+let NOT_FRAMES = ["applet", "area", "body", "br", "button", "dd", "dt", "embed", "hr", "iframe", "img", "keygen", "li", "listing", "marquee",
+    "object", "pre", "select", "table", "template", "textarea", "wbr", "xmp"]
+
+/** What a template holds that stands for an element of this name, when a piece of HTML is read as what the element holds. */
+fn holds(inside: str) → str
+    match inside
+        "table": → "table"
+        "tbody" | "thead" | "tfoot": → "tbody"
+        "tr": → "tr"
+        "colgroup": → "colgroup"
+        _: → ""
+
+/** What a template holds, by the first tag in it: the parts of a table may stand in a template with no table around them. */
+fn holding(tag: str) → str
+    match tag
+        "caption" | "colgroup" | "tbody" | "tfoot" | "thead": → "table"
+        "col": → "colgroup"
+        "tr": → "tbody"
+        "td" | "th": → "tr"
+        _: → ""
+/** How the public names begin of the kinds of HTML that browsers read in their old way, in which a table does not end a paragraph. */
+let OLD_KINDS = ["+//silmaril//dtd html pro v0r11 19970101//", "-//as//dtd html 3.0 aswedit + extensions//",
+    "-//advasoft ltd//dtd html 3.0 aswedit + extensions//", "-//ietf//dtd html", "-//metrius//dtd metrius presentational//",
+    "-//microsoft//dtd internet explorer 2.0 ", "-//microsoft//dtd internet explorer 3.0 ", "-//netscape comm. corp.//dtd html//",
+    "-//netscape comm. corp.//dtd strict html//", "-//o'reilly and associates//dtd html ", "-//sq//dtd html 2.0 hotmetal + extensions//",
+    "-//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//",
+    "-//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//", "-//spyglass//dtd html 2.0 extended//",
+    "-//sun microsystems corp.//dtd hotjava html//", "-//sun microsystems corp.//dtd hotjava strict html//", "-//w3c//dtd html 3 1995-03-24//",
+    "-//w3c//dtd html 3.2", "-//w3c//dtd html 4.0 frameset//", "-//w3c//dtd html 4.0 transitional//", "-//w3c//dtd html experimental ",
+    "-//w3c//dtd w3 html//", "-//w3o//dtd w3 html 3.0//", "-//webtechs//dtd mozilla html"]
+
+/** The encoding that a `<meta>` among the first 1024 bytes of a page names, in `charset=`; "" if none does. */
+fn metaCharset(bytes: [int]) → str
+    // The names are ASCII, so the bytes are read one to a character.
+    let t = Scanner("".join([bytes[i].toChar().toString() for i in [0, min(len(bytes), 1024)[ if bytes[i] < 128]).lower())
+    while t.until("<meta") ≠ nil
+        let tag = Scanner(t.upTo(">"))
+        if tag.until("charset") == nil
+            continue
+        _ = tag.take("charset")
+        tag.skip(SPACE)
+        if ¬tag.take("=")
+            continue
+        tag.skip(SPACE + "\"'")
+        → tag.upTo(SPACE + "\"';/>")
+    → ""
+
+/** The text in quotes that comes next in `t`, if one does. */
+fn quoted(t: Scanner) → str?
+    t.skip(SPACE)
+    let quote = t.peek()
+    if quote ≠ '"' ∧ quote ≠ '\''
+        → nil
+    _ = t.next()
+    → t.through(quote.toString()) ?? t.upTo("")
+
+/** True if a doctype (what follows the word) names a kind of HTML that browsers read in their old way. */
+fn quirky(doctype: str) → bool
+    let t = Scanner(doctype.lower())
+    if t.upTo(SPACE) ≠ "html"
+        → true
+    t.skip(SPACE)
+    let system = t.take("system")
+    if ¬system ∧ ¬t.take("public")
+        → false
+    let first = quoted(t)
+    let second = quoted(t)
+    let public = if system then "" else first ?? ""
+    let address = if system then first else second
+    if address == "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd"
+        → true
+    if public ∈ ["-//w3o//dtd w3 html strict 3.0//en//", "-/w3c/dtd html 4.0 transitional/en", "html"]
+        → true
+    if address == nil ∧ (public.startsWith("-//w3c//dtd html 4.01 frameset//") ∨ public.startsWith("-//w3c//dtd html 4.01 transitional//"))
+        → true
+    → ∃ kind ∈ OLD_KINDS: public.startsWith(kind)
+
+/** The attributes of an element of SVG or MathML, with the capitals that those languages write in their names. */
+fn adjusted(svg: bool, own: [str: str]) → [str: str]
+    → [(if svg then cased(key) else if key == "definitionurl" then "definitionURL" else key): value for (key, value) in own]
+
+/** No namespaces: what every element of HTML is in. One map for them all, which nothing changes. */
+let HTML_SCOPE: [str: str] = [:]
+
+/** The namespaces that an `<svg>` and a `<math>` begin; none for any other element of HTML. */
+fn begun(tag: str) → [str: str]
+    → if tag == "svg" then SVG_SCOPE else if tag == "math" then MATH_SCOPE else HTML_SCOPE
+/** Elements that start a line of their own in a page: between these, white space shows nowhere. */
+let BLOCK = ["html", "head", "body", "title", "meta", "link", "style", "script", "base", "address", "article", "aside", "blockquote",
+    "details", "summary", "dialog", "div", "dl", "dt", "dd", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4",
+    "h5", "h6", "header", "hgroup", "hr", "li", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "thead", "tbody", "tfoot",
+    "tr", "td", "th", "caption", "colgroup", "col", "ul", "option", "optgroup", "template", "noscript"]
+/** Elements whose start ends a paragraph that is open. */
+let ENDS_PARAGRAPH = ["address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset",
+    "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "listing", "main", "menu",
+    "nav", "ol", "p", "plaintext", "pre", "search", "section", "summary", "table", "ul", "xmp"]
+/** The elements that HTML calls special: what is not one of them is closed, and opened again, around them as text is. */
+let SPECIAL = ["address", "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote", "body", "br", "button",
+    "caption", "center", "col", "colgroup", "dd", "details", "dir", "div", "dl", "dt", "embed", "fieldset", "figcaption", "figure",
+    "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "iframe", "img",
+    "input", "keygen", "li", "link", "listing", "main", "marquee", "menu", "meta", "nav", "noembed", "noframes", "noscript", "object",
+    "ol", "p", "param", "plaintext", "pre", "script", "search", "section", "select", "source", "style", "summary", "table", "tbody",
+    "td", "template", "textarea", "tfoot", "th", "thead", "title", "tr", "track", "ul", "wbr", "xmp", "dialog", "foreignObject", "desc",
+    "annotation-xml", "mi", "mo", "mn", "ms", "mtext"]
+/** The special elements that take part in a line of text all the same: before one, the formatting that was left open is opened again. */
+let IN_LINE = ["area", "br", "embed", "img", "wbr", "input", "keygen", "button", "select", "object", "applet", "marquee"]
+/** The elements that format text. One that an end tag leaves open, or closes out of turn, is mended as a browser mends it. */
+let FORMATTING = ["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"]
+/** Elements that an end tag, or a start tag that ends others, does not look beyond. */
+let WALLS = ["applet", "caption", "html", "table", "td", "th", "marquee", "object", "select", "template", "foreignObject", "desc", "title",
+    "annotation-xml", "mi", "mo", "mn", "ms", "mtext"]
+let WALLS_AND_BUTTON = WALLS + ["button"]
+let WALLS_AND_LISTS = WALLS + ["ol", "ul"]
+/** Where a table is being written: a `<table>` written here ends that table and begins another. */
+let TABLE_BEGUN = ["table", "tbody", "thead", "tfoot", "tr", "caption"]
+/** What stops the search for a list item to end: every special element but these. */
+let LIST_WALLS = SPECIAL.filter(tag → tag ∉ ["address", "div", "p", "li", "dd", "dt"])
+/** The elements inside which formatting starts afresh. */
+let FRESH = ["td", "th", "caption", "applet", "object", "marquee", "template"]
+/** The parts of a table that hold only other parts: what else is written in one is put in front of the table. */
+let TABLE_PARTS = ["table", "tbody", "thead", "tfoot", "tr"]
+let TABLE_TAGS = ["table", "tbody", "thead", "tfoot", "tr", "td", "th", "caption", "colgroup"]
+/** What a character reference from 128 to 159 stands for: the characters that Windows wrote with those numbers. */
+let WINDOWS = [8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 141, 381, 143, 144, 8216, 8217, 8220, 8221, 8226,
+    8211, 8212, 732, 8482, 353, 8250, 339, 157, 382, 376]
+
+/** The namespaces of the two kinds of content that HTML holds from elsewhere, which an `<svg>` and a `<math>` begin. */
+let SVG_SCOPE = ["": "http://www.w3.org/2000/svg", "xlink": "http://www.w3.org/1999/xlink"]
+let MATH_SCOPE = ["": "http://www.w3.org/1998/Math/MathML", "xlink": "http://www.w3.org/1999/xlink"]
+/** The elements of SVG and MathML inside which HTML is written again. */
+let SVG_HTML = ["foreignObject", "desc", "title"]
+let MATH_TEXT = ["mi", "mo", "mn", "ms", "mtext"]
+/** The names of SVG that have capitals: HTML is read without regard to case, and these are given theirs back. */
+let SVG_NAMES = ["altGlyph", "altGlyphDef", "altGlyphItem", "animateColor", "animateMotion", "animateTransform", "clipPath", "feBlend",
+    "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix", "feDiffuseLighting", "feDisplacementMap", "feDistantLight",
+    "feDropShadow", "feFlood", "feFuncA", "feFuncB", "feFuncG", "feFuncR", "feGaussianBlur", "feImage", "feMerge", "feMergeNode",
+    "feMorphology", "feOffset", "fePointLight", "feSpecularLighting", "feSpotLight", "feTile", "feTurbulence", "foreignObject", "glyphRef",
+    "linearGradient", "radialGradient", "textPath", "attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode",
+    "clipPathUnits", "diffuseConstant", "edgeMode", "filterUnits", "gradientTransform", "gradientUnits", "kernelMatrix",
+    "kernelUnitLength", "keyPoints", "keySplines", "keyTimes", "lengthAdjust", "limitingConeAngle", "markerHeight", "markerUnits",
+    "markerWidth", "maskContentUnits", "maskUnits", "numOctaves", "pathLength", "patternContentUnits", "patternTransform", "patternUnits",
+    "pointsAtX", "pointsAtY", "pointsAtZ", "preserveAlpha", "preserveAspectRatio", "primitiveUnits", "refX", "refY", "repeatCount",
+    "repeatDur", "requiredExtensions", "requiredFeatures", "specularConstant", "specularExponent", "spreadMethod", "startOffset",
+    "stdDeviation", "stitchTiles", "surfaceScale", "systemLanguage", "tableValues", "targetX", "targetY", "textLength", "viewBox",
+    "viewTarget", "xChannelSelector", "yChannelSelector", "zoomAndPan"]
+/** The elements of HTML that cannot stand in SVG or MathML: one of them ends the picture or the formula it was written into. */
+let ENDS_FOREIGN = ["b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed", "h1", "h2", "h3", "h4",
+    "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong",
+    "strike", "sub", "sup", "table", "tt", "u", "ul", "var"]
+
+/** A name inside SVG as SVG writes it: `viewBox` for `viewbox`. */
+fn cased(name: str) → str
+    → SVG_NAMES.find(n → n.lower() == name) ?? name
+
+let NBSP = 160.toChar().toString()
+let NO_CHARACTER = 65533.toChar().toString()
+
+/** The entities that count without their semicolon, as old pages write them; a space stands before and after each. */
+let OLD_ENTITIES = " AElig AMP Aacute Acirc Agrave Aring Atilde Auml COPY Ccedil ETH Eacute Ecirc Egrave Euml GT Iacute Icirc Igrave Iuml LT Ntilde Oacute Ocirc Ograve Oslash Otilde Ouml QUOT REG THORN Uacute Ucirc Ugrave Uuml Yacute aacute acirc acute aelig agrave amp aring atilde auml brvbar ccedil cedil cent copy curren deg divide eacute ecirc egrave eth euml frac12 frac14 frac34 gt iacute icirc iexcl igrave iquest iuml laquo lt macr micro middot nbsp not ntilde oacute ocirc ograve ordf ordm oslash otilde ouml para plusmn pound quot raquo reg sect shy sup1 sup2 sup3 szlig thorn times uacute ucirc ugrave uml uuml yacute yen yuml "
+
+/** Every named entity of HTML: on each line a name, `=`, and the numbers of the characters it stands for. */
+let ENTITIES = r"""
+AElig=198
+AMP=38
+Aacute=193
+Abreve=258
+Acirc=194
+Acy=1040
+Afr=120068
+Agrave=192
+Alpha=913
+Amacr=256
+And=10835
+Aogon=260
+Aopf=120120
+ApplyFunction=8289
+Aring=197
+Ascr=119964
+Assign=8788
+Atilde=195
+Auml=196
+Backslash=8726
+Barv=10983
+Barwed=8966
+Bcy=1041
+Because=8757
+Bernoullis=8492
+Beta=914
+Bfr=120069
+Bopf=120121
+Breve=728
+Bscr=8492
+Bumpeq=8782
+CHcy=1063
+COPY=169
+Cacute=262
+Cap=8914
+CapitalDifferentialD=8517
+Cayleys=8493
+Ccaron=268
+Ccedil=199
+Ccirc=264
+Cconint=8752
+Cdot=266
+Cedilla=184
+CenterDot=183
+Cfr=8493
+Chi=935
+CircleDot=8857
+CircleMinus=8854
+CirclePlus=8853
+CircleTimes=8855
+ClockwiseContourIntegral=8754
+CloseCurlyDoubleQuote=8221
+CloseCurlyQuote=8217
+Colon=8759
+Colone=10868
+Congruent=8801
+Conint=8751
+ContourIntegral=8750
+Copf=8450
+Coproduct=8720
+CounterClockwiseContourIntegral=8755
+Cross=10799
+Cscr=119966
+Cup=8915
+CupCap=8781
+DD=8517
+DDotrahd=10513
+DJcy=1026
+DScy=1029
+DZcy=1039
+Dagger=8225
+Darr=8609
+Dashv=10980
+Dcaron=270
+Dcy=1044
+Del=8711
+Delta=916
+Dfr=120071
+DiacriticalAcute=180
+DiacriticalDot=729
+DiacriticalDoubleAcute=733
+DiacriticalGrave=96
+DiacriticalTilde=732
+Diamond=8900
+DifferentialD=8518
+Dopf=120123
+Dot=168
+DotDot=8412
+DotEqual=8784
+DoubleContourIntegral=8751
+DoubleDot=168
+DoubleDownArrow=8659
+DoubleLeftArrow=8656
+DoubleLeftRightArrow=8660
+DoubleLeftTee=10980
+DoubleLongLeftArrow=10232
+DoubleLongLeftRightArrow=10234
+DoubleLongRightArrow=10233
+DoubleRightArrow=8658
+DoubleRightTee=8872
+DoubleUpArrow=8657
+DoubleUpDownArrow=8661
+DoubleVerticalBar=8741
+DownArrow=8595
+DownArrowBar=10515
+DownArrowUpArrow=8693
+DownBreve=785
+DownLeftRightVector=10576
+DownLeftTeeVector=10590
+DownLeftVector=8637
+DownLeftVectorBar=10582
+DownRightTeeVector=10591
+DownRightVector=8641
+DownRightVectorBar=10583
+DownTee=8868
+DownTeeArrow=8615
+Downarrow=8659
+Dscr=119967
+Dstrok=272
+ENG=330
+ETH=208
+Eacute=201
+Ecaron=282
+Ecirc=202
+Ecy=1069
+Edot=278
+Efr=120072
+Egrave=200
+Element=8712
+Emacr=274
+EmptySmallSquare=9723
+EmptyVerySmallSquare=9643
+Eogon=280
+Eopf=120124
+Epsilon=917
+Equal=10869
+EqualTilde=8770
+Equilibrium=8652
+Escr=8496
+Esim=10867
+Eta=919
+Euml=203
+Exists=8707
+ExponentialE=8519
+Fcy=1060
+Ffr=120073
+FilledSmallSquare=9724
+FilledVerySmallSquare=9642
+Fopf=120125
+ForAll=8704
+Fouriertrf=8497
+Fscr=8497
+GJcy=1027
+GT=62
+Gamma=915
+Gammad=988
+Gbreve=286
+Gcedil=290
+Gcirc=284
+Gcy=1043
+Gdot=288
+Gfr=120074
+Gg=8921
+Gopf=120126
+GreaterEqual=8805
+GreaterEqualLess=8923
+GreaterFullEqual=8807
+GreaterGreater=10914
+GreaterLess=8823
+GreaterSlantEqual=10878
+GreaterTilde=8819
+Gscr=119970
+Gt=8811
+HARDcy=1066
+Hacek=711
+Hat=94
+Hcirc=292
+Hfr=8460
+HilbertSpace=8459
+Hopf=8461
+HorizontalLine=9472
+Hscr=8459
+Hstrok=294
+HumpDownHump=8782
+HumpEqual=8783
+IEcy=1045
+IJlig=306
+IOcy=1025
+Iacute=205
+Icirc=206
+Icy=1048
+Idot=304
+Ifr=8465
+Igrave=204
+Im=8465
+Imacr=298
+ImaginaryI=8520
+Implies=8658
+Int=8748
+Integral=8747
+Intersection=8898
+InvisibleComma=8291
+InvisibleTimes=8290
+Iogon=302
+Iopf=120128
+Iota=921
+Iscr=8464
+Itilde=296
+Iukcy=1030
+Iuml=207
+Jcirc=308
+Jcy=1049
+Jfr=120077
+Jopf=120129
+Jscr=119973
+Jsercy=1032
+Jukcy=1028
+KHcy=1061
+KJcy=1036
+Kappa=922
+Kcedil=310
+Kcy=1050
+Kfr=120078
+Kopf=120130
+Kscr=119974
+LJcy=1033
+LT=60
+Lacute=313
+Lambda=923
+Lang=10218
+Laplacetrf=8466
+Larr=8606
+Lcaron=317
+Lcedil=315
+Lcy=1051
+LeftAngleBracket=10216
+LeftArrow=8592
+LeftArrowBar=8676
+LeftArrowRightArrow=8646
+LeftCeiling=8968
+LeftDoubleBracket=10214
+LeftDownTeeVector=10593
+LeftDownVector=8643
+LeftDownVectorBar=10585
+LeftFloor=8970
+LeftRightArrow=8596
+LeftRightVector=10574
+LeftTee=8867
+LeftTeeArrow=8612
+LeftTeeVector=10586
+LeftTriangle=8882
+LeftTriangleBar=10703
+LeftTriangleEqual=8884
+LeftUpDownVector=10577
+LeftUpTeeVector=10592
+LeftUpVector=8639
+LeftUpVectorBar=10584
+LeftVector=8636
+LeftVectorBar=10578
+Leftarrow=8656
+Leftrightarrow=8660
+LessEqualGreater=8922
+LessFullEqual=8806
+LessGreater=8822
+LessLess=10913
+LessSlantEqual=10877
+LessTilde=8818
+Lfr=120079
+Ll=8920
+Lleftarrow=8666
+Lmidot=319
+LongLeftArrow=10229
+LongLeftRightArrow=10231
+LongRightArrow=10230
+Longleftarrow=10232
+Longleftrightarrow=10234
+Longrightarrow=10233
+Lopf=120131
+LowerLeftArrow=8601
+LowerRightArrow=8600
+Lscr=8466
+Lsh=8624
+Lstrok=321
+Lt=8810
+Map=10501
+Mcy=1052
+MediumSpace=8287
+Mellintrf=8499
+Mfr=120080
+MinusPlus=8723
+Mopf=120132
+Mscr=8499
+Mu=924
+NJcy=1034
+Nacute=323
+Ncaron=327
+Ncedil=325
+Ncy=1053
+NegativeMediumSpace=8203
+NegativeThickSpace=8203
+NegativeThinSpace=8203
+NegativeVeryThinSpace=8203
+NestedGreaterGreater=8811
+NestedLessLess=8810
+NewLine=10
+Nfr=120081
+NoBreak=8288
+NonBreakingSpace=160
+Nopf=8469
+Not=10988
+NotCongruent=8802
+NotCupCap=8813
+NotDoubleVerticalBar=8742
+NotElement=8713
+NotEqual=8800
+NotEqualTilde=8770,824
+NotExists=8708
+NotGreater=8815
+NotGreaterEqual=8817
+NotGreaterFullEqual=8807,824
+NotGreaterGreater=8811,824
+NotGreaterLess=8825
+NotGreaterSlantEqual=10878,824
+NotGreaterTilde=8821
+NotHumpDownHump=8782,824
+NotHumpEqual=8783,824
+NotLeftTriangle=8938
+NotLeftTriangleBar=10703,824
+NotLeftTriangleEqual=8940
+NotLess=8814
+NotLessEqual=8816
+NotLessGreater=8824
+NotLessLess=8810,824
+NotLessSlantEqual=10877,824
+NotLessTilde=8820
+NotNestedGreaterGreater=10914,824
+NotNestedLessLess=10913,824
+NotPrecedes=8832
+NotPrecedesEqual=10927,824
+NotPrecedesSlantEqual=8928
+NotReverseElement=8716
+NotRightTriangle=8939
+NotRightTriangleBar=10704,824
+NotRightTriangleEqual=8941
+NotSquareSubset=8847,824
+NotSquareSubsetEqual=8930
+NotSquareSuperset=8848,824
+NotSquareSupersetEqual=8931
+NotSubset=8834,8402
+NotSubsetEqual=8840
+NotSucceeds=8833
+NotSucceedsEqual=10928,824
+NotSucceedsSlantEqual=8929
+NotSucceedsTilde=8831,824
+NotSuperset=8835,8402
+NotSupersetEqual=8841
+NotTilde=8769
+NotTildeEqual=8772
+NotTildeFullEqual=8775
+NotTildeTilde=8777
+NotVerticalBar=8740
+Nscr=119977
+Ntilde=209
+Nu=925
+OElig=338
+Oacute=211
+Ocirc=212
+Ocy=1054
+Odblac=336
+Ofr=120082
+Ograve=210
+Omacr=332
+Omega=937
+Omicron=927
+Oopf=120134
+OpenCurlyDoubleQuote=8220
+OpenCurlyQuote=8216
+Or=10836
+Oscr=119978
+Oslash=216
+Otilde=213
+Otimes=10807
+Ouml=214
+OverBar=8254
+OverBrace=9182
+OverBracket=9140
+OverParenthesis=9180
+PartialD=8706
+Pcy=1055
+Pfr=120083
+Phi=934
+Pi=928
+PlusMinus=177
+Poincareplane=8460
+Popf=8473
+Pr=10939
+Precedes=8826
+PrecedesEqual=10927
+PrecedesSlantEqual=8828
+PrecedesTilde=8830
+Prime=8243
+Product=8719
+Proportion=8759
+Proportional=8733
+Pscr=119979
+Psi=936
+QUOT=34
+Qfr=120084
+Qopf=8474
+Qscr=119980
+RBarr=10512
+REG=174
+Racute=340
+Rang=10219
+Rarr=8608
+Rarrtl=10518
+Rcaron=344
+Rcedil=342
+Rcy=1056
+Re=8476
+ReverseElement=8715
+ReverseEquilibrium=8651
+ReverseUpEquilibrium=10607
+Rfr=8476
+Rho=929
+RightAngleBracket=10217
+RightArrow=8594
+RightArrowBar=8677
+RightArrowLeftArrow=8644
+RightCeiling=8969
+RightDoubleBracket=10215
+RightDownTeeVector=10589
+RightDownVector=8642
+RightDownVectorBar=10581
+RightFloor=8971
+RightTee=8866
+RightTeeArrow=8614
+RightTeeVector=10587
+RightTriangle=8883
+RightTriangleBar=10704
+RightTriangleEqual=8885
+RightUpDownVector=10575
+RightUpTeeVector=10588
+RightUpVector=8638
+RightUpVectorBar=10580
+RightVector=8640
+RightVectorBar=10579
+Rightarrow=8658
+Ropf=8477
+RoundImplies=10608
+Rrightarrow=8667
+Rscr=8475
+Rsh=8625
+RuleDelayed=10740
+SHCHcy=1065
+SHcy=1064
+SOFTcy=1068
+Sacute=346
+Sc=10940
+Scaron=352
+Scedil=350
+Scirc=348
+Scy=1057
+Sfr=120086
+ShortDownArrow=8595
+ShortLeftArrow=8592
+ShortRightArrow=8594
+ShortUpArrow=8593
+Sigma=931
+SmallCircle=8728
+Sopf=120138
+Sqrt=8730
+Square=9633
+SquareIntersection=8851
+SquareSubset=8847
+SquareSubsetEqual=8849
+SquareSuperset=8848
+SquareSupersetEqual=8850
+SquareUnion=8852
+Sscr=119982
+Star=8902
+Sub=8912
+Subset=8912
+SubsetEqual=8838
+Succeeds=8827
+SucceedsEqual=10928
+SucceedsSlantEqual=8829
+SucceedsTilde=8831
+SuchThat=8715
+Sum=8721
+Sup=8913
+Superset=8835
+SupersetEqual=8839
+Supset=8913
+THORN=222
+TRADE=8482
+TSHcy=1035
+TScy=1062
+Tab=9
+Tau=932
+Tcaron=356
+Tcedil=354
+Tcy=1058
+Tfr=120087
+Therefore=8756
+Theta=920
+ThickSpace=8287,8202
+ThinSpace=8201
+Tilde=8764
+TildeEqual=8771
+TildeFullEqual=8773
+TildeTilde=8776
+Topf=120139
+TripleDot=8411
+Tscr=119983
+Tstrok=358
+Uacute=218
+Uarr=8607
+Uarrocir=10569
+Ubrcy=1038
+Ubreve=364
+Ucirc=219
+Ucy=1059
+Udblac=368
+Ufr=120088
+Ugrave=217
+Umacr=362
+UnderBar=95
+UnderBrace=9183
+UnderBracket=9141
+UnderParenthesis=9181
+Union=8899
+UnionPlus=8846
+Uogon=370
+Uopf=120140
+UpArrow=8593
+UpArrowBar=10514
+UpArrowDownArrow=8645
+UpDownArrow=8597
+UpEquilibrium=10606
+UpTee=8869
+UpTeeArrow=8613
+Uparrow=8657
+Updownarrow=8661
+UpperLeftArrow=8598
+UpperRightArrow=8599
+Upsi=978
+Upsilon=933
+Uring=366
+Uscr=119984
+Utilde=360
+Uuml=220
+VDash=8875
+Vbar=10987
+Vcy=1042
+Vdash=8873
+Vdashl=10982
+Vee=8897
+Verbar=8214
+Vert=8214
+VerticalBar=8739
+VerticalLine=124
+VerticalSeparator=10072
+VerticalTilde=8768
+VeryThinSpace=8202
+Vfr=120089
+Vopf=120141
+Vscr=119985
+Vvdash=8874
+Wcirc=372
+Wedge=8896
+Wfr=120090
+Wopf=120142
+Wscr=119986
+Xfr=120091
+Xi=926
+Xopf=120143
+Xscr=119987
+YAcy=1071
+YIcy=1031
+YUcy=1070
+Yacute=221
+Ycirc=374
+Ycy=1067
+Yfr=120092
+Yopf=120144
+Yscr=119988
+Yuml=376
+ZHcy=1046
+Zacute=377
+Zcaron=381
+Zcy=1047
+Zdot=379
+ZeroWidthSpace=8203
+Zeta=918
+Zfr=8488
+Zopf=8484
+Zscr=119989
+aacute=225
+abreve=259
+ac=8766
+acE=8766,819
+acd=8767
+acirc=226
+acute=180
+acy=1072
+aelig=230
+af=8289
+afr=120094
+agrave=224
+alefsym=8501
+aleph=8501
+alpha=945
+amacr=257
+amalg=10815
+amp=38
+and=8743
+andand=10837
+andd=10844
+andslope=10840
+andv=10842
+ang=8736
+ange=10660
+angle=8736
+angmsd=8737
+angmsdaa=10664
+angmsdab=10665
+angmsdac=10666
+angmsdad=10667
+angmsdae=10668
+angmsdaf=10669
+angmsdag=10670
+angmsdah=10671
+angrt=8735
+angrtvb=8894
+angrtvbd=10653
+angsph=8738
+angst=197
+angzarr=9084
+aogon=261
+aopf=120146
+ap=8776
+apE=10864
+apacir=10863
+ape=8778
+apid=8779
+apos=39
+approx=8776
+approxeq=8778
+aring=229
+ascr=119990
+ast=42
+asymp=8776
+asympeq=8781
+atilde=227
+auml=228
+awconint=8755
+awint=10769
+bNot=10989
+backcong=8780
+backepsilon=1014
+backprime=8245
+backsim=8765
+backsimeq=8909
+barvee=8893
+barwed=8965
+barwedge=8965
+bbrk=9141
+bbrktbrk=9142
+bcong=8780
+bcy=1073
+bdquo=8222
+becaus=8757
+because=8757
+bemptyv=10672
+bepsi=1014
+bernou=8492
+beta=946
+beth=8502
+between=8812
+bfr=120095
+bigcap=8898
+bigcirc=9711
+bigcup=8899
+bigodot=10752
+bigoplus=10753
+bigotimes=10754
+bigsqcup=10758
+bigstar=9733
+bigtriangledown=9661
+bigtriangleup=9651
+biguplus=10756
+bigvee=8897
+bigwedge=8896
+bkarow=10509
+blacklozenge=10731
+blacksquare=9642
+blacktriangle=9652
+blacktriangledown=9662
+blacktriangleleft=9666
+blacktriangleright=9656
+blank=9251
+blk12=9618
+blk14=9617
+blk34=9619
+block=9608
+bne=61,8421
+bnequiv=8801,8421
+bnot=8976
+bopf=120147
+bot=8869
+bottom=8869
+bowtie=8904
+boxDL=9559
+boxDR=9556
+boxDl=9558
+boxDr=9555
+boxH=9552
+boxHD=9574
+boxHU=9577
+boxHd=9572
+boxHu=9575
+boxUL=9565
+boxUR=9562
+boxUl=9564
+boxUr=9561
+boxV=9553
+boxVH=9580
+boxVL=9571
+boxVR=9568
+boxVh=9579
+boxVl=9570
+boxVr=9567
+boxbox=10697
+boxdL=9557
+boxdR=9554
+boxdl=9488
+boxdr=9484
+boxh=9472
+boxhD=9573
+boxhU=9576
+boxhd=9516
+boxhu=9524
+boxminus=8863
+boxplus=8862
+boxtimes=8864
+boxuL=9563
+boxuR=9560
+boxul=9496
+boxur=9492
+boxv=9474
+boxvH=9578
+boxvL=9569
+boxvR=9566
+boxvh=9532
+boxvl=9508
+boxvr=9500
+bprime=8245
+breve=728
+brvbar=166
+bscr=119991
+bsemi=8271
+bsim=8765
+bsime=8909
+bsol=92
+bsolb=10693
+bsolhsub=10184
+bull=8226
+bullet=8226
+bump=8782
+bumpE=10926
+bumpe=8783
+bumpeq=8783
+cacute=263
+cap=8745
+capand=10820
+capbrcup=10825
+capcap=10827
+capcup=10823
+capdot=10816
+caps=8745,65024
+caret=8257
+caron=711
+ccaps=10829
+ccaron=269
+ccedil=231
+ccirc=265
+ccups=10828
+ccupssm=10832
+cdot=267
+cedil=184
+cemptyv=10674
+cent=162
+centerdot=183
+cfr=120096
+chcy=1095
+check=10003
+checkmark=10003
+chi=967
+cir=9675
+cirE=10691
+circ=710
+circeq=8791
+circlearrowleft=8634
+circlearrowright=8635
+circledR=174
+circledS=9416
+circledast=8859
+circledcirc=8858
+circleddash=8861
+cire=8791
+cirfnint=10768
+cirmid=10991
+cirscir=10690
+clubs=9827
+clubsuit=9827
+colon=58
+colone=8788
+coloneq=8788
+comma=44
+commat=64
+comp=8705
+compfn=8728
+complement=8705
+complexes=8450
+cong=8773
+congdot=10861
+conint=8750
+copf=120148
+coprod=8720
+copy=169
+copysr=8471
+crarr=8629
+cross=10007
+cscr=119992
+csub=10959
+csube=10961
+csup=10960
+csupe=10962
+ctdot=8943
+cudarrl=10552
+cudarrr=10549
+cuepr=8926
+cuesc=8927
+cularr=8630
+cularrp=10557
+cup=8746
+cupbrcap=10824
+cupcap=10822
+cupcup=10826
+cupdot=8845
+cupor=10821
+cups=8746,65024
+curarr=8631
+curarrm=10556
+curlyeqprec=8926
+curlyeqsucc=8927
+curlyvee=8910
+curlywedge=8911
+curren=164
+curvearrowleft=8630
+curvearrowright=8631
+cuvee=8910
+cuwed=8911
+cwconint=8754
+cwint=8753
+cylcty=9005
+dArr=8659
+dHar=10597
+dagger=8224
+daleth=8504
+darr=8595
+dash=8208
+dashv=8867
+dbkarow=10511
+dblac=733
+dcaron=271
+dcy=1076
+dd=8518
+ddagger=8225
+ddarr=8650
+ddotseq=10871
+deg=176
+delta=948
+demptyv=10673
+dfisht=10623
+dfr=120097
+dharl=8643
+dharr=8642
+diam=8900
+diamond=8900
+diamondsuit=9830
+diams=9830
+die=168
+digamma=989
+disin=8946
+div=247
+divide=247
+divideontimes=8903
+divonx=8903
+djcy=1106
+dlcorn=8990
+dlcrop=8973
+dollar=36
+dopf=120149
+dot=729
+doteq=8784
+doteqdot=8785
+dotminus=8760
+dotplus=8724
+dotsquare=8865
+doublebarwedge=8966
+downarrow=8595
+downdownarrows=8650
+downharpoonleft=8643
+downharpoonright=8642
+drbkarow=10512
+drcorn=8991
+drcrop=8972
+dscr=119993
+dscy=1109
+dsol=10742
+dstrok=273
+dtdot=8945
+dtri=9663
+dtrif=9662
+duarr=8693
+duhar=10607
+dwangle=10662
+dzcy=1119
+dzigrarr=10239
+eDDot=10871
+eDot=8785
+eacute=233
+easter=10862
+ecaron=283
+ecir=8790
+ecirc=234
+ecolon=8789
+ecy=1101
+edot=279
+ee=8519
+efDot=8786
+efr=120098
+eg=10906
+egrave=232
+egs=10902
+egsdot=10904
+el=10905
+elinters=9191
+ell=8467
+els=10901
+elsdot=10903
+emacr=275
+empty=8709
+emptyset=8709
+emptyv=8709
+emsp=8195
+emsp13=8196
+emsp14=8197
+eng=331
+ensp=8194
+eogon=281
+eopf=120150
+epar=8917
+eparsl=10723
+eplus=10865
+epsi=949
+epsilon=949
+epsiv=1013
+eqcirc=8790
+eqcolon=8789
+eqsim=8770
+eqslantgtr=10902
+eqslantless=10901
+equals=61
+equest=8799
+equiv=8801
+equivDD=10872
+eqvparsl=10725
+erDot=8787
+erarr=10609
+escr=8495
+esdot=8784
+esim=8770
+eta=951
+eth=240
+euml=235
+euro=8364
+excl=33
+exist=8707
+expectation=8496
+exponentiale=8519
+fallingdotseq=8786
+fcy=1092
+female=9792
+ffilig=64259
+fflig=64256
+ffllig=64260
+ffr=120099
+filig=64257
+fjlig=102,106
+flat=9837
+fllig=64258
+fltns=9649
+fnof=402
+fopf=120151
+forall=8704
+fork=8916
+forkv=10969
+fpartint=10765
+frac12=189
+frac13=8531
+frac14=188
+frac15=8533
+frac16=8537
+frac18=8539
+frac23=8532
+frac25=8534
+frac34=190
+frac35=8535
+frac38=8540
+frac45=8536
+frac56=8538
+frac58=8541
+frac78=8542
+frasl=8260
+frown=8994
+fscr=119995
+gE=8807
+gEl=10892
+gacute=501
+gamma=947
+gammad=989
+gap=10886
+gbreve=287
+gcirc=285
+gcy=1075
+gdot=289
+ge=8805
+gel=8923
+geq=8805
+geqq=8807
+geqslant=10878
+ges=10878
+gescc=10921
+gesdot=10880
+gesdoto=10882
+gesdotol=10884
+gesl=8923,65024
+gesles=10900
+gfr=120100
+gg=8811
+ggg=8921
+gimel=8503
+gjcy=1107
+gl=8823
+glE=10898
+gla=10917
+glj=10916
+gnE=8809
+gnap=10890
+gnapprox=10890
+gne=10888
+gneq=10888
+gneqq=8809
+gnsim=8935
+gopf=120152
+grave=96
+gscr=8458
+gsim=8819
+gsime=10894
+gsiml=10896
+gt=62
+gtcc=10919
+gtcir=10874
+gtdot=8919
+gtlPar=10645
+gtquest=10876
+gtrapprox=10886
+gtrarr=10616
+gtrdot=8919
+gtreqless=8923
+gtreqqless=10892
+gtrless=8823
+gtrsim=8819
+gvertneqq=8809,65024
+gvnE=8809,65024
+hArr=8660
+hairsp=8202
+half=189
+hamilt=8459
+hardcy=1098
+harr=8596
+harrcir=10568
+harrw=8621
+hbar=8463
+hcirc=293
+hearts=9829
+heartsuit=9829
+hellip=8230
+hercon=8889
+hfr=120101
+hksearow=10533
+hkswarow=10534
+hoarr=8703
+homtht=8763
+hookleftarrow=8617
+hookrightarrow=8618
+hopf=120153
+horbar=8213
+hscr=119997
+hslash=8463
+hstrok=295
+hybull=8259
+hyphen=8208
+iacute=237
+ic=8291
+icirc=238
+icy=1080
+iecy=1077
+iexcl=161
+iff=8660
+ifr=120102
+igrave=236
+ii=8520
+iiiint=10764
+iiint=8749
+iinfin=10716
+iiota=8489
+ijlig=307
+imacr=299
+image=8465
+imagline=8464
+imagpart=8465
+imath=305
+imof=8887
+imped=437
+in=8712
+incare=8453
+infin=8734
+infintie=10717
+inodot=305
+int=8747
+intcal=8890
+integers=8484
+intercal=8890
+intlarhk=10775
+intprod=10812
+iocy=1105
+iogon=303
+iopf=120154
+iota=953
+iprod=10812
+iquest=191
+iscr=119998
+isin=8712
+isinE=8953
+isindot=8949
+isins=8948
+isinsv=8947
+isinv=8712
+it=8290
+itilde=297
+iukcy=1110
+iuml=239
+jcirc=309
+jcy=1081
+jfr=120103
+jmath=567
+jopf=120155
+jscr=119999
+jsercy=1112
+jukcy=1108
+kappa=954
+kappav=1008
+kcedil=311
+kcy=1082
+kfr=120104
+kgreen=312
+khcy=1093
+kjcy=1116
+kopf=120156
+kscr=120000
+lAarr=8666
+lArr=8656
+lAtail=10523
+lBarr=10510
+lE=8806
+lEg=10891
+lHar=10594
+lacute=314
+laemptyv=10676
+lagran=8466
+lambda=955
+lang=10216
+langd=10641
+langle=10216
+lap=10885
+laquo=171
+larr=8592
+larrb=8676
+larrbfs=10527
+larrfs=10525
+larrhk=8617
+larrlp=8619
+larrpl=10553
+larrsim=10611
+larrtl=8610
+lat=10923
+latail=10521
+late=10925
+lates=10925,65024
+lbarr=10508
+lbbrk=10098
+lbrace=123
+lbrack=91
+lbrke=10635
+lbrksld=10639
+lbrkslu=10637
+lcaron=318
+lcedil=316
+lceil=8968
+lcub=123
+lcy=1083
+ldca=10550
+ldquo=8220
+ldquor=8222
+ldrdhar=10599
+ldrushar=10571
+ldsh=8626
+le=8804
+leftarrow=8592
+leftarrowtail=8610
+leftharpoondown=8637
+leftharpoonup=8636
+leftleftarrows=8647
+leftrightarrow=8596
+leftrightarrows=8646
+leftrightharpoons=8651
+leftrightsquigarrow=8621
+leftthreetimes=8907
+leg=8922
+leq=8804
+leqq=8806
+leqslant=10877
+les=10877
+lescc=10920
+lesdot=10879
+lesdoto=10881
+lesdotor=10883
+lesg=8922,65024
+lesges=10899
+lessapprox=10885
+lessdot=8918
+lesseqgtr=8922
+lesseqqgtr=10891
+lessgtr=8822
+lesssim=8818
+lfisht=10620
+lfloor=8970
+lfr=120105
+lg=8822
+lgE=10897
+lhard=8637
+lharu=8636
+lharul=10602
+lhblk=9604
+ljcy=1113
+ll=8810
+llarr=8647
+llcorner=8990
+llhard=10603
+lltri=9722
+lmidot=320
+lmoust=9136
+lmoustache=9136
+lnE=8808
+lnap=10889
+lnapprox=10889
+lne=10887
+lneq=10887
+lneqq=8808
+lnsim=8934
+loang=10220
+loarr=8701
+lobrk=10214
+longleftarrow=10229
+longleftrightarrow=10231
+longmapsto=10236
+longrightarrow=10230
+looparrowleft=8619
+looparrowright=8620
+lopar=10629
+lopf=120157
+loplus=10797
+lotimes=10804
+lowast=8727
+lowbar=95
+loz=9674
+lozenge=9674
+lozf=10731
+lpar=40
+lparlt=10643
+lrarr=8646
+lrcorner=8991
+lrhar=8651
+lrhard=10605
+lrm=8206
+lrtri=8895
+lsaquo=8249
+lscr=120001
+lsh=8624
+lsim=8818
+lsime=10893
+lsimg=10895
+lsqb=91
+lsquo=8216
+lsquor=8218
+lstrok=322
+lt=60
+ltcc=10918
+ltcir=10873
+ltdot=8918
+lthree=8907
+ltimes=8905
+ltlarr=10614
+ltquest=10875
+ltrPar=10646
+ltri=9667
+ltrie=8884
+ltrif=9666
+lurdshar=10570
+luruhar=10598
+lvertneqq=8808,65024
+lvnE=8808,65024
+mDDot=8762
+macr=175
+male=9794
+malt=10016
+maltese=10016
+map=8614
+mapsto=8614
+mapstodown=8615
+mapstoleft=8612
+mapstoup=8613
+marker=9646
+mcomma=10793
+mcy=1084
+mdash=8212
+measuredangle=8737
+mfr=120106
+mho=8487
+micro=181
+mid=8739
+midast=42
+midcir=10992
+middot=183
+minus=8722
+minusb=8863
+minusd=8760
+minusdu=10794
+mlcp=10971
+mldr=8230
+mnplus=8723
+models=8871
+mopf=120158
+mp=8723
+mscr=120002
+mstpos=8766
+mu=956
+multimap=8888
+mumap=8888
+nGg=8921,824
+nGt=8811,8402
+nGtv=8811,824
+nLeftarrow=8653
+nLeftrightarrow=8654
+nLl=8920,824
+nLt=8810,8402
+nLtv=8810,824
+nRightarrow=8655
+nVDash=8879
+nVdash=8878
+nabla=8711
+nacute=324
+nang=8736,8402
+nap=8777
+napE=10864,824
+napid=8779,824
+napos=329
+napprox=8777
+natur=9838
+natural=9838
+naturals=8469
+nbsp=160
+nbump=8782,824
+nbumpe=8783,824
+ncap=10819
+ncaron=328
+ncedil=326
+ncong=8775
+ncongdot=10861,824
+ncup=10818
+ncy=1085
+ndash=8211
+ne=8800
+neArr=8663
+nearhk=10532
+nearr=8599
+nearrow=8599
+nedot=8784,824
+nequiv=8802
+nesear=10536
+nesim=8770,824
+nexist=8708
+nexists=8708
+nfr=120107
+ngE=8807,824
+nge=8817
+ngeq=8817
+ngeqq=8807,824
+ngeqslant=10878,824
+nges=10878,824
+ngsim=8821
+ngt=8815
+ngtr=8815
+nhArr=8654
+nharr=8622
+nhpar=10994
+ni=8715
+nis=8956
+nisd=8954
+niv=8715
+njcy=1114
+nlArr=8653
+nlE=8806,824
+nlarr=8602
+nldr=8229
+nle=8816
+nleftarrow=8602
+nleftrightarrow=8622
+nleq=8816
+nleqq=8806,824
+nleqslant=10877,824
+nles=10877,824
+nless=8814
+nlsim=8820
+nlt=8814
+nltri=8938
+nltrie=8940
+nmid=8740
+nopf=120159
+not=172
+notin=8713
+notinE=8953,824
+notindot=8949,824
+notinva=8713
+notinvb=8951
+notinvc=8950
+notni=8716
+notniva=8716
+notnivb=8958
+notnivc=8957
+npar=8742
+nparallel=8742
+nparsl=11005,8421
+npart=8706,824
+npolint=10772
+npr=8832
+nprcue=8928
+npre=10927,824
+nprec=8832
+npreceq=10927,824
+nrArr=8655
+nrarr=8603
+nrarrc=10547,824
+nrarrw=8605,824
+nrightarrow=8603
+nrtri=8939
+nrtrie=8941
+nsc=8833
+nsccue=8929
+nsce=10928,824
+nscr=120003
+nshortmid=8740
+nshortparallel=8742
+nsim=8769
+nsime=8772
+nsimeq=8772
+nsmid=8740
+nspar=8742
+nsqsube=8930
+nsqsupe=8931
+nsub=8836
+nsubE=10949,824
+nsube=8840
+nsubset=8834,8402
+nsubseteq=8840
+nsubseteqq=10949,824
+nsucc=8833
+nsucceq=10928,824
+nsup=8837
+nsupE=10950,824
+nsupe=8841
+nsupset=8835,8402
+nsupseteq=8841
+nsupseteqq=10950,824
+ntgl=8825
+ntilde=241
+ntlg=8824
+ntriangleleft=8938
+ntrianglelefteq=8940
+ntriangleright=8939
+ntrianglerighteq=8941
+nu=957
+num=35
+numero=8470
+numsp=8199
+nvDash=8877
+nvHarr=10500
+nvap=8781,8402
+nvdash=8876
+nvge=8805,8402
+nvgt=62,8402
+nvinfin=10718
+nvlArr=10498
+nvle=8804,8402
+nvlt=60,8402
+nvltrie=8884,8402
+nvrArr=10499
+nvrtrie=8885,8402
+nvsim=8764,8402
+nwArr=8662
+nwarhk=10531
+nwarr=8598
+nwarrow=8598
+nwnear=10535
+oS=9416
+oacute=243
+oast=8859
+ocir=8858
+ocirc=244
+ocy=1086
+odash=8861
+odblac=337
+odiv=10808
+odot=8857
+odsold=10684
+oelig=339
+ofcir=10687
+ofr=120108
+ogon=731
+ograve=242
+ogt=10689
+ohbar=10677
+ohm=937
+oint=8750
+olarr=8634
+olcir=10686
+olcross=10683
+oline=8254
+olt=10688
+omacr=333
+omega=969
+omicron=959
+omid=10678
+ominus=8854
+oopf=120160
+opar=10679
+operp=10681
+oplus=8853
+or=8744
+orarr=8635
+ord=10845
+order=8500
+orderof=8500
+ordf=170
+ordm=186
+origof=8886
+oror=10838
+orslope=10839
+orv=10843
+oscr=8500
+oslash=248
+osol=8856
+otilde=245
+otimes=8855
+otimesas=10806
+ouml=246
+ovbar=9021
+par=8741
+para=182
+parallel=8741
+parsim=10995
+parsl=11005
+part=8706
+pcy=1087
+percnt=37
+period=46
+permil=8240
+perp=8869
+pertenk=8241
+pfr=120109
+phi=966
+phiv=981
+phmmat=8499
+phone=9742
+pi=960
+pitchfork=8916
+piv=982
+planck=8463
+planckh=8462
+plankv=8463
+plus=43
+plusacir=10787
+plusb=8862
+pluscir=10786
+plusdo=8724
+plusdu=10789
+pluse=10866
+plusmn=177
+plussim=10790
+plustwo=10791
+pm=177
+pointint=10773
+popf=120161
+pound=163
+pr=8826
+prE=10931
+prap=10935
+prcue=8828
+pre=10927
+prec=8826
+precapprox=10935
+preccurlyeq=8828
+preceq=10927
+precnapprox=10937
+precneqq=10933
+precnsim=8936
+precsim=8830
+prime=8242
+primes=8473
+prnE=10933
+prnap=10937
+prnsim=8936
+prod=8719
+profalar=9006
+profline=8978
+profsurf=8979
+prop=8733
+propto=8733
+prsim=8830
+prurel=8880
+pscr=120005
+psi=968
+puncsp=8200
+qfr=120110
+qint=10764
+qopf=120162
+qprime=8279
+qscr=120006
+quaternions=8461
+quatint=10774
+quest=63
+questeq=8799
+quot=34
+rAarr=8667
+rArr=8658
+rAtail=10524
+rBarr=10511
+rHar=10596
+race=8765,817
+racute=341
+radic=8730
+raemptyv=10675
+rang=10217
+rangd=10642
+range=10661
+rangle=10217
+raquo=187
+rarr=8594
+rarrap=10613
+rarrb=8677
+rarrbfs=10528
+rarrc=10547
+rarrfs=10526
+rarrhk=8618
+rarrlp=8620
+rarrpl=10565
+rarrsim=10612
+rarrtl=8611
+rarrw=8605
+ratail=10522
+ratio=8758
+rationals=8474
+rbarr=10509
+rbbrk=10099
+rbrace=125
+rbrack=93
+rbrke=10636
+rbrksld=10638
+rbrkslu=10640
+rcaron=345
+rcedil=343
+rceil=8969
+rcub=125
+rcy=1088
+rdca=10551
+rdldhar=10601
+rdquo=8221
+rdquor=8221
+rdsh=8627
+real=8476
+realine=8475
+realpart=8476
+reals=8477
+rect=9645
+reg=174
+rfisht=10621
+rfloor=8971
+rfr=120111
+rhard=8641
+rharu=8640
+rharul=10604
+rho=961
+rhov=1009
+rightarrow=8594
+rightarrowtail=8611
+rightharpoondown=8641
+rightharpoonup=8640
+rightleftarrows=8644
+rightleftharpoons=8652
+rightrightarrows=8649
+rightsquigarrow=8605
+rightthreetimes=8908
+ring=730
+risingdotseq=8787
+rlarr=8644
+rlhar=8652
+rlm=8207
+rmoust=9137
+rmoustache=9137
+rnmid=10990
+roang=10221
+roarr=8702
+robrk=10215
+ropar=10630
+ropf=120163
+roplus=10798
+rotimes=10805
+rpar=41
+rpargt=10644
+rppolint=10770
+rrarr=8649
+rsaquo=8250
+rscr=120007
+rsh=8625
+rsqb=93
+rsquo=8217
+rsquor=8217
+rthree=8908
+rtimes=8906
+rtri=9657
+rtrie=8885
+rtrif=9656
+rtriltri=10702
+ruluhar=10600
+rx=8478
+sacute=347
+sbquo=8218
+sc=8827
+scE=10932
+scap=10936
+scaron=353
+sccue=8829
+sce=10928
+scedil=351
+scirc=349
+scnE=10934
+scnap=10938
+scnsim=8937
+scpolint=10771
+scsim=8831
+scy=1089
+sdot=8901
+sdotb=8865
+sdote=10854
+seArr=8664
+searhk=10533
+searr=8600
+searrow=8600
+sect=167
+semi=59
+seswar=10537
+setminus=8726
+setmn=8726
+sext=10038
+sfr=120112
+sfrown=8994
+sharp=9839
+shchcy=1097
+shcy=1096
+shortmid=8739
+shortparallel=8741
+shy=173
+sigma=963
+sigmaf=962
+sigmav=962
+sim=8764
+simdot=10858
+sime=8771
+simeq=8771
+simg=10910
+simgE=10912
+siml=10909
+simlE=10911
+simne=8774
+simplus=10788
+simrarr=10610
+slarr=8592
+smallsetminus=8726
+smashp=10803
+smeparsl=10724
+smid=8739
+smile=8995
+smt=10922
+smte=10924
+smtes=10924,65024
+softcy=1100
+sol=47
+solb=10692
+solbar=9023
+sopf=120164
+spades=9824
+spadesuit=9824
+spar=8741
+sqcap=8851
+sqcaps=8851,65024
+sqcup=8852
+sqcups=8852,65024
+sqsub=8847
+sqsube=8849
+sqsubset=8847
+sqsubseteq=8849
+sqsup=8848
+sqsupe=8850
+sqsupset=8848
+sqsupseteq=8850
+squ=9633
+square=9633
+squarf=9642
+squf=9642
+srarr=8594
+sscr=120008
+ssetmn=8726
+ssmile=8995
+sstarf=8902
+star=9734
+starf=9733
+straightepsilon=1013
+straightphi=981
+strns=175
+sub=8834
+subE=10949
+subdot=10941
+sube=8838
+subedot=10947
+submult=10945
+subnE=10955
+subne=8842
+subplus=10943
+subrarr=10617
+subset=8834
+subseteq=8838
+subseteqq=10949
+subsetneq=8842
+subsetneqq=10955
+subsim=10951
+subsub=10965
+subsup=10963
+succ=8827
+succapprox=10936
+succcurlyeq=8829
+succeq=10928
+succnapprox=10938
+succneqq=10934
+succnsim=8937
+succsim=8831
+sum=8721
+sung=9834
+sup=8835
+sup1=185
+sup2=178
+sup3=179
+supE=10950
+supdot=10942
+supdsub=10968
+supe=8839
+supedot=10948
+suphsol=10185
+suphsub=10967
+suplarr=10619
+supmult=10946
+supnE=10956
+supne=8843
+supplus=10944
+supset=8835
+supseteq=8839
+supseteqq=10950
+supsetneq=8843
+supsetneqq=10956
+supsim=10952
+supsub=10964
+supsup=10966
+swArr=8665
+swarhk=10534
+swarr=8601
+swarrow=8601
+swnwar=10538
+szlig=223
+target=8982
+tau=964
+tbrk=9140
+tcaron=357
+tcedil=355
+tcy=1090
+tdot=8411
+telrec=8981
+tfr=120113
+there4=8756
+therefore=8756
+theta=952
+thetasym=977
+thetav=977
+thickapprox=8776
+thicksim=8764
+thinsp=8201
+thkap=8776
+thksim=8764
+thorn=254
+tilde=732
+times=215
+timesb=8864
+timesbar=10801
+timesd=10800
+tint=8749
+toea=10536
+top=8868
+topbot=9014
+topcir=10993
+topf=120165
+topfork=10970
+tosa=10537
+tprime=8244
+trade=8482
+triangle=9653
+triangledown=9663
+triangleleft=9667
+trianglelefteq=8884
+triangleq=8796
+triangleright=9657
+trianglerighteq=8885
+tridot=9708
+trie=8796
+triminus=10810
+triplus=10809
+trisb=10701
+tritime=10811
+trpezium=9186
+tscr=120009
+tscy=1094
+tshcy=1115
+tstrok=359
+twixt=8812
+twoheadleftarrow=8606
+twoheadrightarrow=8608
+uArr=8657
+uHar=10595
+uacute=250
+uarr=8593
+ubrcy=1118
+ubreve=365
+ucirc=251
+ucy=1091
+udarr=8645
+udblac=369
+udhar=10606
+ufisht=10622
+ufr=120114
+ugrave=249
+uharl=8639
+uharr=8638
+uhblk=9600
+ulcorn=8988
+ulcorner=8988
+ulcrop=8975
+ultri=9720
+umacr=363
+uml=168
+uogon=371
+uopf=120166
+uparrow=8593
+updownarrow=8597
+upharpoonleft=8639
+upharpoonright=8638
+uplus=8846
+upsi=965
+upsih=978
+upsilon=965
+upuparrows=8648
+urcorn=8989
+urcorner=8989
+urcrop=8974
+uring=367
+urtri=9721
+uscr=120010
+utdot=8944
+utilde=361
+utri=9653
+utrif=9652
+uuarr=8648
+uuml=252
+uwangle=10663
+vArr=8661
+vBar=10984
+vBarv=10985
+vDash=8872
+vangrt=10652
+varepsilon=1013
+varkappa=1008
+varnothing=8709
+varphi=981
+varpi=982
+varpropto=8733
+varr=8597
+varrho=1009
+varsigma=962
+varsubsetneq=8842,65024
+varsubsetneqq=10955,65024
+varsupsetneq=8843,65024
+varsupsetneqq=10956,65024
+vartheta=977
+vartriangleleft=8882
+vartriangleright=8883
+vcy=1074
+vdash=8866
+vee=8744
+veebar=8891
+veeeq=8794
+vellip=8942
+verbar=124
+vert=124
+vfr=120115
+vltri=8882
+vnsub=8834,8402
+vnsup=8835,8402
+vopf=120167
+vprop=8733
+vrtri=8883
+vscr=120011
+vsubnE=10955,65024
+vsubne=8842,65024
+vsupnE=10956,65024
+vsupne=8843,65024
+vzigzag=10650
+wcirc=373
+wedbar=10847
+wedge=8743
+wedgeq=8793
+weierp=8472
+wfr=120116
+wopf=120168
+wp=8472
+wr=8768
+wreath=8768
+wscr=120012
+xcap=8898
+xcirc=9711
+xcup=8899
+xdtri=9661
+xfr=120117
+xhArr=10234
+xharr=10231
+xi=958
+xlArr=10232
+xlarr=10229
+xmap=10236
+xnis=8955
+xodot=10752
+xopf=120169
+xoplus=10753
+xotime=10754
+xrArr=10233
+xrarr=10230
+xscr=120013
+xsqcup=10758
+xuplus=10756
+xutri=9651
+xvee=8897
+xwedge=8896
+yacute=253
+yacy=1103
+ycirc=375
+ycy=1099
+yen=165
+yfr=120118
+yicy=1111
+yopf=120170
+yscr=120014
+yucy=1102
+yuml=255
+zacute=378
+zcaron=382
+zcy=1079
+zdot=380
+zeetrf=8488
+zeta=950
+zfr=120119
+zhcy=1078
+zigrarr=8669
+zopf=120171
+zscr=120015
+zwj=8205
+zwnj=8204
+"""
+
+/** The entities that have been looked up, with what each stands for. */
+let FOUND: [str: str] = [:]
+
+/**
+ * What a named entity stands for.
+ *
+ * nil: HTML has no entity of that name.
+ */
+fn entity(name: str) → str?
+    if let known = FOUND[name]
+        → known
+    let table = Scanner(ENTITIES)
+    _ = table.through("\n" + name + "=") ?? → nil
+    let text = table.upTo("\n").split(",").map(code → (code.toInt() ?? 65533).toChar().toString()).join("")
+    FOUND[name] = text
+    → text
+
+/** The character of a numeric reference, from its digits: as browsers read it, so that none is refused. */
+fn numbered(digits: str, hex: bool) → str
+    var n = 0
+    for c in digits.chars() if n < 0x110000
+        let d = if c ≥ 'a' then c.toInt() - 'a'.toInt() + 10 else if c ≥ 'A' then c.toInt() - 'A'.toInt() + 10 else c.toInt() - '0'.toInt()
+        n = n * (if hex then 16 else 10) + d
+    if n ∈ [128, 159]
+        → WINDOWS[n - 128].toChar().toString()
+    → if n == 0 ∨ n > 0x10FFFF ∨ n ∈ [0xD800, 0xDFFF] then NO_CHARACTER else n.toChar().toString()
+
+/** What the reference after an `&` stands for, taken from `t`; "&", with nothing taken, if it is none. */
+fn reference(t: Scanner, attribute: bool) → str
+    let mark = t.at
+    if t.take("#")
+        let hex = t.take("x") ∨ t.take("X")
+        let digits = t.span(if hex then "0123456789abcdefABCDEF" else "0123456789")
+        _ = t.take(";")
+        if digits ≠ ""
+            → numbered(digits, hex)
+        t.at = mark
+        → "&"
+    let name = t.span("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    let whole = if t.take(";") then entity(name) else nil
+    if whole ≠ nil
+        → whole
+    // Without its semicolon an old entity counts: the longest that the name begins with. In an attribute it does not
+    // where `=` or more of a name follows, so that `?a=1&copy=2` in a link stays what it is.
+    let length = [6, 5, 4, 3, 2].find(n → n ≤ name.length ∧ OLD_ENTITIES.contains(" " + name.slice(0, n) + " ")) ?? 0
+    t.at = mark + length
+    if length == 0 ∨ (attribute ∧ (length < name.length ∨ t.peek() == '='))
+        t.at = mark
+        → "&"
+    → entity(name.slice(0, length)) ?? "&"
+
+/** A text with its entities and character references as the characters they stand for; what is no entity stays as written. */
+fn decoded(raw: str, attribute: bool = false) → str
+    if ¬raw.contains("&")
+        → raw
+    let t = Scanner(raw)
+    var out: [str] = []
+    while true
+        out.push(t.upTo("&"))
+        if ¬t.take("&")
+            → out.join("")
+        out.push(reference(t, attribute))
+    → out.join("")
+
+/** A text as HTML writes it between tags. */
+fn escapedText(text: str) → str
+    → Xml.escape(text).replace(NBSP, "&nbsp;")
+
+/** A text as HTML writes it as the value of an attribute, in double quotes. */
+fn escapedValue(text: str) → str
+    → text.replace("&", "&amp;").replace("\"", "&quot;").replace(NBSP, "&nbsp;")
+
+fn setOf(names: [str]) → [str: bool]
+    → [name: true for name in names]
+
+// The longer lists as sets, for the reader, which asks at every tag.
+let SPECIAL_SET = setOf(SPECIAL)
+let NOT_FRAMES_SET = setOf(NOT_FRAMES)
+let TABLE_ONLY_SET = setOf(TABLE_ONLY)
+let HEAD_ONLY_SET = setOf(HEAD_ONLY)
+let VOID_SET = setOf(VOID)
+let ENDS_FOREIGN_SET = setOf(ENDS_FOREIGN)
+let ENDS_PARAGRAPH_SET = setOf(ENDS_PARAGRAPH)
+
+/** The open elements that the start of `tag` ends, and the elements that the search for one of them does not go beyond. */
+fn ended(tag: str) → ([str], [str])
+    match tag
+        "li": → (["li"], LIST_WALLS)
+        "dt" | "dd": → (["dt", "dd"], LIST_WALLS)
+        "tr": → (["tr", "caption", "colgroup"], ["table", "template"])
+        "td" | "th": → (["td", "th", "caption", "colgroup"], ["tr", "table", "template"])
+        "thead" | "tbody" | "tfoot" | "caption" | "colgroup": → (["thead", "tbody", "tfoot", "tr", "caption", "colgroup"], ["table", "template"])
+        "col": → (["thead", "tbody", "tfoot", "tr", "caption"], ["table", "template"])
+        _: → if ENDS_PARAGRAPH_SET.contains(tag) then (["p"], WALLS_AND_BUTTON) else ([], [])
+
+/** True if a part of a table (`inside`) may hold an element of this name directly. */
+fn belongs(tag: str, inside: str) → bool
+    if tag ∈ ["script", "style", "template"] ∨ inside ∉ TABLE_PARTS
+        → true
+    match inside
+        "table": → tag ∈ ["caption", "colgroup", "tbody", "thead", "tfoot"]
+        "tr": → tag ∈ ["td", "th"]
+        _: → tag == "tr"
+
+/** The elements of `xs` with those from `from` to `to` replaced: by `clones`, then `block`, then `extra`. */
+fn restacked<T>(xs: [T], from: int, to: int, clones: [T], block: T, extra: T) → [T]
+    → [xs[i] for i in [0, from[] + clones + [block, extra] + [xs[i] for i in ]to, len(xs)[]
+
+/**
+ * Reads HTML into nodes, building the tree as a browser builds it.
+ *
+ * The elements that are open are a stack, and `levels` holds the children read so far of each, with the nodes of the
+ * top level first: an element is made, and put among the children of the one below it, when it is closed.
+ */
+class HtmlReader(source: str, whole: bool = true, inside: str = "")
+    let s: Scanner = Scanner(if source.contains("\r") then source.replace("\r\n", "\n").replace("\r", "\n") else source)
+    var levels: [[Node]] = [[]]
+    var names: [str] = []
+    var attrs: [[str: str]] = []
+    /** A number for each open element, by which the formatting that is live knows whether its element is still open. */
+    var ids: [int] = []
+    /** For each open element, whether it was written inside a table where it cannot be, and so goes in front of the table. */
+    var fostered: [bool] = []
+    /** For each open element, the namespaces it is in: none for HTML, those of SVG or MathML inside an `<svg>` or a `<math>`. */
+    var scopes: [[str: str]] = []
+    var made: int = 0
+    // The formatting elements that are live: opened and not yet ended by their own end tag. One whose element was
+    // closed by another's end is opened again where text goes on. An id of -1 marks where a cell or a caption begins.
+    var liveIds: [int] = []
+    var liveNames: [str] = []
+    var liveAttrs: [[str: str]] = []
+    /** True after `<pre>` or `<listing>`, whose first line break is not part of the text. */
+    var afterPre: bool = false
+    // How far into a page the reader is: 0 before `<html>`, 1 before the head, 2 in it, 3 after it, 4 in the body,
+    // 5 after `</body>`, 6 after `</html>`. A piece of HTML that is no page is all body.
+    var phase: int = if whole then 0 else 4
+    /** The children of the page's head, once it is closed: what a head holds and follows `</head>` joins them. */
+    var headKids: [Node] = []
+    var aside: bool = false
+    // The comments written after `</body>` and after `</html>`: they follow the body, and the page.
+    var afterBody: [Node] = []
+    var afterHtml: [Node] = []
+    /** True from `<form>` to `</form>`: no form opens in another. */
+    var form: bool = false
+    /** True for a page of an old kind, or one that does not say its kind: there a table does not end a paragraph. */
+    var quirks: bool = whole
+    /** For each open element "", and for a template what it holds (`holding`), "?" until its first tag says. */
+    var modes: [str] = []
+    var templates: int = 0
+    /** How many open elements stand for what a piece of HTML is read inside: they are never closed. */
+    var base: int = 0
+    /** How many elements of each name are open. */
+    var counts: [str: int] = [:]
+    /** What is to follow an open element, by its number, once it is closed. */
+    var late: [int: [Node]] = [:]
+    /** True while the page may yet turn out to be one of frames: nothing that shows has been written. */
+    var frameOk: bool = true
+
+    /** The open element on top; for a template that holds parts of a table, the part of a table that it stands for. */
+    fn top() → str
+        let name = names.last() ?? ""
+        let mode = modes.last() ?? ""
+        → if name ≠ "template" ∨ mode == "" ∨ mode == "?" then name else mode
+
+    /** True where a part of a table can be written: in a table, or in a template that holds such parts. */
+    fn tabled() → bool
+        var k = len(names) - 1
+        while k ≥ 0 ∧ names[k] ≠ "table" ∧ names[k] ≠ "template"
+            k -= 1
+        → if k < 0 then ¬whole else names[k] == "table" ∨ modes[k] ≠ ""
+
+    /** True for a part of a table that the template on top cannot hold, having begun with a smaller part; and for anything but a column in a template of columns. */
+    fn refused(tag: str) → bool
+        if names.last() ≠ "template"
+            → false
+        match top()
+            "colgroup": → tag ≠ "col" ∧ tag ≠ "template"
+            "tbody": → tag ∈ ["caption", "col", "colgroup", "tbody", "tfoot", "thead"]
+            "tr": → tag ∈ ["caption", "col", "colgroup", "tbody", "tfoot", "thead", "tr"]
+            _: → false
+
+    /** Adds a node to the children at `level`. Text that follows text is one text, as it would be had nothing stood between them. */
+    fn add(node: Node, level: int)
+        if node.kind() == "text" ∧ node.text() == ""
+            return
+        let into = levels[level]
+        let last = into.last()
+        if last ≠ nil ∧ last.kind() == "text" ∧ node.kind() == "text"
+            into[len(into) - 1] = Text(last.text() + node.text())
+        else
+            into.push(node)
+
+    /** Where what a table cannot hold goes: among the children of the table's parent, in front of the table. Otherwise the open element. */
+    fn put(node: Node, foster: bool)
+        var k = if foster then len(names) - 1 else -1
+        while k ≥ 0 ∧ names[k] ≠ "table" ∧ names[k] ≠ "template"
+            k -= 1
+        if k < 0
+            → add(node, len(levels) - 1)
+        if names[k] == "table" ∨ k + 1 == len(names)
+            → add(node, if names[k] == "table" then k else k + 1)
+        // In a template that stands for a table, it follows the part that is open.
+        let part = ids[k + 1]
+        late[part] = (late[part] ?? []) + [node]
+
+    /** True where what is written is SVG or MathML and not HTML: inside an `<svg>` or a `<math>`, but not in one of their elements that holds HTML again. */
+    fn foreign() → bool
+        let scope = scopes.last() ?? [:]
+        if len(scope) == 0
+            → false
+        let at = top()
+        if scope == MATH_SCOPE
+            → at ∉ MATH_TEXT ∧ ¬(at == "annotation-xml" ∧ ((attrs.last() ?? [:])["encoding"] ?? "").lower() ∈ ["text/html", "application/xhtml+xml"])
+        → at ∉ SVG_HTML
+
+    /** True if this start tag, written here, is an element of SVG or MathML. */
+    fn alien(tag: str, own: [str: str]) → bool
+        let scope = scopes.last() ?? [:]
+        if len(scope) == 0
+            → false
+        if scope == MATH_SCOPE ∧ top() ∈ MATH_TEXT
+            → tag == "mglyph" ∨ tag == "malignmark"
+        if scope == MATH_SCOPE ∧ top() == "annotation-xml" ∧ tag == "svg"
+            → false
+        → foreign()
+
+    /** True for a tag of HTML that cannot stand in SVG or MathML: it ends the picture or the formula it is written into. */
+    fn breaksOut(tag: str, own: [str: str]) → bool
+        → ENDS_FOREIGN_SET.contains(tag) ∨ (tag == "font" ∧ ∃ key ∈ ["color", "face", "size"]: own.contains(key))
+
+    fn open(tag: str, own: [str: str], foster: bool, scope: [str: str] = HTML_SCOPE)
+        scopes.push(scope)
+        counts[tag] = (counts[tag] ?? 0) + 1
+        modes.push(if tag == "template" then "?" else "")
+        templates += if tag == "template" then 1 else 0
+        names.push(tag)
+        attrs.push(own)
+        ids.push(made)
+        fostered.push(foster)
+        levels.push([])
+        made += 1
+        if tag ∈ FRESH
+            live(-1, "", [:])
+
+    /** The name of an open element, also of one that an end tag took out of turn. */
+    fn plain(name: str) → str
+        → if name.startsWith(GONE) ∨ name.startsWith(ALIEN) then name.slice(1) else name
+
+    /** Takes the open element at `k` out of turn: it is no longer open for what is written, and ends when what is open inside it has ended. */
+    fn ghost(k: int)
+        if k == len(names) - 1
+            → closeTo(k)
+        counts[names[k]] = (counts[names[k]] ?? 1) - 1
+        names[k] = GONE + names[k]
+
+    /** Closes the open element on top. */
+    fn close()
+        let children = levels.pop()
+        let tag = names.pop()
+        let foster = fostered.pop()
+        let id = ids.pop()
+        counts[tag] = (counts[tag] ?? 1) - 1
+        _ = modes.pop()
+        templates -= if tag == "template" then 1 else 0
+        let made = Element(plain(tag), attrs.pop(), children, scopes.pop())
+        // A template written between the head and the body is of the head.
+        if tag == "template" ∧ phase == 3 ∧ len(names) == 1
+            headKids.push(made)
+        else
+            put(made, foster)
+        for node in late[id] ?? []
+            add(node, len(levels) - 1)
+        if tag ∈ FRESH
+            forget()
+
+    /** Lets go of the open element on top and of what it held. */
+    fn discard()
+        _ = levels.pop()
+        let tag = names.pop()
+        counts[tag] = (counts[tag] ?? 1) - 1
+        _ = fostered.pop()
+        _ = ids.pop()
+        _ = modes.pop()
+        _ = attrs.pop()
+        _ = scopes.pop()
+
+    /** Brings the reader of a page into its head, making the `html` and the `head` that the text left out. */
+    fn toHead()
+        if phase == 0
+            open("html", [:], false)
+            phase = 1
+        if phase == 1
+            open("head", [:], false)
+            phase = 2
+
+    /** Ends the head of a page. */
+    fn endHead()
+        headKids = levels[2]
+        closeTo(1)
+        phase = 3
+
+    /** Brings the reader of a page into its body, making what the text left out. */
+    fn toBody()
+        toHead()
+        if phase == 2
+            endHead()
+        if phase == 3
+            closeTo(1)
+            open("body", [:], false)
+        phase = 4
+
+    /** Closes open elements until only `depth` are open, and then those that an end tag took out of turn. */
+    fn closeTo(depth: int)
+        while len(names) > depth ∧ len(names) > base
+            close()
+        while top().startsWith(GONE)
+            close()
+
+    /** Notes a formatting element as live. Of four alike since the last cell began, the first is let go. */
+    fn live(id: int, tag: str, own: [str: str])
+        var alike: [int] = []
+        var k = len(liveIds) - 1
+        while k ≥ 0 ∧ liveIds[k] ≥ 0 ∧ id ≥ 0
+            if liveNames[k] == tag ∧ liveAttrs[k] == own
+                alike.push(k)
+            k -= 1
+        if len(alike) ≥ 3
+            unlive(alike[2])
+        liveIds.push(id)
+        liveNames.push(tag)
+        liveAttrs.push(own)
+
+    /** True if formatting of this name is live since the last cell began. */
+    fn isLive(tag: str) → bool
+        var k = len(liveIds) - 1
+        while k ≥ 0 ∧ liveIds[k] ≥ 0 ∧ liveNames[k] ≠ tag
+            k -= 1
+        → k ≥ 0 ∧ liveIds[k] ≥ 0
+
+    fn unlive(k: int)
+        liveIds.removeAt(k)
+        liveNames.removeAt(k)
+        liveAttrs.removeAt(k)
+
+    /** Lets go of the live formatting back to where the cell or caption that is closing began. */
+    fn forget()
+        while len(liveIds) > 0
+            let marker = liveIds.last() == -1
+            unlive(len(liveIds) - 1)
+            if marker
+                return
+
+    /** Opens again, in order, the live formatting whose elements have been closed: in front of the table, if that is where what follows goes. */
+    fn reconstruct()
+        let foster = top() ∈ TABLE_PARTS
+        var k = len(liveIds) - 1
+        while k ≥ 0 ∧ liveIds[k] ≥ 0 ∧ liveIds[k] ∉ ids
+            k -= 1
+        for j in ]k, len(liveIds)[
+            liveIds[j] = made
+            open(liveNames[j], liveAttrs[j], foster)
+
+    /** Ends formatting of this name that is still live, wherever its element stands: a second `<a>` ends the first. */
+    fn dropLive(tag: str)
+        var at = len(liveIds) - 1
+        while at ≥ 0 ∧ liveIds[at] ≥ 0 ∧ liveNames[at] ≠ tag
+            at -= 1
+        if at < 0 ∨ liveIds[at] < 0
+            return
+        let k = ids.indexOf(liveIds[at])
+        unlive(at)
+        if k ≥ 0
+            ghost(k)
+
+    /** A piece of HTML that is written inside an element of this name: what is read is what that element would hold. */
+    fn within() → [Node]
+        let rest = s.upTo("")
+        if RAW.contains(inside) ∨ inside == "plaintext" ∨ inside == "noscript"
+            → if rest == "" then [] else [Text(rest.replace(NUL, NO_CHARACTER))]
+        if TEXT_ONLY.contains(inside)
+            → if rest == "" then [] else [Text(decoded(rest).replace(NUL, NO_CHARACTER))]
+        s.at = 0
+        if inside == "html"
+            → inHtml()
+        let words = inside.split(" ")
+        let kind = words[0]
+        let name = words.last() ?? ""
+        base = 1
+        if kind == "svg" ∨ kind == "math"
+            // An element of SVG or MathML, as `foreignTag` opens one.
+            let known = if kind == "svg" then name ∈ SVG_HTML else name ∈ MATH_TEXT ∨ name == "annotation-xml"
+            open(if known then name else ALIEN + name, [:], false, begun(kind))
+        else if inside == "frameset"
+            open(inside, [:], false)
+            phase = 7
+        else
+            // A template stands for the element: it holds the parts of a table, as a table, a row or a group of them does.
+            open("template", [:], false)
+            modes[0] = holds(inside)
+        _ = read()
+        → levels[1]
+
+    /** A piece of HTML read as what the `html` of a page holds: a head and a body, and what follows them. */
+    fn inHtml() → [Node]
+        open("html", [:], false)
+        phase = 1
+        quirks = false
+        let top = read()
+        → top[0].children() + [top[i] for i in [1, len(top)[]
+
+    fn read() → [Node]
+        while ¬s.atEnd()
+            if s.peek() == '<'
+                markup()
+            else
+                text(decoded(s.upTo("<")))
+        if base > 0
+            closeTo(1)
+            → levels[1]
+        if whole ∧ phase < 7
+            closeTo(if phase < 4 then 2 else len(names))
+            toBody()
+            closeTo(1)
+            levels[1].pushAll(afterBody)
+        closeTo(0)
+        levels[0].pushAll(afterHtml)
+        → levels[0]
+
+    /** How many characters of white space a text begins with. */
+    fn leading(content: str) → int
+        let t = Scanner(content)
+        t.skip(SPACE)
+        → t.at
+
+    /** Text goes into the open element, with the live formatting opened again around it; in a part of a table it goes in front of the table. */
+    fn text(written: str)
+        let cleaned = if written.contains(NUL) then written.replace(NUL, if foreign() then NO_CHARACTER else "") else written
+        let content = if afterPre ∧ cleaned.startsWith("\n") then cleaned.slice(1) else cleaned
+        afterPre = false
+        if content == ""
+            return
+        let lead = leading(content)
+        let blank = lead == content.byteLength
+        if phase ≥ 7
+            → add(Text("".join([c.toString() for c in content.chars() if SPACE.contains(c.toString())])), len(levels) - 1)
+        // Before the body, white space is of the head or of nothing, and the first text begins the body.
+        if phase < 4 ∧ templates == 0
+            if phase ≥ 2 ∧ lead > 0
+                add(Text(content.slice(0, lead)), len(levels) - 1)
+            if blank
+                return
+            toBody()
+            → text(content.slice(lead))
+        if blank ∧ (top() ∈ TABLE_PARTS ∨ top() == "colgroup")
+            → add(Text(content), len(levels) - 1)
+        if top() == "colgroup"
+            add(Text(content.slice(0, lead)), len(levels) - 1)
+        if top() == "colgroup" ∧ names.last() == "template"
+            return
+        if top() == "colgroup"
+            closeTo(len(names) - 1)
+            → text(content.slice(lead))
+        if ¬blank ∧ leading(written.replace(NUL, "")) < written.replace(NUL, "").byteLength
+            frameOk = false
+        if ¬blank ∧ phase > 4
+            phase = 4
+        reconstruct()
+        put(Text(content), top() ∈ TABLE_PARTS)
+
+    /** A comment stands where it is written; after `</body>` it follows the body, and after `</html>` the page. */
+    fn note(written: str)
+        let content = written.replace(NUL, NO_CHARACTER)
+        if phase == 6 ∨ phase == 9
+            afterHtml.push(Comment(content))
+        else if phase == 5
+            afterBody.push(Comment(content))
+        else
+            add(Comment(content), len(levels) - 1)
+
+    /** What a `<` begins: a comment, a doctype, an end tag, a start tag, or only itself. */
+    fn markup()
+        if s.take("<!--")
+            note(if s.take(">") ∨ s.take("->") then "" else comment())
+        else if s.has("<![CDATA[") ∧ foreign()
+            _ = s.take("<![CDATA[")
+            text(s.through("]]>") ?? s.upTo(""))
+        else if s.take("<!")
+            // What is neither a comment nor a doctype is read as a comment, up to the next `>`.
+            let content = s.through(">") ?? s.upTo("")
+            if ¬content.lower().startsWith("doctype")
+                note(content)
+            else if len(names) == 0
+                levels[0].push(Doctype(content.slice(7).trim()))
+                quirks = whole ∧ quirky(content.slice(7).trim())
+        else if s.has("<?")
+            _ = s.next()
+            note(s.through(">") ?? s.upTo(""))
+        else if s.has("</")
+            closing()
+        else if s.peekAfter().isLetter() ∧ s.peekAfter().toInt() < 128
+            startTag()
+        else
+            _ = s.next()
+            text("<")
+
+    /** What `</` begins: an end tag before a letter, nothing before `>`, the two characters at the end of the text, and otherwise a comment. */
+    fn closing()
+        let mark = s.at
+        _ = s.take("</")
+        let c = s.peek()
+        if c.isLetter() ∧ c.toInt() < 128
+            s.at = mark
+            endTag()
+        else if s.atEnd()
+            text("</")
+        else if ¬s.take(">")
+            note(s.through(">") ?? s.upTo(""))
+
+    /** The text of a comment, from after its `<!--` through its `-->` or `--!>`, whichever comes first; all the rest if neither comes. */
+    fn comment() → str
+        let from = s.at
+        let plain = s.until("-->") ?▷ _.byteLength ?? -1
+        s.at = from
+        let other = s.until("--!>") ?▷ _.byteLength ?? -1
+        s.at = from
+        if plain < 0 ∧ other < 0
+            // A comment that the text ends in is without the dashes that had begun to end it.
+            let rest = s.upTo("")
+            let begun = ["--!", "--", "-"].find(end → rest.endsWith(end)) ?? ""
+            → rest.slice(0, rest.length - begun.length)
+        let bang = other ≥ 0 ∧ (plain < 0 ∨ other < plain)
+        let content = s.slice(from, from + (if bang then other else plain))
+        s.at = from + content.byteLength + (if bang then 4 else 3)
+        → content
+
+    /** The nearest open element of one of these names, looking no further out than one of `walls`; -1 if there is none. */
+    fn nearest(tags: [str], walls: [str]) → int
+        if ¬(∃ tag ∈ tags: (counts[tag] ?? 0) > 0)
+            → -1
+        var k = len(names) - 1
+        while k ≥ 0 ∧ names[k] ∉ tags ∧ names[k] ∉ walls
+            k -= 1
+        → if k ≥ 0 ∧ names[k] ∈ tags then k else -1
+
+    fn endTag()
+        _ = s.take("</")
+        let tag = s.upTo(END_NAME).lower()
+        // A tag that the text ends in is nothing.
+        if ¬tagEnd()
+            return
+        afterPre = false
+        // A paragraph or a line break cannot end in a picture or a formula: the end tag ends those first.
+        while foreign() ∧ (tag == "p" ∨ tag == "br") ∧ len(names) > base
+            close()
+        // In SVG or MathML an end tag ends the nearest element of its name, in any case, as far out as the HTML around.
+        var k = len(names) - 1
+        while k ≥ base ∧ len(scopes[k]) > 0 ∧ (plain(names[k]).lower() ≠ tag ∨ tag == "p" ∨ tag == "br")
+            k -= 1
+        if k ≥ base ∧ len(scopes[k]) > 0
+            → closeTo(k)
+        if phase ≥ 7
+            → framesEnd(tag)
+        if tag ∈ ["html", "body", "br"] ∧ phase < 4 ∧ templates == 0
+            toBody()
+        if tag == "head" ∧ phase ≤ 2 ∧ templates == 0
+            toHead()
+            if top() == "head"
+                endHead()
+            return
+        // Before the body there is nothing else for an end tag to end.
+        if tag == "template" ∧ base > 0 ∧ names[0] == "template" ∧ counts["template"] == 1
+            return
+        if (phase < 4 ∧ templates == 0) ∨ tag == "head"
+            if tag == top() ∧ tag == "noscript"
+                close()
+            return
+        // The page's own frame is closed at the end, so that what trails after `</body>` stays inside it.
+        if tag == "html" ∨ tag == "body"
+            if whole ∧ templates == 0 ∧ nearest(["body"], WALLS) ≥ 0
+                phase = if tag == "html" then 6 else 5
+            return
+        if phase > 4
+            phase = 4
+        if tag == "br"
+            frameOk = false
+            → element("br", [:], [])
+        if tag == "form"
+            let open = nearest(["form"], WALLS)
+            form = false
+            if open ≥ 0
+                ghost(open)
+            return
+        if tag ∈ FORMATTING
+            → adopt(tag)
+        if tag == "p" ∧ nearest(["p"], WALLS_AND_BUTTON) < 0
+            → element("p", [:], [])
+        let ends = if tag ∈ HEADINGS then nearest(HEADINGS, WALLS) else if tag ∈ TABLE_TAGS then nearest([tag], if tag == "table" then ["template"] else ["table", "template"]) else if tag == "li" then nearest([tag], WALLS_AND_LISTS) else if tag == "template" then nearest([tag], []) else if SPECIAL_SET.contains(tag) then nearest([tag], WALLS.filter(w → w ≠ tag)) else nearest([tag], SPECIAL)
+        if ends ≥ 0
+            closeTo(ends)
+
+    /** Passes by the rest of a tag, after its name. False if the text ends before the tag does. */
+    fn tagEnd() → bool
+        _ = attributes()
+        → s.take("/>") ∨ s.take(">")
+
+    /** Puts a whole element where text would go. */
+    fn element(tag: str, own: [str: str], children: [Node])
+        if aside
+            aside = false
+            → headKids.push(Element(tag, own, children))
+        if ¬SPECIAL_SET.contains(tag) ∨ tag ∈ IN_LINE
+            reconstruct()
+        put(Element(tag, own, children, begun(tag)), top() ∈ TABLE_PARTS ∧ tag ∉ ["script", "style", "template"])
+
+    /**
+     * The end tag of a formatting element, as a browser takes it. Where only formatting stands open inside the
+     * element, all of it is closed, and the rest stays live to be opened again. Where a block does, the block is
+     * taken out of the element and the element is opened again inside the block, around what the block held.
+     */
+    fn adopt(tag: str)
+        for round in [1, 8]
+            var at = len(liveIds) - 1
+            while at ≥ 0 ∧ liveIds[at] ≥ 0 ∧ liveNames[at] ≠ tag
+                at -= 1
+            if at < 0 ∨ liveIds[at] < 0
+                let k = nearest([tag], SPECIAL)
+                → if k ≥ 0 then closeTo(k) else closeTo(len(names))
+            let f = ids.indexOf(liveIds[at])
+            if f < 0
+                → unlive(at)
+            if ∃ i ∈ ]f, len(names)[: names[i] ∈ WALLS
+                return
+            let block = [i for i in ]f, len(names)[ if SPECIAL_SET.contains(names[i])].first() ?? -1
+            if block < 0
+                closeTo(f)
+                → unlive(at)
+            restack(f, block, at)
+
+    /** Takes the block at `block` out of the formatting element at `f`, whose place among the live formatting is `at`. */
+    fn restack(f: int, block: int, at: int)
+        let tag = names[f]
+        let own = attrs[f]
+        // Of what stands between the two, the formatting among the three nearest the block is opened again around it; the rest ends where it is.
+        let between = [i for i in ]f, block[ if ids[i] ∈ liveIds ∧ block - i ≤ 3]
+        for i in ]f, block[ if ids[i] ∈ liveIds ∧ block - i > 3
+            unlive(liveIds.indexOf(ids[i]))
+        var inner: [Node] = []
+        for i in [f, block[.reversed()
+            inner = [Element(plain(names[i]), attrs[i], levels[i + 1] + inner, scopes[i])]
+        // What a table could not hold stays in front of the table.
+        let table = [i for i in [0, f[ if names[i] == "table"].last() ?? f
+        add(inner[0], if fostered[f] then table else f)
+        let moved = [fostered[f]] + [false for i in between]
+        let fresh = [made + n for n in [0, len(between)[]
+        for n in [0, len(between)[
+            liveIds[liveIds.indexOf(ids[between[n]])] = fresh[n]
+        let again = made + len(between)
+        made = again + 1
+        let held = [levels[i + 1] for i in [0, len(names)[]
+        let none: [Node] = []
+        levels = [levels[0]] + restacked(held, f, block, [none.copy() for i in between], none.copy(), held[block])
+        attrs = restacked(attrs, f, block, [attrs[i] for i in between], attrs[block], own)
+        fostered = restacked(fostered, f, block, [moved[n] for n in [0, len(between)[], moved[len(between)], false)
+        scopes = restacked(scopes, f, block, [scopes[i] for i in between], scopes[block], scopes[f])
+        modes = restacked(modes, f, block, ["" for i in between], modes[block], "")
+        let blockId = ids[block]
+        let blockName = names[block]
+        names = restacked(names, f, block, [names[i] for i in between], blockName, tag)
+        ids = restacked(ids, f, block, fresh, blockId, again)
+        // The element opened again is live in place of the one that ended, after the formatting that was opened again around the block.
+        unlive(at)
+        let after = if len(fresh) == 0 then at else liveIds.indexOf(fresh[len(fresh) - 1]) + 1
+        liveIds.insert(after, again)
+        liveNames.insert(after, tag)
+        liveAttrs.insert(after, own)
+
+    fn startTag()
+        _ = s.take("<")
+        let named = s.upTo(END_NAME).lower()
+        let said = attributes()
+        let selfClosed = s.take("/>")
+        // A tag that the text ends in is nothing.
+        if ¬selfClosed ∧ ¬s.take(">")
+            return
+        afterPre = false
+        let leaves = len(scopes.last() ?? [:]) > 0 ∧ breaksOut(named, said)
+        if alien(named, said) ∧ ¬leaves
+            → foreignTag(named, said, selfClosed)
+        while alien(named, said) ∧ leaves ∧ foreign() ∧ len(names) > base
+            close()
+        let tag = if named == "image" then "img" else named
+        let own = if tag == "svg" ∨ tag == "math" then adjusted(tag == "svg", said) else said
+        if phase ≥ 7
+            → frames(tag, own)
+        if framed(tag, own)
+            return
+        if names.last() == "template" ∧ modes.last() == "?" ∧ ¬HEAD_ONLY_SET.contains(tag) ∧ tag ≠ "template"
+            modes[len(modes) - 1] = holding(tag)
+        if TABLE_ONLY_SET.contains(tag) ∧ ¬tabled()
+            return
+        frameOk = frameOk ∧ ¬NOT_FRAMES_SET.contains(tag) ∧ (tag ≠ "input" ∨ (own["type"] ?? "").lower() == "hidden")
+        // One form stands in another only by mistake, and in a table a form holds nothing.
+        if tag == "form" ∧ form ∧ templates == 0
+            return
+        if (tag == "form" ∨ (tag == "input" ∧ (own["type"] ?? "").lower() == "hidden")) ∧ top() ∈ TABLE_PARTS
+            form = form ∨ tag == "form"
+            → add(Element(tag, own, []), len(levels) - 1)
+        form = form ∨ tag == "form"
+        // A list to choose from ends where another begins, or a field; a button where another does.
+        let chosen = nearest(["select"], WALLS)
+        if chosen ≥ 0 ∧ tag ∈ ["select", "input", "textarea"]
+            closeTo(chosen)
+        if (chosen ≥ 0 ∧ tag == "select") ∨ (chosen < 0 ∧ inside == "select" ∧ tag ∈ ["select", "input"])
+            return
+        if tag == "button" ∧ nearest(["button"], WALLS) ≥ 0
+            closeTo(nearest(["button"], WALLS))
+        imply(tag, chosen ≥ 0)
+        // A part of a table ends whatever was written into the table where it could not be.
+        let part = if tag ∈ TABLE_TAGS ∧ tag ≠ "table" then partOpen() else -1
+        if part ≥ 0
+            closeTo(part + 1)
+        let (closes, walls) = ended(if tag == "table" ∧ quirks then "" else tag)
+        // The outermost of the open elements that this start ends, as far out as the first wall.
+        var k = if ∃ name ∈ closes: (counts[name] ?? 0) > 0 then len(names) - 1 else -1
+        var through = -1
+        while k ≥ 0 ∧ names[k] ∉ walls
+            through = if names[k] ∈ closes then k else through
+            k -= 1
+        if through ≥ 0
+            closeTo(through)
+        // A heading ends the heading it stands in, a link the link, and a table the table it is written straight into.
+        if tag ∈ ["li", "dd", "dt"] ∧ nearest(["p"], WALLS_AND_BUTTON) ≥ 0
+            closeTo(nearest(["p"], WALLS_AND_BUTTON))
+        // In a template that stands for a table there is no table to end, and so none begins.
+        if tag == "table" ∧ partOpen() ≥ 0 ∧ names[partOpen()] == "template"
+            return
+        if (tag ∈ HEADINGS ∧ top() ∈ HEADINGS) ∨ (tag == "table" ∧ nearest(TABLE_BEGUN, ["td", "th", "template"]) ≥ 0)
+            closeTo(if tag == "table" then nearest(["table"], []) else len(names) - 1)
+        if tag == "a" ∧ isLive("a")
+            adopt("a")
+            dropLive("a")
+        if tag == "nobr"
+            reconstruct()
+        if tag == "nobr" ∧ nearest(["nobr"], WALLS) ≥ 0
+            adopt("nobr")
+        if refused(tag)
+            return
+        structure(tag)
+        if VOID_SET.contains(tag)
+            → element(tag, own, [])
+        if (tag == "svg" ∨ tag == "math") ∧ selfClosed
+            → element(tag, own, [])
+        if tag ∈ RAW ∨ tag ∈ TEXT_ONLY
+            let content = textTo(tag).replace(NUL, NO_CHARACTER)
+            let shown = if tag ∈ RAW then content else decoded(if content.startsWith("\n") then content.slice(1) else content)
+            → element(tag, own, if shown == "" then [] else [Text(shown)])
+        if ¬SPECIAL_SET.contains(tag) ∨ tag ∈ IN_LINE
+            reconstruct()
+        open(tag, own, top() ∈ TABLE_PARTS ∧ ¬belongs(tag, top()), begun(tag))
+        if tag ∈ FORMATTING
+            live(made - 1, tag, own)
+        afterPre = tag == "pre" ∨ tag == "listing"
+        // After `<plaintext>` nothing is a tag any more.
+        if tag == "plaintext" ∧ ¬s.atEnd()
+            reconstruct()
+            add(Text(s.upTo("").replace(NUL, NO_CHARACTER)), len(levels) - 1)
+
+    /**
+     * The tags of a page's own frame, and where in the page a tag stands. True if the tag is dealt with. A page has one
+     * `html`, one `head` and one `body`, wherever their tags are written, and what a later tag says of one is added to it.
+     */
+    fn framed(tag: str, own: [str: str]) → bool
+        if ¬whole ∨ templates > 0
+            → tag ∈ ["html", "head", "body", "frameset"]
+        if tag == "frameset"
+            → frameset(own)
+        if tag == "html"
+            if phase == 0
+                open("html", own, false)
+                phase = 1
+            → said(0, own)
+        if tag == "head"
+            if phase == 0
+                toHead()
+                → said(1, own)
+            if phase == 1
+                open("head", own, false)
+                phase = 2
+            → true
+        frameOk = frameOk ∧ tag ≠ "body"
+        if tag == "body" ∧ phase ≥ 4
+            → len(names) > 1 ∧ names[1] == "body" ∧ said(1, own)
+        if tag == "body"
+            toBody()
+            → said(1, own)
+        let headish = HEAD_ONLY_SET.contains(tag) ∨ tag == "template" ∨ (tag == "noscript" ∧ phase ≤ 2)
+        if phase ≤ 2 ∧ headish
+            toHead()
+            → noscript(tag)
+        aside = phase == 3 ∧ headish ∧ tag ≠ "template"
+        if ¬aside ∧ ¬(phase == 3 ∧ tag == "template")
+            toBody()
+        → false
+
+    /** The open part of a table, or the template that stands for one, that a part of a table written here belongs to; -1 inside a cell or a caption. */
+    fn partOpen() → int
+        var k = len(names) - 1
+        while k ≥ 0 ∧ names[k] ∉ TABLE_PARTS ∧ names[k] ∉ ["td", "th", "caption", "template"]
+            k -= 1
+        → if k ≥ 0 ∧ (names[k] ∈ TABLE_PARTS ∨ (names[k] == "template" ∧ modes[k] ≠ "" ∧ modes[k] ≠ "?")) then k else -1
+
+    /** A `<frameset>` makes the page one of frames, in place of a body, if nothing that shows has been written. True. */
+    fn frameset(own: [str: str]) → bool
+        if phase ≥ 4 ∧ (¬frameOk ∨ len(names) < 2 ∨ names[1] ≠ "body")
+            → true
+        if phase < 4
+            toHead()
+        if phase == 2
+            endHead()
+        while len(names) > 1
+            discard()
+        liveIds = []
+        liveNames = []
+        liveAttrs = []
+        open("frameset", own, false)
+        phase = 7
+        → true
+
+    /** A start tag in a page of frames: a frame, more frames, or what to show where frames are not shown. Nothing else is taken. */
+    fn frames(tag: str, own: [str: str])
+        if tag == "html"
+            _ = said(0, own)
+        if tag == "noframes"
+            let content = textTo(tag)
+            add(Element(tag, own, if content == "" then [] else [Text(content)]), len(levels) - 1)
+        if phase == 7 ∧ tag == "frameset"
+            open(tag, own, false)
+        if phase == 7 ∧ tag == "frame"
+            add(Element(tag, own, []), len(levels) - 1)
+
+    /** An end tag in a page of frames. */
+    fn framesEnd(tag: str)
+        if phase == 7 ∧ tag == "frameset" ∧ len(names) > 1
+            close()
+            phase = if top() == "frameset" then 7 else 8
+        if phase == 8 ∧ tag == "html"
+            phase = 9
+
+    /** Adds to the attributes of the open element at `k` those of `own` that it has not. True. */
+    fn said(k: int, own: [str: str]) → bool
+        let known = attrs[k]
+        for (key, value) in own if ¬known.contains(key)
+            known[key] = value
+        → true
+
+    /** In a head, a `noscript` holds only a few of the things a head holds: another of them ends it. True if the tag is to be passed by. */
+    fn noscript(tag: str) → bool
+        if top() ≠ "noscript" ∨ tag ∈ IN_NOSCRIPT
+            → false
+        if tag ≠ "noscript"
+            close()
+        → tag == "noscript"
+
+    /** Ends the elements that end by themselves where an option, a group of them, a rule or a part of a `ruby` begins. */
+    fn imply(tag: str, chosen: bool)
+        let ruby = tag ∈ ["rb", "rtc", "rp", "rt"] ∧ nearest(["ruby"], WALLS) ≥ 0
+        let choice = tag ∈ ["option", "optgroup", "hr"] ∧ chosen
+        let spared = if tag == "option" then "optgroup" else if tag == "rp" ∨ tag == "rt" then "rtc" else ""
+        while (ruby ∨ choice) ∧ top() ∈ IMPLIED ∧ top() ≠ spared
+            close()
+        if ¬chosen ∧ top() == "option" ∧ (tag == "option" ∨ tag == "optgroup")
+            close()
+
+    /** An element of SVG or MathML: it holds what is written in it, or nothing if its tag ends in `/>`, and no rule of HTML applies to it. */
+    fn foreignTag(written: str, attributes: [str: str], selfClosed: bool)
+        let scope = scopes.last() ?? [:]
+        let svg = scope == SVG_SCOPE
+        let tag = if svg then cased(written) else written
+        let own = adjusted(svg, attributes)
+        if selfClosed
+            → add(Element(tag, own, [], scope), len(levels) - 1)
+        // Only the elements that hold HTML again are known to the rules of HTML by their names.
+        let known = if svg then tag ∈ SVG_HTML else tag ∈ MATH_TEXT ∨ tag == "annotation-xml"
+        open(if known then tag else ALIEN + tag, own, false, scope)
+
+    /** Opens the parts of a table that a tag takes for granted: a row stands in a `tbody`, a cell in a row, a `col` in a `colgroup`. */
+    fn structure(tag: str)
+        if top() == "colgroup" ∧ tag ≠ "col" ∧ tag ≠ "template"
+            closeTo(len(names) - 1)
+        if top() == "table" ∧ tag ∈ ["tr", "td", "th"]
+            open("tbody", [:], false)
+        if top() ∈ ["tbody", "thead", "tfoot"] ∧ tag ∈ ["td", "th"]
+            open("tr", [:], false)
+        if top() == "table" ∧ tag == "col"
+            open("colgroup", [:], false)
+
+    /** The attributes of a start tag, up to its `>` or `/>`, which is left. The first of a name counts. */
+    fn attributes() → [str: str]
+        var own: [str: str] = [:]
+        while true
+            s.skipSpace()
+            if s.atEnd() ∨ s.has(">") ∨ s.has("/>")
+                → own
+            let key = s.upTo(" \t\n\r=>/").lower()
+            if key == ""
+                _ = s.next()
+                continue
+            s.skipSpace()
+            let value = if s.take("=") then decoded(valued(), true) else ""
+            if ¬own.contains(key)
+                own[key] = value
+        → own
+
+    /** The value of an attribute, from after its `=`: in either kind of quotes, or up to the next space. */
+    fn valued() → str
+        s.skipSpace()
+        let quote = s.peek()
+        if quote ≠ '"' ∧ quote ≠ '\''
+            → s.upTo(" \t\n\r>")
+        _ = s.next()
+        → s.through(quote.toString()) ?? s.upTo("")
+
+    /** True if an end tag of `tag` stands here: `</`, the name in any case, and then a space, `/` or `>`. It is left where it is. */
+    fn endsHere(tag: str) → bool
+        let mark = s.at
+        let named = s.take("</") ∧ s.word("-:_").lower() == tag ∧ (s.peek().isWhitespace() ∨ s.peek() == '/' ∨ s.peek() == '>')
+        s.at = mark
+        → named
+
+    /** The text up to the end tag of `tag`, which is taken with it. An end tag that the text ends inside is text itself. */
+    fn textTo(tag: str) → str
+        let from = s.at
+        // In a script, `<!--` begins a stretch in which `<script` … `</script>` is text: how scripts were once hidden from old browsers.
+        var hidden = false
+        var nested = false
+        while ¬s.atEnd()
+            _ = s.upTo("<-")
+            let to = s.at
+            if tag == "script" ∧ ¬hidden ∧ s.take("<!--")
+                hidden = ¬s.has(">")
+            else if hidden ∧ s.take("-->")
+                hidden = false
+                nested = false
+            else if endsHere(tag) ∧ nested
+                nested = false
+                _ = s.take("</")
+            else if endsHere(tag)
+                _ = s.take("</")
+                _ = s.upTo(END_NAME)
+                _ = tagEnd()
+                → s.slice(from, to)
+            else if hidden ∧ ¬nested ∧ s.take("<") ∧ s.word().lower() == "script"
+                nested = s.peek().isWhitespace() ∨ s.peek() == '/' ∨ s.peek() == '>'
+            if s.at == to
+                _ = s.next()
+        → s.slice(from, s.at)
+
+/** True for a text of white space only. */
+fn blank(node: Node) → bool
+    → node.isText() ∧ node.text().trim() == ""
+
+/** Reading and writing HTML. */
+@since("0.2.0")
+pub class Html
+    /** The line that a page of HTML begins with, and a line break. */
+    pub static fn doctype() → str
+        → "<!DOCTYPE html>\n"
+
+    /**
+     * Reads a page and gives its `html` element, which holds a `head` and a `body` whether or not the text wrote them.
+     * Nothing is an error: a text with no tags is a page whose body holds that text.
+     *
+     * aka: fromString, parseHtml, BeautifulSoup, jsoup, DOMParser, loads
+     */
+    pub static fn parse(text: str) → Node
+        example Html.parse("<title>T</title><p>one<p>two<br>three").toHtml() == "<html><head><title>T</title></head><body><p>one</p><p>two<br>three</p></body></html>"
+        example Html.parse("<UL><LI class=a>x<LI CLASS='b c'>y</UL>").query("li.b").map(e → e.text()) == ["y"]
+        example Html.parse("plain &amp; simple").first("body")?.text() == "plain & simple"
+        → HtmlReader(text).read().find(n → n.isElement()) ?? Element("html", [:], [])
+
+    /**
+     * The text of a page from its bytes. The encoding is the one a byte order mark says; else `declared`, which is
+     * what the server said (`charset=` of a `Content-Type`); else what a `<meta charset>` among the first 1024 bytes
+     * names; else UTF-8 if the bytes are that, and windows-1252 if not. A byte that spells nothing gives U+FFFD.
+     *
+     * Err: the page is in an encoding that is not read: one other than UTF-8, UTF-16 and windows-1252 (ISO 8859-1, ASCII).
+     * aka: charset, detectEncoding, sniff
+     */
+    pub static fn decode(bytes: Bytes, declared: str = "") → Result<str>
+        example Html.decode(Bytes.ofStr("<p>blåbær")) == Ok("<p>blåbær")
+        example Html.decode(Bytes.of([60, 112, 62, 98, 108, 229])) == Ok("<p>blå")
+        example Html.decode(Bytes.of([60, 112, 62, 128]), "ISO-8859-1") == Ok("<p>€")
+        example Html.decode(Bytes.ofStr("<meta charset=latin1>" + 233.toChar().toString())) == Ok("<meta charset=latin1>Ã©")
+        example Html.decode(Bytes.of([0xFF, 0xFE, 60, 0, 112, 0, 62, 0]), "utf-8") == Ok("<p>")
+        example Html.decode(Bytes.ofStr("<meta charset=shift_jis>")).isErr()
+        let all = bytes.toArray()
+        let said = if declared.trim() ≠ "" then declared else metaCharset(all)
+        let named = Charset.named(said)
+        if said.trim() ≠ "" ∧ named == nil ∧ Charset.marked(all) == nil
+            → Err("html: the page is in {said.trim()}, an encoding that is not read")
+        // A page cannot say in its own text that it is UTF-16: it was read as something else to find that.
+        let own = if declared.trim() == "" ∧ (named ?? "").startsWith("utf-16") then "utf-8" else named
+        let plain = Charset.marked(all) == nil ∧ (own == nil ∨ own == "utf-8")
+        let whole = if plain then bytes.toStr() else Err("")
+        → if whole.isOk() then whole else Charset.decode(all, Charset.marked(all) ?? own ?? "windows-1252", mend: true)
+
+    /**
+     * Reads a page from a file, in the encoding it is in (`decode`), and gives its `html` element.
+     *
+     * Err: the file cannot be read, or the page is in an encoding that is not read.
+     * aka: load, parseFile, readFile
+     */
+    pub static fn read(path: str) → Result<Node>
+        let bytes = readBytes(path) ?? throw "html: cannot read {path}"
+        → Ok(Html.parse(Html.decode(bytes)?))
+
+    /**
+     * Reads a page and gives everything at its top: the doctype and the comments that stand before the page, and then its `html` element.
+     *
+     * aka: parseDocument, document
+     */
+    pub static fn parseAll(text: str) → [Node]
+        example Html.parseAll("<!DOCTYPE html><!-- c --><p>x").map(n → n.kind()) == ["doctype", "comment", "element"]
+        → HtmlReader(text).read()
+
+    /**
+     * Reads a piece of HTML and gives its nodes as they were written: no `html`, `head` or `body` is added.
+     * With `inside`, the name of an element, it is read as what that element holds, as a browser reads what is
+     * assigned to `innerHTML`: a cell with no row around it is then a cell only inside `tr`, and inside `title` or
+     * `script` everything is text. An element of SVG or MathML is named with its kind: "svg", "svg path", "math mi".
+     *
+     * aka: parseFragment, innerHTML, createContextualFragment
+     */
+    pub static fn fragment(text: str, inside: str = "") → [Node]
+        example Html.fragment("<li>a<li>b").map(e → e.toHtml()) == ["<li>a</li>", "<li>b</li>"]
+        example Html.fragment("a <b>c</b>").map(n → n.kind()) == ["text", "element"]
+        example Html.fragment("<td>1<td>2", "tr").map(e → e.toHtml()) == ["<td>1</td>", "<td>2</td>"]
+        example Html.fragment("<td>1<td>2", "div").map(e → e.toHtml()) == ["12"]
+        example Html.fragment("<b>x</b>", "title").map(e → e.toHtml()) == ["&lt;b&gt;x&lt;/b&gt;"]
+        → if inside == "" then HtmlReader(text, false).read() else HtmlReader(text, inside == "html", inside).within()
+
+    /**
+     * A text with `&`, `<`, `>`, `"` and `'` written as entities: safe between tags and inside an attribute in quotes.
+     *
+     * aka: escapeHtml, htmlspecialchars, quote
+     */
+    pub static fn escape(text: str) → str
+        example Html.escape("<a href=\"x\">Tom & 'Jerry'</a>") == "&lt;a href=&quot;x&quot;&gt;Tom &amp; &#39;Jerry&#39;&lt;/a&gt;"
+        → Xml.escape(text).replace("\"", "&quot;").replace("'", "&#39;")
+
+    /**
+     * A text with its entities (`&eacute;`, `&#233;`, `&#xE9;`) as the characters they stand for. What is no entity stays as written.
+     *
+     * aka: unescapeHtml, html_entity_decode, decodeEntities
+     */
+    pub static fn unescape(text: str) → str
+        example Html.unescape("caf&eacute; &#8212; &lt;b&gt; &amp;amp; &unknown; &") == "café — <b> &amp; &unknown; &"
+        → decoded(text)
+
+extend Node
+    /** The `id` attribute of an element; "" if it has none. */
+    pub fn id() → str
+        → attr("id") ?? ""
+
+    /** The names in the `class` attribute of an element. */
+    pub fn classes() → [str]
+        example Html.fragment("<p class=' a  b '>")[0].classes() == ["a", "b"]
+        → (attr("class") ?? "").split(" ").filter(c → c.trim() ≠ "").map(c → c.trim())
+
+    /** True if the `class` attribute of an element has this name. */
+    pub fn hasClass(name: str) → bool
+        → name ∈ classes()
+
+    /**
+     * The node as HTML text: void elements without an end tag, what is in `script` and `style` as it is, an attribute with no value as its name alone.
+     * With an `indent` above 0, an element that holds only block elements has each on a line of its own; where a line break could show in the page, nothing is added.
+     *
+     * aka: outerHtml, outerHTML, serialize, prettify, render
+     */
+    pub fn toHtml(indent: int = 0) → str
+        example Element("a", ["href": "?a=1&b=2", "download": ""], [Text("x < y")]).toHtml() == "<a href=\"?a=1&amp;b=2\" download>x &lt; y</a>"
+        example Html.parse("<ul><li>a<li>b</ul>").first("ul")?.toHtml(indent: 2) == "<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>"
+        var out: [str] = []
+        writtenHtml(self, indent, "\n", out)
+        → out.join("")
+
+    /**
+     * What an element holds, as HTML text.
+     *
+     * aka: innerHTML, html, decode_contents
+     */
+    pub fn innerHtml() → str
+        example Html.fragment("<p>a <b>b</b></p>")[0].innerHtml() == "a <b>b</b>"
+        var out: [str] = []
+        for c in children()
+            writtenHtml(c, 0, "\n", out)
+        → out.join("")
+
+    /**
+     * The text as a reader of the page sees it: nothing of `script`, `style`, `template` or the `head`; each block element and each `<br>`
+     * on a line of its own; runs of white space as one space; no empty lines. The lines of a `<pre>` are kept, their spacing is not.
+     *
+     * aka: innerText, get_text, textContent, stripTags, text
+     */
+    pub fn plainText() → str
+        example Html.parse("<h1>Title</h1><p>One\n  <b>two</b><br>three<script>x()</script><ul><li>a<li>b</ul>").plainText() == "Title\nOne two\nthree\na\nb"
+        var out: [str] = []
+        seen(self, out)
+        let lines = out.join("").split("\n").map(line → line.replace("\t", " ").replace("\r", " ").split(" ").filter(w → w ≠ "").join(" "))
+        → lines.filter(line → line ≠ "").join("\n")
+
+/** The text of a node as a reader sees it, with a line break where a block begins or ends. */
+fn seen(node: Node, out: [str])
+    let tag = node.name()
+    if tag ∈ ["script", "style", "template", "head"]
+        return
+    if node.isText()
+        out.push(node.text().replace("\n", " "))
+        return
+    let breaks = tag ∈ BLOCK ∨ tag == "br"
+    out.push(if breaks then "\n" else "")
+    for c in node.children()
+        if tag == "pre" ∧ c.isText()
+            out.push(c.text())
+        else
+            seen(c, out)
+    out.push(if breaks then "\n" else "")
+
+/** Writes a node as HTML. `line` is a line break and the indentation of the line the node starts on. */
+fn writtenHtml(node: Node, indent: int, line: str, out: [str])
+    let tag = node.name()
+    if tag == ""
+        match node
+            Comment(content): out.push("<!--" + content + "-->")
+            Doctype(content): out.push("<!DOCTYPE " + content + ">")
+            Instruction(target, content): return
+            _: out.push(escapedText(node.text()))
+        return
+    out.push("<" + tag)
+    for (key, value) in node.attrs()
+        out.push(" " + key + (if value == "" then "" else "=\"" + escapedValue(value) + "\""))
+    out.push(">")
+    // What holds nothing, and what holds text as written, are elements of HTML: in SVG and MathML a name says nothing.
+    let html = node.namespace() == ""
+    if html ∧ tag ∈ VOID
+        return
+    let raw = html ∧ (tag ∈ RAW ∨ tag == "plaintext")
+    let children = node.children()
+    if tag ∈ ["pre", "textarea", "listing"] ∧ (children.first()?.text() ?? "").startsWith("\n")
+        out.push("\n")
+    // Lines and indentation go only where no page shows them: between block elements, with nothing but white space beside them.
+    let laidOut = indent > 0 ∧ tag ≠ "pre" ∧ len(children) > 0 ∧ ∀ c ∈ children: blank(c) ∨ c.name() ∈ BLOCK ∨ c.kind() == "comment"
+    let inner = line + " ".repeat(indent)
+    for c in children
+        if raw
+            out.push(c.text())
+        else if ¬(laidOut ∧ blank(c))
+            out.push(if laidOut then inner else "")
+            writtenHtml(c, indent, inner, out)
+    out.push((if laidOut then line else "") + "</" + tag + ">")

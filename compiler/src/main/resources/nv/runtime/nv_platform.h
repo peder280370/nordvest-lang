@@ -66,12 +66,31 @@ char   *nv_plat_getenv(const char *name);           /* malloc'd, or NULL */
 int     nv_plat_setenv(const char *name, const char *value);
 int64_t nv_plat_pid(void);
 char   *nv_plat_capture(const char *command, int *exit_code);  /* malloc'd stdout, or NULL */
+char   *nv_plat_exe_path(void);                    /* malloc'd: the file this program was started from, links followed; NULL where the system does not say */
 
 /* memory by the page, zeroed, for what a graphics processor is to share; bytes is a multiple of 16384 */
 void *nv_plat_pages_alloc(int64_t bytes);         /* NULL when there is none */
 void  nv_plat_pages_free(void *p, int64_t bytes);
 
+/* TCP sockets, over IPv4 and IPv6. A socket is a number of 0 or more. A call that fails gives one of the
+ * NV_NET_… below, which are negative. timeout_ms below 0 waits as long as it takes. No call here raises a
+ * signal, and each goes on after one that the collector sent. */
+enum { NV_NET_TIMEOUT = -1, NV_NET_REFUSED = -2, NV_NET_UNKNOWN_HOST = -3, NV_NET_IN_USE = -4,
+       NV_NET_CLOSED = -5, NV_NET_OTHER = -6,
+       NV_NET_UNTRUSTED = -7 };            /* not the platform's: the certificate of the other side was not accepted (nv_tls.c) */
+int64_t nv_plat_net_connect(const char *host, int port, int64_t timeout_ms);
+int64_t nv_plat_net_listen(const char *host, int port, int backlog);       /* port 0: one the system chooses */
+int64_t nv_plat_net_accept(int64_t listener, int64_t timeout_ms);
+int64_t nv_plat_net_read(int64_t s, void *buf, int64_t n, int64_t timeout_ms);          /* the bytes read, of 1 to n; 0 once the other side has closed */
+int64_t nv_plat_net_write(int64_t s, const void *buf, int64_t n, int64_t timeout_ms);   /* n, all of it written; the timeout is for each wait */
+void    nv_plat_net_finish(int64_t s);                  /* nothing more will be written; reading goes on */
+void    nv_plat_net_close(int64_t s);
+int     nv_plat_net_port(int64_t s);                    /* the port on this side, or -1 */
+char   *nv_plat_net_address(int64_t s, bool remote);    /* malloc'd "127.0.0.1:8080" or "[::1]:8080", or NULL */
+const char *nv_plat_net_reason(void);                   /* the system's words for the last failure on this thread */
+
 /* randomness */
 uint64_t nv_plat_entropy(void);
+bool     nv_plat_random(void *buffer, int64_t count);   /* bytes fit for secrets, from the system; false if it gave none */
 
 #endif

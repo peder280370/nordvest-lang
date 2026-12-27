@@ -64,6 +64,7 @@ class DiagnosticsTest : NvCompilerTestBase() {
     @Test fun await() = one("there is no `await`", "fn fetch() → int\n    → 1\nfn main()\n    let v = await fetch()\n    print(v)\n")
 
     @Test fun `empty braces in a string`() = one("starts an interpolation", body("print(\"value {}\")", "print(1)"))
+    @Test fun `a brace meant as text, with a quote after it`() = one("for the brace itself write", body("print(\"{\\\"a\\\": 1}\")", "print(1)"))
 
     @Test fun `membership written with in is a condition`() =
         assertEquals(emptyList<String>(), compileErrors(body("let xs = [1, 2]", "print(3 in xs)")))
@@ -304,10 +305,28 @@ class DiagnosticsTest : NvCompilerTestBase() {
         assertTrue(errors.first().contains("cannot stand inside brackets"), errors.toString())
     }
 
+    @Test fun `a method in the body of a sealed class`() =
+        one("a sealed class holds only its variants", "sealed class Shape\n    Circle(r: float)\n    fn area() → float\n        → 1.0\nfn main()\n    print(1)\n")
+
+    @Test fun `a static function in an extension`() =
+        one("static", "class P(x: int)\nextend P\n    static fn origin() → P\n        → P(0)\nfn main()\n    print(P(1).x)\n")
+
+    @Test fun `a method named str that is not the display method`() =
+        one("str", "class Bag(items: [str: str])\n    fn str(key: str) → str\n        → items[key] ?? \"\"\nfn main()\n    print(Bag([:]).str(\"a\"))\n")
+
     @Test fun `if let as a value`() = one("`if let` is a statement and gives no value", "fn g() → int?\n    → 3\n" + body("let v = if let x = g() then x else 0", "print(v)"))
 
     @Test fun `guard on a condition`() {
         val errors = compileErrors("fn half(n: int) → int\n    guard n > 0 else\n        → 0\n    → n\n" + body("print(half(2))"))
         assertTrue(errors.first().contains("`guard` takes a value that may be missing"), errors.toString())
     }
+
+    @Test fun `a member of a Result after its question mark`() =
+        one("put the `?` inside brackets", "fn g() → Result<str>\n    → Ok(\"a\")\nfn h() → Result<int>\n    → Ok(g()?.length)\n" + body("print(h().isOk())"))
+
+    @Test fun `an element of a tuple by its number`() =
+        one("take it apart by name", body("let pairs = [(1, 2)]", "print(pairs.map(p → p.0))"))
+
+    @Test fun `a Result on the left of the nil pipeline`() =
+        one("take its value first", "fn g() → Result<str>\n    → Ok(\"a\")\n" + body("print(g() ?▷ _.length ?? 0)"))
 }

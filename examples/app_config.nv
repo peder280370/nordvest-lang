@@ -3,16 +3,18 @@
 // Demonstrates: @config annotation, @env field overrides,
 // TypeName.configLoad() generated static method, and validation.
 //
-// STATUS: @config and @env implemented in Phase 5.10.
 //   @config("prefix") on a struct/class/record generates a static
 //   TypeName.configLoad() → Result<T, str> method that reads env vars.
 //   Auto-derived env var names: UPPER_SNAKE(prefix)_UPPER_SNAKE(field)
 //   @env("VAR_NAME") on a constructor param overrides the auto-derived name.
 //
-//   ConfigLoader.default() (TOML file merging, hot-reload) is Phase 2.
+//   Settings (std.toml) does the same from TOML defaults, with a file and the
+//   command line laid over them; the end of main shows it.
 //   nv run examples/app_config.nv
 
 module examples.config
+
+import std.toml
 
 // ─── Config structs ───────────────────────────────────────────────────────────
 //
@@ -118,13 +120,12 @@ fn main()
         Err(e3): → println("cache config error: {e3}")
 
     println("")
-    // Phase 2: ConfigLoader.default() merges env vars > config.local.toml >
-    // config.{NV_ENV}.toml > config.toml > defaults. Not yet implemented.
-    println("// Phase 2: ConfigLoader with TOML merging")
-    println("// let loader = ConfigLoader.default()")
-    println("// let cfg    = loader.load()?")
-    println("// let srv    = cfg.bind<ServerConfig>()?")
-    println("// let db     = cfg.bind<DatabaseConfig>()?")
+    // The same without an annotation: Settings in std.toml lays a file, the environment and
+    // the command line over defaults that are themselves TOML (examples/feed_page.nv).
+    let settings = Settings.of("[server]\nhost = \"0.0.0.0\"\nport = 8080\ntls = false")!
+    _ = settings.toml("[server]\nport = 9090", "config.toml")
+    _ = settings.args(["--server.tls"])
+    println("Settings: {settings.text("server.host")}:{settings.int("server.port")} tls={settings.flag("server.tls")}")
 
     println("")
     println("Config demo complete.")

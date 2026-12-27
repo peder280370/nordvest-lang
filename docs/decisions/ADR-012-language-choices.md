@@ -109,6 +109,12 @@ there was one table for the program: the function declared last took every call 
 two files that each had `make()` ran one of them from both, without an error. Left as it was:
 the library's modules still share their names first come, first served.
 
+## Top-level lets are set in the order they read each other
+
+A `let` or `var` at the top level is set after the ones its initialiser reads, directly or through the functions it reaches, and among those that are ready in the order written. This is Go's rule for package variables. Functions and types are already used above their declarations, so a rule by position would make values the one thing whose place in the file matters; and before this a `let` that read one declared below it got an empty array or a zero with no error, which is how a table in `std.html` came to be empty.
+
+Declined: the order written with an error for a forward read (Java's static fields, and Swift in `main.swift`), which forbids what the rest of the language allows; setting each on first use (Swift elsewhere, Rust's `LazyLock`), which puts a test on every read and makes the moment an effect happens depend on who reads first; and the order written with whatever is there (Kotlin, C++ across files), which is the silent wrong value. A cycle has no order and is the error `initialisation-cycle`. The analysis is by reference and not by what runs, so a function that is only named counts as called, as in Go.
+
 ## Sequences, and values that may be missing
 
 The aim: a function reads as what it does, in steps one after another, and not as loops and

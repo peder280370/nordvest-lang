@@ -1,0 +1,37 @@
+200 {"id":7,"full":true} nordvest
+GET 404
+page 200 text/html; charset=utf-8 <h1>Hello</h1>
+literal 200 text/plain; charset=utf-8 a form
+param 200 application/json {"id":12,"full":false}
+bad 400 text/plain; charset=utf-8 an id is a number
+created 201 application/json {"created":"Ada"}
+invalid 422 text/plain; charset=utf-8 the body is not JSON
+rest 200 text/plain; charset=utf-8 a/b c/d | x=1&y=two%20words | yes
+missing 404 text/plain; charset=utf-8 404 Not Found
+method 405 text/plain; charset=utf-8 405 Method Not Allowed
+moved 200 text/plain; charset=utf-8 a form
+unfollowed 301 - 
+panic 500 text/plain; charset=utf-8 500 Internal Server Error
+still up 200 text/plain; charset=utf-8 you are nobody
+css 200 text/css; charset=utf-8 body { margin: 0 }
+index 200 text/html; charset=utf-8 <p>index</p>
+css again 304 - 
+css changed 200 text/css; charset=utf-8 body { margin: 0 }
+outside 404 text/plain; charset=utf-8 404 Not Found
+closed door 401 text/plain; charset=utf-8 401 Unauthorized
+open door 200 text/plain; charset=utf-8 42
+no content 204 - 
+head 200 text/html; charset=utf-8 
+too large 413 text/plain; charset=utf-8 the body of the request is larger than this server takes
+upload 200 text/plain; charset=utf-8 a.bin application/octet-stream [0, 13, 10, 45, 45] note=hello
+ftp failed: http: ftp://example.com/ is not an http: or https: address
+not a url failed: url: '127.0.0.1/' has no scheme, such as https:, in front
+303 /whoami user=Ada%20L; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax
+200 a form
+cookie 200 text/plain; charset=utf-8 you are Ada L
+HTTP/1.1 200 OK / Content-Type: text/plain; charset=utf-8 / X-Served-By: nordvest / Content-Length: 14 / Connection: keep-alive /  / you are nobodyHTTP/1.1 201 Created / Content-Type: application/json / Location: /users/8 / X-Served-By: nordvest / Content-Length: 16 / Connection: close /  / {"created":"Bo"}
+HTTP/1.1 200 OK / Content-Type: text/html; charset=utf-8 / X-Served-By: nordvest / Content-Length: 14 / Connection: close /  / <h1>Hello</h1>
+HTTP/1.1 400 Bad Request / Content-Type: text/plain; charset=utf-8 / Content-Length: 62 / Connection: close /  / the first line of the request is not `METHOD target HTTP/1.1`
+HTTP/1.1 505 HTTP Version Not Supported / Content-Type: text/plain; charset=utf-8 / Content-Length: 43 / Connection: close /  / only HTTP/1.0 and HTTP/1.1 are spoken here
+HTTP/1.1 400 Bad Request / Content-Type: text/plain; charset=utf-8 / Content-Length: 45 / Connection: close /  / a header of the request is not `Name: value`
+true true

@@ -1,0 +1,15 @@
+true true
+true true
+HELLO
+BLÅBÆR ∑
+LAST, WITH NO LINE ENDING
+3 lines
+6 bytes sent: [72, 73, 10] true [127, 10]
+timed out, as nothing has come
+8 bytes at the end
+the server answered 5 lines
+in use: true
+nobody came
+closed: true -1
+refused
+no host named no-such-host.invalid

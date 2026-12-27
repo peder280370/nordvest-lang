@@ -1,0 +1,27 @@
+// A top-level let is set after the ones its initialiser reads, wherever each is written.
+let total = first + second
+let first = small.length
+let small = [w for w in words if w.length < 5]
+let second = longest()
+let table = [w: w.length for w in words]
+let words = ["fjord", "sky", "nordvest", "hav"]
+var calls = 0
+let labelled = label("a") + label("b")
+
+fn longest() → int
+    → table.values().max()
+
+fn label(s: str) → str
+    calls += 1
+    → "{s}{calls}"
+
+class Shelf
+    let names: [str] = small.map(w → w.upper())
+
+let shelf = Shelf()
+
+fn main()
+    println(total, first, second)
+    println(small, table["nordvest"] ?? 0)
+    println(labelled, calls)
+    println(shelf.names)

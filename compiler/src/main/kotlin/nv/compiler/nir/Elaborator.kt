@@ -156,6 +156,10 @@ class Elaborator(
     internal inline fun <T> inFile(file: String, block: () -> T): T = scope.seenFrom(file, block)
 
     internal val globalDecls = mutableListOf<Triple<Global, Decl, String>>()
+    /** The globals whose initialisers are not elaborated yet, what each was elaborated to, and the function they are in. */
+    internal val unsettled = HashMap<Global, Triple<Global, Decl, String>>()
+    internal val settledAs = HashMap<Global, S>()
+    internal var initCtx: FnCtx? = null
     internal val ctors = HashMap<ClassInfo, FnInfo>()
     internal val extMethods = HashMap<String, HashMap<String, FnInfo>>()
     internal val extProps = HashMap<String, HashMap<String, FnInfo>>()
@@ -225,6 +229,7 @@ class Elaborator(
         fns.anywhere("main")?.let { m -> if (fileOf[m] != null && m in userFns) program.main = m }
         if (testMode) program.tests += userFns.filter { it.isTest }
         while (pending.isNotEmpty()) force(pending.removeFirst())
+        inReadingOrder()
         if (alone != null || inits.isNotEmpty()) severalModules()
         // A test binary runs the @test functions: main() is checked like any function but left out.
         if (testMode) program.main?.let { m -> program.fns.removeAll { it.info === m }; program.main = null }
@@ -284,6 +289,59 @@ class Elaborator(
             when (x) { is FnInfo -> if (x !in checkedFns) need(x); is ClassInfo -> { needClass(x); ctors[x]?.let { need(it) } } }
         }
         while (pending.isNotEmpty()) force(pending.removeFirst())
+    }
+
+    /**
+     * A top-level `let` or `var` is set after those its initialiser reads, itself or through the
+     * functions it reaches, wherever in the file each is written: the rule of Go. Among those that
+     * are ready the one declared first goes first, so declarations that read nothing of each other
+     * keep their order. Two that each need the other first have no order, which is an error.
+     */
+    private fun inReadingOrder() {
+        val inits = program.globalInit.filterIsInstance<SAssignGlobal>()
+        if (inits.isEmpty()) return
+        val bodies = program.fns.associateBy { it.info }
+        val readBy = HashMap<FnInfo, Set<Global>>()
+        fun through(f: FnInfo, seen: MutableSet<FnInfo>, out: MutableSet<Global>) {
+            if (!seen.add(f)) return
+            readBy[f]?.let { out += it; return }
+            val fn = bodies[f] ?: return
+            scan(fn.body + (fn.exit?.checks ?: emptyList())) { n ->
+                when (n) { is XGlobal -> out += n.g; is XCall -> through(n.fn, seen, out); is XClosure -> through(n.fn, seen, out); is XFnRef -> through(n.fn, seen, out) }
+            }
+        }
+        fun needs(x: X): Set<Global> {
+            val out = LinkedHashSet<Global>()
+            scan(listOf(SExpr(x))) { n ->
+                when (n) {
+                    is XGlobal -> out += n.g
+                    is XCall, is XClosure, is XFnRef -> {
+                        val f = when (n) { is XCall -> n.fn; is XClosure -> n.fn; else -> (n as XFnRef).fn }
+                        out += readBy.getOrPut(f) { LinkedHashSet<Global>().also { through(f, HashSet(), it) } }
+                    }
+                }
+            }
+            return out
+        }
+        val waiting = inits.associateWith { needs(it.x) }.toMutableMap()
+        val unset = inits.mapTo(HashSet()) { it.g }
+        val order = mutableListOf<S>()
+        while (waiting.isNotEmpty()) {
+            val next = waiting.entries.firstOrNull { (_, needed) -> needed.none { it in unset } }
+            if (next == null) {
+                val (stuck, needed) = waiting.entries.first()
+                val (_, d, file) = globalDecls.first { it.first === stuck.g }
+                val other = needed.first { it in unset }
+                inFile(file) { guard(d.span) {
+                    throw ElabError(if (other === stuck.g) "the initialiser of '${stuck.g.shown}' reads '${stuck.g.shown}' itself, before it has a value"
+                        else "'${stuck.g.shown}' and '${other.shown}' each need the other to be set first: the initialiser of each reads the other, itself or through a function it calls",
+                        d.span, file, code = "initialisation-cycle")
+                } }
+                return
+            }
+            order += next.key; unset -= next.key.g; waiting.remove(next.key)
+        }
+        program.globalInit = order + program.globalInit.filter { it !is SAssignGlobal }
     }
 
     /**
@@ -492,6 +550,7 @@ class Elaborator(
             }
             if (n.startsWith("std.") || loadModule(short) != null) {
                 if (!loadLibrary(short)) loadLibrary(n)
+                if (file.sourcePath.startsWith("<std>")) loadModule(short)?.sourcePath?.let { scope.libraryImports.getOrPut(file.sourcePath) { LinkedHashSet() } += it }
                 (modules[short] ?: modules[n])?.let { t -> modules[imp.alias ?: n.substringAfterLast('.')] = t; modules[n] = t }
             } else if (!loadLibrary(n)) {
                 // Also for a file that was imported: its author could not have seen the error otherwise.
@@ -629,6 +688,10 @@ class Elaborator(
             on != null -> symbol("nv.f", on.replace(Regex("[^A-Za-z0-9_]"), "_") + "." + name)
             else -> symbol("nv.f", name)
         }
+        // `print` and "{x}" find this method by its name alone, so it has to be the one they expect.
+        if (owner != null && (name == "toString" || name == "str") && anns.none { it.name == "static" } && (ps.isNotEmpty() || (ret != null && rt.head() != TStr)))
+            throw ElabError("'$name' is the method that `print` and \"{…}\" call to show a ${owner.name}: it takes nothing and returns a str. Give this one another name",
+                (decl as? Node)?.span, code = "display-method")
         val f = FnInfo(name, llvm, tpNames, ps, rt, owner, decl)
         f.throws = th
         f.isSequence = rt.head() is TSeq
@@ -673,6 +736,8 @@ class Elaborator(
         val ci = classes[key]
         for (m in flatten(d.members)) when (m) {
             is FunctionDecl -> {
+                if (m.annotations.any { it.name == "static" }) throw ElabError("an extension adds methods to the values of a type, and a `static fn` belongs to the type's own declaration: " +
+                    "write '${m.name}' as a function outside the `extend`", m.span, code = "static-in-extension")
                 if (ci != null) {
                     val f = declareFn(m.name, m.annotations, m.typeParams, m.params, m.returnType, m.throwsType, m, ci, library)
                     ci.methods.getOrPut(m.name) { mutableListOf() }.add(0, f)
@@ -682,6 +747,7 @@ class Elaborator(
                     extMethods.getOrPut(key) { HashMap() }[m.name] = f
                     if (!library) userFns += f
                 }
+                if (!library) declareExamples("${d.target.name.text}.${m.name}", m.examples)
             }
             is ComputedPropertyDecl -> {
                 if (ci != null) {
@@ -1255,11 +1321,11 @@ class Elaborator(
         /** Functions that live in library modules and are loaded on first use. */
         val LIBRARY_NAMES = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Library modules that are planned (docs/roadmap.md) and do not exist yet: importing one says so. */
-        val PLANNED_MODULES = setOf("archive", "bignum", "debug", "html", "mime", "net",
-            "signal", "sql", "template", "toml", "unicode", "xml")
+        val PLANNED_MODULES = setOf("archive", "bignum", "debug",
+            "signal", "sql", "unicode")
         val STD_MODULES = listOf(
             "core", "string", "math", "collections", "iter", "fmt", "io", "fs", "process", "time", "rand", "hash",
-            "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv", "crypto",
+            "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv", "crypto", "value", "mime", "toml", "template", "xml", "html", "net", "url", "http",
         )
     }
 }

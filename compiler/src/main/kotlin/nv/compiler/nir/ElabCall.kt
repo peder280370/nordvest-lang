@@ -195,7 +195,7 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
             vecType(name)?.let { return vecConstruct(it, args, e.span) }
             builtinCall(name, args, typeArgs, expected, e.span)?.let { return it }
             fns[name]?.let { recordUse(c.span, name, it); return callFn(it, null, args, expected, e.span, emptyMap(), typeArgs) }
-            globals[name]?.let { return callClosure(XGlobal(it), args, e.span) }
+            globals[name]?.let { return callClosure(XGlobal(read(it)), args, e.span) }
             if (autoload(name)) return call(e, expected)
             if (name in poisoned) err(FOLLOWS_FROM_AN_ERROR, c.span)
             undefined("function", name, c.span)
@@ -215,7 +215,7 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
                     when (val m = target[c.member]) {
                         is FnInfo -> return callFn(m, null, args, expected, e.span, emptyMap(), typeArgs)
                         is ClassInfo -> return construct(m, args, expected, e.span, typeArgs)
-                        is Global -> return callClosure(XGlobal(m), args, e.span)
+                        is Global -> return callClosure(XGlobal(read(m)), args, e.span)
                         else -> {
                             builtinCall(c.member, args, typeArgs, expected, e.span)?.let { return it }
                             err("module '${qualName(c.receiver)}' has no function '${c.member}'", c.span)
@@ -365,7 +365,7 @@ internal fun Elaborator.memberAccess(e: MemberAccessExpr, expected: Ty?): X {
             err("'${target.name}' has no static member '${e.member}'" + staticHint(e.member, target), e.span)
         }
         is HashMap<*, *> -> when (val m = target[e.member]) {
-            is Global -> return XGlobal(m)
+            is Global -> return XGlobal(read(m))
             is FnInfo -> return fnRef(m, e.span)
             is EnumInfo, is ClassInfo -> err("'${e.member}' is a type, not a value", e.span)
             else -> {

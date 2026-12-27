@@ -129,6 +129,82 @@ object Toolchain {
         return objects to null
     }
 
+    /**
+     * TLS, for a program that encrypts a connection (std.net): `nv_tls.c` and Mbed TLS, which travels with
+     * the compiler as it was released (`runtime/mbedtls`, its files listed in `mbedtls.files`). It is
+     * compiled the first time such a program is linked, into one archive in the cache, and linked only into
+     * programs whose code names a function of [TLS]: nothing else of the runtime does.
+     */
+    private const val TLS = "nv_tls_"
+    private const val TLS_SOURCE = "nv_tls.c"
+    private val TLS_INCLUDES = listOf(".", "mbedtls", "mbedtls/include", "mbedtls/library", "mbedtls/tf-psa-crypto/include",
+        "mbedtls/tf-psa-crypto/core", "mbedtls/tf-psa-crypto/drivers/builtin/include", "mbedtls/tf-psa-crypto/drivers/builtin/src",
+        "mbedtls/tf-psa-crypto/dispatch", "mbedtls/tf-psa-crypto/extras", "mbedtls/tf-psa-crypto/platform", "mbedtls/tf-psa-crypto/utilities")
+    private val TLS_FLAGS: List<String> get() = listOf("-O2") + (if (isElf) listOf("-ffunction-sections", "-fdata-sections") else emptyList()) +
+        TLS_INCLUDES.flatMap { listOf("-I", it) } +
+        listOf("-DMBEDTLS_USER_CONFIG_FILE=\"nv_mbedtls_config.h\"", "-DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"nv_crypto_config.h\"")
+
+    /** The files of Mbed TLS that travel with the compiler, by their path under `runtime/`. */
+    val tlsFiles: List<String> by lazy { String(resource("mbedtls.files")).lines().filter { it.isNotBlank() } }
+
+    /**
+     * The certificate authorities that the JDK running the compiler trusts (its `cacerts`), as PEM text,
+     * without those that have run out. A program that encrypts carries them (`nv_tls_roots`), so that it
+     * knows whom to trust on a machine that keeps no list in a file, or an old one, as macOS does.
+     */
+    val tlsRoots: String by lazy {
+        try {
+            val file = File(System.getProperty("java.home"), "lib/security/cacerts")
+            val store = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType())
+            file.inputStream().use { store.load(it, null) }
+            val now = java.util.Date()
+            store.aliases().toList().sorted().mapNotNull { store.getCertificate(it) as? java.security.cert.X509Certificate }
+                .filter { it.notAfter.after(now) }
+                .joinToString("") { c -> "-----BEGIN CERTIFICATE-----\n" + java.util.Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(c.encoded) + "\n-----END CERTIFICATE-----\n" }
+        } catch (_: Exception) { "" }
+    }
+
+    /** [tlsRoots] as a C file that defines `nv_tls_roots`, a line of the text to a line of the file. */
+    private fun rootsSource(): String = buildString {
+        append("/* The certificate authorities of the JDK that built this, as PEM. Written by the compiler. */\n")
+        append("const char nv_tls_roots[] =\n")
+        tlsRoots.lines().filter { it.isNotEmpty() }.forEach { append("    \"").append(it).append("\\n\"\n") }
+        append("    \"\";\nconst unsigned long nv_tls_roots_size = sizeof nv_tls_roots;\n")
+    }
+
+    /** What to add to the link of a program that encrypts: the archive, built if this compiler has not built it here. */
+    @Synchronized
+    fun tlsLibrary(): Pair<List<String>, String?> {
+        val cc = clang ?: return emptyList<String>() to "clang was not found on PATH"
+        val key = sha(runtimeFingerprint.toByteArray(), resource("mbedtls.files"), resource(TLS_SOURCE), tlsRoots.toByteArray(),
+            resource("mbedtls/nv_mbedtls_config.h"), resource("mbedtls/nv_crypto_config.h"), TLS_FLAGS.joinToString(" ").toByteArray()).take(16)
+        val dir = File(cacheRoot(), "tls-$key")
+        val archive = File(dir, "libnvtls.a")
+        if (File(dir, "ok").exists() && archive.exists()) return listOf(archive.absolutePath) to null
+        val tmp = File(cacheRoot(), "tls-$key.tmp-${ProcessHandle.current().pid()}-${System.nanoTime()}")
+        tmp.mkdirs()
+        try {
+            (tlsFiles + listOf(TLS_SOURCE, "nv_runtime.h", "nv_platform.h")).forEach { File(tmp, it).apply { parentFile.mkdirs() }.writeBytes(resource(it)) }
+            // The library's files have names of their own; an object is named by the whole path, since two directories could share one.
+            File(tmp, "nv_tls_roots.c").writeText(rootsSource())
+            val sources = tlsFiles.filter { it.endsWith(".c") } + TLS_SOURCE + "nv_tls_roots.c"
+            val failed = sources.parallelStream().map { s ->
+                val flags = if (s == TLS_SOURCE) listOf("-std=c11") else emptyList()
+                val r = run(listOf(cc) + flags + TLS_FLAGS + listOf("-c", s, "-o", s.replace('/', '_').removeSuffix(".c") + ".o"), tmp)
+                if (r.ok) null else "building TLS failed ($s):\n${r.output}"
+            }.filter { it != null }.findFirst().orElse(null)
+            if (failed != null) return emptyList<String>() to failed
+            val objects = sources.map { it.replace('/', '_').removeSuffix(".c") + ".o" }
+            val r = try { run(listOf("ar", "rcs", archive.name) + objects, tmp) } catch (e: java.io.IOException) { LinkResult(false, "ar was not found on PATH: ${e.message}") }
+            if (!r.ok) return emptyList<String>() to "building TLS failed (the archive):\n${r.output}"
+            // Only the archive is kept: the sources are in the compiler.
+            dir.mkdirs()
+            File(tmp, archive.name).copyTo(archive, overwrite = true)
+            File(dir, "ok").writeText("")
+        } finally { if (tmp.exists()) tmp.deleteRecursively() }
+        return listOf(archive.absolutePath) to null
+    }
+
     /** In front of each line, at the top of a module, that names the code file of a compiled package to link with it. */
     const val LINKED = "; nv-link: "
 
@@ -167,7 +243,13 @@ object Toolchain {
         }
         // A program with a kernel takes the part of the runtime that can run it on a graphics processor.
         val gpu = if (isMac && all.any { it.kernels != null }) listOf(File(objects[0].parentFile, METAL.removeSuffix(".m") + ".o").absolutePath) + METAL_LINK else emptyList()
-        @Suppress("NAME_SHADOWING") val extra = extra + gpu
+        // A program that encrypts a connection takes TLS, which is built the first time one is linked.
+        val tls = if ((listOf(irFile) + linked).any { f -> f.useLines { ls -> ls.any { TLS in it } } }) {
+            val (library, why) = tlsLibrary()
+            if (why != null) return LinkResult(false, why)
+            library
+        } else emptyList()
+        @Suppress("NAME_SHADOWING") val extra = extra + gpu + tls
         try {
             // The code of a compiled package is compiled once and kept. An optimised build first asks for
             // optimisation across the modules, which gives back the inlining that separate modules cost;
@@ -237,7 +319,7 @@ object Toolchain {
             addAll(extra)
             parts.flatMap { it.libs }.distinct().forEach { add("-l$it") }
             if (parts.any { it.cpp != null } && !isWindows) add(if (System.getProperty("os.name").lowercase().contains("mac")) "-lc++" else "-lstdc++")
-            if (isWindows) { add("-lbcrypt") } else { add("-lm"); add("-lpthread") }
+            if (isWindows) { add("-lbcrypt"); add("-lws2_32") } else { add("-lm"); add("-lpthread") }
         }
         return cmd
     }

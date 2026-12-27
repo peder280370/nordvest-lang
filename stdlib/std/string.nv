@@ -63,3 +63,206 @@ pub fn format(template: str, args: [str]) → str
         out = out + p
         i = i + 1
     → out
+
+// ── Scanner ───────────────────────────────────────────────────────────────────
+
+@extern(fn: "nv_scan_char")   fn _scanChar(s: str, at: int) → char
+@extern(fn: "nv_scan_after")  fn _scanAfter(s: str, at: int) → int
+@extern(fn: "nv_scan_has")    fn _scanHas(s: str, at: int, prefix: str) → bool
+@extern(fn: "nv_scan_find")   fn _scanFind(s: str, at: int, needle: str) → int
+@extern(fn: "nv_scan_stop")   fn _scanStop(s: str, at: int, set: str) → int
+@extern(fn: "nv_scan_span")   fn _scanSpan(s: str, at: int, set: str) → int
+@extern(fn: "nv_scan_word")   fn _scanWord(s: str, at: int, extra: str) → int
+@extern(fn: "nv_scan_space")  fn _scanSpace(s: str, at: int) → int
+@extern(fn: "nv_scan_text")   fn _scanText(s: str, from: int, to: int) → str
+@extern(fn: "nv_scan_lines")  fn _scanLines(s: str, from: int, to: int) → int
+@extern(fn: "nv_scan_column") fn _scanColumn(s: str, at: int) → int
+@extern(fn: "nv_str_byte_len") fn _scanEnd(s: str) → int
+@extern(fn: "nv_scan_valid")  fn _scanValid(s: str) → bool
+
+/**
+ * Reads a text from front to back, a piece at a time: what a parser is written with.
+ *
+ *     look                  s.peek(), s.has("<!--"), s.atEnd()
+ *     take                  s.next(), s.take("="), s.word("_-"), s.span("0123456789")
+ *     take up to            s.upTo(",\n") (any of these characters), s.until("-->") (this text; nil if it never comes)
+ *     pass by               s.skipSpace(), s.skip(" \t")
+ *     where                 s.line(), s.column(), s.place()
+ *
+ * `at` is a position in the text; keep one and give it back to return there, or
+ * give two to `slice`. A position counts bytes of UTF-8 and not characters, which
+ * is why nothing here costs more than the text it passes: `text.slice(i, j)` and
+ * `text.charAt(i)` count characters from the start each time. A set of characters
+ * (`span`, `skip`, `upTo`, the extra characters of `word`) holds ASCII only.
+ *
+ * aka: StringReader, Tokenizer, Lexer, cursor, StringScanner
+ */
+@since("0.2.0")
+pub class Scanner(pub text: str)
+    /** Where the next character starts. Assign a position kept earlier to go back to it. */
+    pub var at: int = 0
+    // The line of the position that `line` was asked for last.
+    var countedTo: int = 0
+    var counted: int = 1
+
+    /** True when nothing is left. */
+    pub fn atEnd() → bool
+        example Scanner("").atEnd()
+        → at ≥ _scanEnd(text)
+
+    /**
+     * True if the whole text is well-formed UTF-8. A text read from a file or a socket is taken as it
+     * comes, so a parser of a format that must be UTF-8 asks once, before it reads.
+     *
+     * aka: isValid, validUtf8
+     */
+    pub fn wellFormed() → bool
+        example Scanner("blå bær").wellFormed()
+        → _scanValid(text)
+
+    /** The next character, left where it is. At the end it is `'\0'`. */
+    pub fn peek() → char
+        example Scanner("añ").peek() == 'a'
+        example Scanner("").peek() == '\0'
+        → _scanChar(text, at)
+
+    /** The character after the next one, left where it is; `'\0'` if there is none. */
+    pub fn peekAfter() → char
+        example Scanner("añ").peekAfter() == 'ñ'
+        → _scanChar(text, _scanAfter(text, at))
+
+    /** Takes the next character. At the end it gives `'\0'` and stays there. */
+    pub fn next() → char
+        example
+            let s = Scanner("ñb")
+            s.next() == 'ñ' ∧ s.next() == 'b' ∧ s.next() == '\0' ∧ s.atEnd()
+        let c = _scanChar(text, at)
+        at = _scanAfter(text, at)
+        → c
+
+    /** True if the text goes on with `prefix` here. */
+    pub fn has(prefix: str) → bool
+        example Scanner("<!-- x").has("<!--")
+        → _scanHas(text, at, prefix)
+
+    /** Takes `prefix` if the text goes on with it, and says whether it did. */
+    pub fn take(prefix: str) → bool
+        example
+            let s = Scanner("a=1")
+            ¬s.take("=") ∧ s.take("a") ∧ s.take("=") ∧ s.rest() == "1"
+        if ¬_scanHas(text, at, prefix)
+            → false
+        at += prefix.byteLength
+        → true
+
+    /** Passes by spaces, tabs and line breaks. */
+    pub fn skipSpace()
+        at = _scanSpace(text, at)
+
+    /** Passes by the characters that are in `set`. */
+    pub fn skip(set: str)
+        at = _scanSpan(text, at, set)
+
+    /**
+     * Takes the characters that are in `set`, as far as they go: "" if the next one is not.
+     *
+     * aka: takeWhile, strspn
+     */
+    pub fn span(set: str) → str
+        example Scanner("2026-12").span("0123456789") == "2026"
+        let from = at
+        at = _scanSpan(text, at, set)
+        → _scanText(text, from, at)
+
+    /**
+     * Takes a name: letters, digits, any character beyond ASCII, and the characters of `extra`.
+     *
+     * aka: identifier, name, token
+     */
+    pub fn word(extra: str = "") → str
+        example Scanner("data-id=7").word("-") == "data-id"
+        example Scanner("blå bær").word() == "blå"
+        let from = at
+        at = _scanWord(text, at, extra)
+        → _scanText(text, from, at)
+
+    /**
+     * Takes the text up to the first character that is in `stops`, which is left; all the rest if none comes.
+     *
+     * aka: takeUntil, strcspn
+     */
+    pub fn upTo(stops: str) → str
+        example
+            let s = Scanner("key = value")
+            s.upTo("=") == "key " ∧ s.peek() == '='
+        example Scanner("abc").upTo(",;") == "abc"
+        let from = at
+        at = _scanStop(text, at, stops)
+        → _scanText(text, from, at)
+
+    /**
+     * Takes the text up to where `mark` next stands, and leaves the mark.
+     *
+     * nil: the mark does not come again; nothing is taken.
+     * see: through
+     */
+    pub fn until(mark: str) → str?
+        example
+            let s = Scanner("a --> b")
+            s.until("-->") == "a " ∧ s.has("-->")
+        example Scanner("abc").until("-->") == nil
+        let found = _scanFind(text, at, mark)
+        if found < 0
+            → nil
+        let from = at
+        at = found
+        → _scanText(text, from, found)
+
+    /**
+     * Takes the text up to where `mark` next stands, and the mark with it; the mark is not in what is given.
+     *
+     * nil: the mark does not come again; nothing is taken.
+     */
+    pub fn through(mark: str) → str?
+        example
+            let s = Scanner("x */ y")
+            s.through("*/") == "x " ∧ s.rest() == " y"
+        let part = until(mark) ?? → nil
+        at += mark.byteLength
+        → part
+
+    /** Everything that is left, which stays where it is. */
+    pub fn rest() → str
+        → _scanText(text, at, _scanEnd(text))
+
+    /** The text between two positions: `from` up to, not including, `to`. */
+    pub fn slice(from: int, to: int) → str
+        example
+            let s = Scanner("let x")
+            let start = s.at
+            s.skip("elt")
+            s.slice(start, s.at) == "let"
+        → _scanText(text, from, to)
+
+    /** The line the next character is on, counted from 1. */
+    pub fn line() → int
+        example
+            let s = Scanner("a\nb")
+            s.at = 2
+            s.line() == 2 ∧ s.column() == 1
+        // Counted on from where it was asked last, so a reader that asks at every step passes over the text once.
+        if at < countedTo
+            countedTo = 0
+            counted = 1
+        counted += _scanLines(text, countedTo, at)
+        countedTo = at
+        → counted
+
+    /** The place of the next character in its line, counted from 1 in characters. */
+    pub fn column() → int
+        → _scanColumn(text, at)
+
+    /** The place of the next character as a message says it: `line 3, column 7`. */
+    pub fn place() → str
+        example Scanner("abc").place() == "line 1, column 1"
+        → "line {line()}, column {column()}"

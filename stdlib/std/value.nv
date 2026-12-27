@@ -1,0 +1,339 @@
+/**
+ * Values whose shape is known only when the program runs.
+ *
+ * A `Value` is what a configuration file, a JSON text, the arguments of a command
+ * or the data of a template hold.
+ *
+ *     make                  Map(["name": Str("Ada"), "age": Int(36), "tags": List([Str("a")])])
+ *     take apart            match v … Str(s): … Map(entries): …
+ *     one kind              v.asStr(), v.asInt(), v.asFloat(), v.asBool(), v.asList(), v.asMap()   → T?
+ *     by path               v.at("server.ports.0"), v.strAt("server.host") ?? "localhost", v.intAt(…)
+ *     change                v.put("server.port", Int(8080)), base.merged(over)
+ *     write                 v.text() (as a person reads it), v.toJson(), v.toJson(indent: 2)
+ *
+ * `Toml.parse` and `Json.parseValue` give one, and a `Template` is rendered with one.
+ * A map keeps its keys in the order they were put in. Two values are equal when
+ * they hold the same, whatever the order of a map's keys.
+ *
+ * A path is keys joined by dots; a number is an index into a list, counted from 0.
+ * A key that holds a dot is written in quotes: `at("hosts.\"example.com\".port")`.
+ */
+module std.value
+
+import std.string
+
+/**
+ * One value: nothing, a bool, a number, a text, a date, a list of values, or a map from names to values.
+ *
+ * `Date` holds a date, a time, or both, as RFC 3339 writes them (`2026-12-27`, `07:32:00`, `2026-12-27T07:32:00Z`).
+ *
+ * aka: Any, Dynamic, JsonValue, Variant, Object, Node
+ */
+@since("0.2.0")
+pub sealed class Value
+    Nil
+    Bool(b: bool)
+    Int(n: int)
+    Float(x: float)
+    Str(s: str)
+    Date(text: str)
+    List(items: [Value])
+    Map(entries: [str: Value])
+
+/** The keys of a path: split at the dots that are outside quotes. */
+fn pathKeys(path: str) → [str]
+    if ¬path.contains("\"")
+        → path.split(".")
+    let s = Scanner(path)
+    var keys: [str] = []
+    while ¬s.atEnd()
+        if s.take("\"")
+            keys.push(s.through("\"") ?? s.rest())
+            s.skip(".")
+            continue
+        keys.push(s.upTo("."))
+        _ = s.take(".")
+    → keys
+
+/** A text as JSON writes it: in quotes, with `"`, `\` and control characters escaped. */
+fn jsonQuoted(s: str) → str
+    var out = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    if ∃ c ∈ out.chars(): c < ' ' ∨ c.toInt() == 127
+        out = out.chars().map(c → if c < ' ' ∨ c.toInt() == 127 then "\\u00" + c.toInt().toHex().padLeft(2, "0") else c.toString()).join("")
+    → "\"" + out + "\""
+
+/** A float as JSON writes it; JSON has no infinity and no NaN, so those are `null`. */
+fn jsonNumber(x: float) → str
+    → if x.isNaN() ∨ x.isInfinite() then "null" else "{x}"
+
+extend Value
+    /** Which kind of value this is: `nil`, `bool`, `int`, `float`, `str`, `date`, `list` or `map`. */
+    pub fn kind() → str
+        example Int(3).kind() == "int"
+        example Map([:]).kind() == "map"
+        match self
+            Nil: → "nil"
+            Bool(b): → "bool"
+            Int(n): → "int"
+            Float(x): → "float"
+            Str(s): → "str"
+            Date(text): → "date"
+            List(items): → "list"
+            Map(entries): → "map"
+
+    /** True for `Nil`. */
+    pub fn isNil() → bool
+        → kind() == "nil"
+
+    /**
+     * The text of a `Str`.
+     *
+     * nil: this is not a `Str`.
+     * see: text
+     */
+    pub fn asStr() → str?
+        example Str("a").asStr() == "a"
+        example Int(1).asStr() == nil
+        match self
+            Str(s): → s
+            _: → nil
+
+    /**
+     * The number of an `Int`.
+     *
+     * nil: this is not an `Int`. A `Float` is not one, whatever its value.
+     */
+    pub fn asInt() → int?
+        example Int(7).asInt() == 7
+        example Float(7.0).asInt() == nil
+        match self
+            Int(n): → n
+            _: → nil
+
+    /**
+     * The number of a `Float`, or of an `Int` as a float.
+     *
+     * nil: this is not a number.
+     */
+    pub fn asFloat() → float?
+        example Float(0.5).asFloat() == 0.5
+        example Int(2).asFloat() == 2.0
+        match self
+            Float(x): → x
+            Int(n): → n.toFloat()
+            _: → nil
+
+    /**
+     * The value of a `Bool`.
+     *
+     * nil: this is not a `Bool`.
+     */
+    pub fn asBool() → bool?
+        example Bool(true).asBool() == true
+        match self
+            Bool(b): → b
+            _: → nil
+
+    /**
+     * The text of a `Date`: a date, a time or both, as RFC 3339 writes them.
+     *
+     * nil: this is not a `Date`.
+     */
+    pub fn asDate() → str?
+        match self
+            Date(text): → text
+            _: → nil
+
+    /**
+     * The values of a `List`. It is the list itself, not a copy: what is pushed onto it is in the value.
+     *
+     * nil: this is not a `List`.
+     */
+    pub fn asList() → [Value]?
+        example List([Int(1)]).asList()?.length == 1
+        match self
+            List(items): → items
+            _: → nil
+
+    /**
+     * The entries of a `Map`. It is the map itself, not a copy: what is set in it is in the value.
+     *
+     * nil: this is not a `Map`.
+     */
+    pub fn asMap() → [str: Value]?
+        example Map(["a": Nil]).asMap()?.keys() == ["a"]
+        match self
+            Map(entries): → entries
+            _: → nil
+
+    /**
+     * The value under a key of a map, or at an index of a list when the key is a number.
+     *
+     * nil: this is neither, or has no such key or index.
+     * aka: field, member, child, []
+     */
+    pub fn get(key: str) → Value?
+        example Map(["a": Int(1)]).get("a") == Int(1)
+        example List([Str("x"), Str("y")]).get("1") == Str("y")
+        example Int(1).get("a") == nil
+        match self
+            Map(entries): → entries[key]
+            List(items): → key.toInt() ?▷ items.get(_)
+            _: → nil
+
+    /**
+     * The value at a path: keys joined by dots, a number being an index into a list.
+     *
+     * nil: something on the way is missing, or is neither a map nor a list.
+     * aka: lookup, query, path, pointer, dig
+     */
+    pub fn at(path: str) → Value?
+        example Map(["server": Map(["ports": List([Int(80), Int(443)])])]).at("server.ports.1") == Int(443)
+        example Map(["a.b": Map(["c": Nil])]).at("\"a.b\".c") == Nil
+        example Map(["a": Int(1)]).at("a.b") == nil
+        var here = self
+        for key in pathKeys(path)
+            here = here.get(key) ?? → nil
+        → here
+
+    /**
+     * The text at a path.
+     *
+     * nil: nothing is there, or it is not a `Str`.
+     */
+    pub fn strAt(path: str) → str?
+        example Map(["host": Str("localhost")]).strAt("host") == "localhost"
+        → at(path) ?▷ _.asStr()
+
+    /**
+     * The int at a path.
+     *
+     * nil: nothing is there, or it is not an `Int`.
+     */
+    pub fn intAt(path: str) → int?
+        example (Map(["port": Int(80)]).intAt("port") ?? 0) == 80
+        example (Map(["port": Str("x")]).intAt("port") ?? 0) == 0
+        → at(path) ?▷ _.asInt()
+
+    /**
+     * The number at a path, an `Int` as a float.
+     *
+     * nil: nothing is there, or it is not a number.
+     */
+    pub fn floatAt(path: str) → float?
+        → at(path) ?▷ _.asFloat()
+
+    /**
+     * The bool at a path.
+     *
+     * nil: nothing is there, or it is not a `Bool`.
+     */
+    pub fn boolAt(path: str) → bool?
+        → at(path) ?▷ _.asBool()
+
+    /**
+     * The list at a path.
+     *
+     * nil: nothing is there, or it is not a `List`.
+     */
+    pub fn listAt(path: str) → [Value]?
+        → at(path) ?▷ _.asList()
+
+    /**
+     * The map at a path.
+     *
+     * nil: nothing is there, or it is not a `Map`.
+     */
+    pub fn mapAt(path: str) → [str: Value]?
+        → at(path) ?▷ _.asMap()
+
+    /**
+     * Sets the value at a path, making the maps on the way that are not there yet.
+     * It gives false, and changes nothing, when this or something on the way is not a map.
+     *
+     * aka: set, insert, assign
+     */
+    pub fn put(path: str, value: Value) → bool
+        example
+            let v = Map([:])
+            v.put("server.port", Int(80)) ∧ v.intAt("server.port") == 80 ∧ ¬v.put("server.port.x", Nil)
+        let keys = pathKeys(path)
+        var here = self
+        for i in [0, len(keys) - 1[
+            let m = here.asMap() ?? → false
+            if ¬m.contains(keys[i])
+                m[keys[i]] = Map([:])
+            here = m[keys[i]]!
+        let m = here.asMap() ?? → false
+        m[keys.last() ?? → false] = value
+        → true
+
+    /**
+     * This value with another laid over it. Where both are maps, the result has the keys of
+     * both and a key they share is merged the same way; anywhere else `over` wins. Neither is changed.
+     *
+     * aka: merge, overlay, deepMerge, extend
+     */
+    pub fn merged(over: Value) → Value
+        example Map(["a": Int(1), "s": Map(["x": Int(1), "y": Int(2)])]).merged(Map(["s": Map(["y": Int(3)])])) == Map(["a": Int(1), "s": Map(["x": Int(1), "y": Int(3)])])
+        example Int(1).merged(Str("a")) == Str("a")
+        let mine = asMap() ?? → over
+        let theirs = over.asMap() ?? → over
+        let out = mine.copy()
+        for (k, v) in theirs
+            out[k] = if mine.contains(k) then mine[k]!.merged(v) else v
+        → Map(out)
+
+    /**
+     * The value as a reader wants it in running text: a `Str` without quotes, `Nil` as nothing,
+     * a number or a bool as it is written, a list or a map as JSON.
+     *
+     * aka: toString, display, render
+     * see: toJson
+     */
+    pub fn text() → str
+        example Str("a b").text() == "a b"
+        example
+            let nothing: Value = Nil
+            nothing.text() == ""
+        example Float(2.0).text() == "2.0"
+        example List([Int(1), Str("a")]).text() == "[1,\"a\"]"
+        match self
+            Nil: → ""
+            Str(s): → s
+            Date(text): → text
+            _: → toJson()
+
+    /**
+     * The value as JSON text. With an `indent` above 0, one element to a line, each level that many spaces in.
+     * A `Date` is written as a string, and a float that is infinite or not a number as `null`.
+     *
+     * aka: dumps, stringify, serialize, encode
+     */
+    pub fn toJson(indent: int = 0) → str
+        example Map(["a": List([Int(1), Nil, Bool(true)]), "b": Str("x\"y")]).toJson() == "\{\"a\":[1,null,true],\"b\":\"x\\\"y\"}"
+        example List([Int(1), Map(["k": Float(0.5)])]).toJson(indent: 2) == "[\n  1,\n  \{\n    \"k\": 0.5\n  }\n]"
+        example List([]).toJson(indent: 2) == "[]"
+        → jsonOf(self, indent, "\n")
+
+/** The JSON of a value; `line` is the line break and the indentation of the line the value starts on. */
+fn jsonOf(v: Value, indent: int, line: str) → str
+    let inner = line + " ".repeat(indent)
+    let open = if indent > 0 then inner else ""
+    let close = if indent > 0 then line else ""
+    let colon = if indent > 0 then ": " else ":"
+    match v
+        Nil: → "null"
+        Bool(b): → "{b}"
+        Int(n): → "{n}"
+        Float(x): → jsonNumber(x)
+        Str(s): → jsonQuoted(s)
+        Date(text): → jsonQuoted(text)
+        List(items):
+            if len(items) == 0
+                → "[]"
+            → "[" + open + items.map(i → jsonOf(i, indent, inner)).join("," + open) + close + "]"
+        Map(entries):
+            if len(entries) == 0
+                → "\{}"
+            → "\{" + open + entries.keys().map(k → jsonQuoted(k) + colon + jsonOf(entries[k]!, indent, inner)).join("," + open) + close + "}"

@@ -15,6 +15,13 @@ sealed class LexerError(
         location,
     )
 
+    /** A backslash in the expression of an interpolation: the writer meant the brace before it as text. */
+    class EscapeInInterpolation(location: SourceLocation) : LexerError(
+        "`\\` stands inside `{…}`, and `{` in a string starts an interpolation, which holds an expression; " +
+            "for the brace itself write `\\{`, or use a raw string `r\"…\"`",
+        location,
+    )
+
     /**
      * A DEDENT did not match any level on the indent stack.
      * (e.g., the file indents by 4 then 6, then dedents to 5 — which is not a known level.)

@@ -1,4 +1,17 @@
-status 200
-200  Hello from example.com/index.html
-200  Hello from example.org/index.html
-200  Hello from example.net/index.html
+200 <h1>Notes</h1>
+<ul>
+  <li>nothing yet</li>
+</ul>
+401 401 Unauthorized
+200 {"id":1,"text":"buy milk"}
+200 {"id":2,"text":"call Ada & Bo"}
+200 [{"id":1,"text":"buy milk"},{"id":2,"text":"call Ada & Bo"}]
+200 {"id":2,"text":"call Ada & Bo"}
+404 there is no note 9
+400 an id is a number
+404 404 Not Found
+200 <h1>Notes</h1>
+<ul>
+  <li>1: buy milk</li>
+  <li>2: call Ada &amp; Bo</li>
+</ul>

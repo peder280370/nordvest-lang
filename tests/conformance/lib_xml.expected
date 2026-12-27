@@ -1,0 +1,116 @@
+catalog 2026-12-27 ["xmlns:dc", "updated"] ["book", "book", "magazine"]
+b1 | Notes & Sketches | Ada "Countess" Lovelace | 12.5
+b2 | Små 📖 bøger | Niels | 99.0
+On the Analytical Engine, with <b>raw</b> & unread marks.
+["text", "element", "text", "cdata", "text"]
+11 0 true
+title
+book → book#b1 book#b2
+book > author → author author
+catalog price[currency=DKK] → price
+#b2 author → author
+.new → book#b1
+[class~=paper] → book#b1 book#b2
+book:first-child author → author
+book:last-of-type → book#b2
+book + magazine → magazine#m1
+book ~ * → book#b2 magazine#m1
+*:empty → magazine#m1
+price, author → author price author price
+book:not(.new) dc\:title → dc:title
+book:nth-child(2) price → price
+[id^=b] → book#b1 book#b2
+[lang|=en] → book#b1
+:root → catalog
+author:contains("Ada") → author
+catalog > *:nth-child(odd) → book#b1 magazine#m1
+summary em → em
+GBP true
+selector 'book >': a selector is missing
+selector 'a:hover': ':hover' is not known: first-child, last-child, only-child, nth-child(n), first-of-type, last-of-type, empty, root, not(…) and contains("…") are
+selector '[=x]': `[` is followed by the name of an attribute
+selector 'a[b': an attribute is compared with = ~= ^= $= *= or |=
+selector 'p:nth-child(x)': ':nth-child(x)' takes a number, odd, even, or a form such as 2n+1
+selector 'a, , b': ',' does not start a selector
+2 5
+["instruction", "comment", "element"]
+<shelf n="2"><book title="Tom &amp; &quot;Jerry&quot; &lt;1>&#10;">a &lt; b &amp;&amp; c &gt; d</book><!-- note --><empty/></shelf>
+<?xml version="1.0" encoding="UTF-8"?>
+<shelf n="2">
+  <book title="Tom &amp; &quot;Jerry&quot; &lt;1>&#10;">a &lt; b &amp;&amp; c &gt; d</book>
+  <!-- note -->
+  <empty/>
+</shelf>
+
+true true true
+0<log - 1<entry warn 'disk ' 2<b - '90%' 2</b 1</entry 1<entry info 1</entry (end) 0</log
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>News &amp; more</title>
+    <item>mixed <b>bold</b> text</item>
+    <empty/>
+    <!-- done --><![CDATA[<raw>]]></channel>
+</rss> 0
+feed http://www.w3.org/2005/Atom ["", "media"] da
+   title =  + title in http://www.w3.org/2005/Atom
+   media:thumbnail = media + thumbnail in http://search.yahoo.com/mrss/
+   m:content = m + content in http://search.yahoo.com/mrss/
+   note =  + note in none
+1 1 true true
+#big plain #big none true false
+title → title title
+a|title → title title
+a|entry > a|title → title
+mrss|* → media:thumbnail m:content
+|note → note
+*|note b → b
+a|feed [x|href] → media:thumbnail
+[x|href="#big"] → media:thumbnail
+[href=plain] → media:thumbnail
+media\:thumbnail → media:thumbnail
+a|entry > :not(a|title) → media:thumbnail m:content note
+selector 'q|x': the prefix 'q' is not among the namespaces given with the selector
+<media:thumbnail url="torsk.png" xmlns:xl="http://www.w3.org/1999/xlink" xl:href="#big" href="plain" xmlns:media="http://search.yahoo.com/mrss/"/>
+<title xmlns="http://www.w3.org/2005/Atom">Torsk</title> true true
+http://www.w3.org/2000/svg |  | http://www.w3.org/2000/svg #a 1 true
+[":title@Atom -", "media:thumbnail@ -", "m:content@ image", ":note@ -"]
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+  <media:thumbnail media:width="40"/>
+</feed> false false true false
+Hello, Ada & co> © < | Ada & co | ["instruction", "doctype", "element"]
+xml: line 1, column 1660: the entities of the document expand to more than 16 MB
+true 1000 502333  <999>  1004
+true 1000 xml: cannot read nowhere.xml
+xml: line 1002, column 12: the value of n is not in quotes
+UTF-16 little blåbær € ∀ 😀 true
+UTF-16 big, no mark blåbær € ∀ 😀 true
+ISO 8859-1 blåbær € é true
+UTF-8 with a mark - mærket true
+xml: the document is in Shift_JIS, an encoding that is not read
+xml: line 1, column 7: </a> closes <b>, opened on line 1
+xml: line 1, column 4: <a>, opened on line 1, is not closed
+xml: line 1, column 8: a second root element
+xml: line 1, column 1: text stands before the root element
+xml: line 1, column 6: the value of x is not in quotes
+xml: line 1, column 15: the attribute x is written twice
+xml: line 1, column 10: &nbsp; is not declared: lt, gt, amp, quot and apos are XML's own, and a document declares others in its <!DOCTYPE
+xml: line 1, column 9: `&` does not start a reference: write &amp;
+xml: line 1, column 8: a comment is not closed with -->
+xml: line 1, column 9: `<` in the value of b: write &lt;
+xml: line 1, column 5: </a> closes nothing
+xml: line 1, column 8: &#0; is not a character
+xml: line 1, column 4: expected the name of an element, found '1'
+xml: line 1, column 5: text follows the root element
+xml: line 1, column 9: expected a space, `>` or `/>` in <a, found 'y'
+xml: line 1, column 1: the document has no element
+xml: line 3, column 4: the attribute c has no value: write c="…"
+xml: line 1, column 2: the prefix 'p' of p:a is not declared: write xmlns:p="…" on the element or on one around it
+xml: line 1, column 2: the prefix 'p' of p:b is not declared: write xmlns:p="…" on the element or on one around it
+xml: line 1, column 2: xmlns:p="" declares nothing: a prefix cannot be taken back
+xml: line 1, column 2: the prefix xml means http://www.w3.org/XML/1998/namespace, and no other prefix does
+xml: line 1, column 37: the attribute b:k is written twice: another prefix of <e> means the same namespace
+xml: line 1, column 2: 'a:b:c' is not a name: a colon stands once, between a prefix and a name
+xml: line 1, column 48: &e; is kept in a file outside the document, and a reader does not fetch what a document tells it to
+xml: line 1, column 40: &e; holds markup, and an entity is expanded as text
+xml: line 1, column 56: &e; is declared in terms of itself

@@ -1,0 +1,47 @@
+Ok(true) Ok(true) Ok(true)
+<!doctype html>
+<title>Fisk &amp; &lt;Skaldyr&gt;: 3 items</title>
+<body>
+  <ul>
+<li class="in">Torsk &times; 2: 89.50 kr [fresh, local]</li>
+<li class="out">Rejer &times; 0: 45.00 kr</li>
+  </ul>
+  <p>Total: 179.00 kr (free delivery)</p>
+  <footer>2026</footer>
+</body>
+
+<!doctype html>
+<title>Fisk &amp; &lt;Skaldyr&gt;: 0 items</title>
+<body>
+  <ul>
+    <li>Nothing for sale.</li>
+  </ul>
+  <p>Total: 0.00 kr</p>
+  <footer>2026</footer>
+</body>
+
+["<title>Shop</title>", "<body>", "  <p>Nothing here.</p>", "  <footer></footer>"]
+1/3:3, 2/3:1, 3/3:2
+a=1;b=2; 123 012 011223
+none
+a
+  big
+z
+[Ada]  [Ada]
+|1.5|1|[3,1,2]|{"a":1,"b":2}|dflt|ADA!|{{
+Ok("&lt;b&gt;&amp;&lt;/b&gt; <b>&</b> <a title="it&#39;s &quot;q&quot;">")
+Ok("<b>&</b>")
+not a template: template:1: the `{{ if }}` on line 1 has no `{{ end }}`
+not a template: template:1: `{{ end }}` has no `if`, `for` or `block` before it
+not a template: template:1: a loop is written `for x in xs` or `for (key, value) in map`
+not a template: template:1: an expression is missing at line 1, column 8
+not a template: template:1: a tag is not closed with `}}`
+failed: template:2: an int has no method 'upper'
+failed: template:1: division by zero
+failed: template:1: '<' cannot compare a str with an int
+failed: template:1: there is no template 'other'
+failed: template:1: there is no function 'shout': a template calls `raw`, `len`, `json` and the helpers it was given
+failed: template:1: `for (a, b)` goes through a map, or a list of pairs, and an element is an int
+failed: template:1: 'map' takes a function of one element: `xs.map(x → …)`
+Err("template:1: there is no 'nickname' in the data")
+Ok(true) true

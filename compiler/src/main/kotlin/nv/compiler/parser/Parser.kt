@@ -318,6 +318,9 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                     rewrite("write the interval", d - 1, hi, "[${text(d - 1)}, ${text(hi)}" + if (open) "[" else "]") else null
                 idiom("no-dot-range", "there is no `..`; a range is an interval: `[a, b]` includes b, `[a, b[` leaves it out, as in `for i in [0, n[`", fix)
             }
+            // `pair.0`, `p.1`: the element of a tuple by its number, as in Rust and Swift.
+            t.kind == DOT && kind(i - 1) in setOf(IDENT, RPAREN) && kind(i + 1) == INT_LIT ->
+                idiom("no-tuple-index", "a tuple has no `.${text(i + 1)}`: take it apart by name, as in `let (a, b) = pair`, `for (a, b) in pairs`, or `(a, b) → …` for a lambda's parameter")
             t.kind == IDENT && t.text == "async" ->
                 idiom("no-async", "there is no `async`: every function is ordinary and a waiting call blocks its task. Remove `async`; run something concurrently with `spawn f()`, which gives a `Task<T>`",
                     drop("remove `async`", i))
@@ -865,6 +868,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         while (!at(DEDENT) && !at(EOF)) {
             while (at(NEWLINE)) advance()
             if (at(DEDENT) || at(EOF)) break
+            val before = pos
             val member = tryParseClassMember()
             if (member != null) {
                 members += member
@@ -874,6 +878,8 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 errors += ParseError.UnexpectedToken(peek().kind, peek().text, "class member", peek().span)
                 syncToDeclBoundary()
             }
+            // What could not be read is passed by, with the block under it: never loop without consuming input.
+            if (pos == before) { advance(); skipDamage() }
         }
         return members
     }
@@ -1086,6 +1092,14 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         while (!at(DEDENT) && !at(EOF)) {
             while (at(NEWLINE)) advance()
             if (at(DEDENT) || at(EOF)) break
+            if (!at(IDENT)) {
+                // Anything but a variant: say so once, and leave the member and its body unread.
+                errors += ParseError.Idiom("sealed-member", "a sealed class holds only its variants, each a name with its fields: `Circle(r: float)`. " +
+                    "Write its methods in `extend $name` below it, or as functions that take a $name", peek().span)
+                advance()
+                skipDamage()
+                continue
+            }
             variants += parseSealedVariant()
         }
         expectDedent()

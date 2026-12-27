@@ -1,0 +1,906 @@
+/**
+ * TOML configuration files, and the options of a program laid over their defaults.
+ *
+ * TOML (version 1.0) is read into a `Value` and written from one; `Settings` lays a
+ * file, the environment and the command line over defaults.
+ *
+ *     read                  Toml.parse(text)? → Value (a Map), Toml.read(path)?
+ *     look up               v.strAt("server.host") ?? "localhost", v.intAt("server.port"), v.at("servers.0.name")
+ *     one value             Toml.parseValue("[1, 2]")?
+ *     write                 Toml.format(v)? → str
+ *
+ *     a program's options   let s = Settings.of(defaults)?        defaults: TOML text; a comment above a key describes it
+ *                           s.file("app.toml")?                   a file over the defaults, if there is one
+ *                           s.env("APP")?                         APP_SERVER_PORT=9090 over that
+ *                           let rest = s.args(args())?            --server.port=9090 --verbose over that; the other arguments
+ *                           s.int("server.port"), s.text("server.host"), s.flag("verbose"), s.usage()
+ *
+ * A table is a `Map`, an array a `List`, and a date or a time a `Date` holding it as
+ * it is written. Keys keep the order of the file. An error names the line.
+ *
+ * In `Settings` the defaults are the schema: an option exists if the defaults have
+ * the key, and has the kind of its default. So a misspelt key in a file and a word
+ * where a number belongs are errors, and reading an option cannot fail.
+ */
+module std.toml
+
+import std.value
+import std.string
+import std.fs
+import std.process
+
+/** Between the keys of the name a table is known by while a text is read. A key cannot hold it unescaped. */
+let SEP = 1.toChar().toString()
+let DIGITS = "0123456789"
+/** Control characters, which a TOML text holds nowhere but as tab and line break: those are not in the first set, and no line break is in the second. */
+let CONTROLS = [k.toChar().toString() for k in [0, 31] if k ∉ [9, 10, 13]].join("") + 127.toChar().toString()
+let CONTROLS_AND_BREAKS = CONTROLS + "\n\r"
+let BARE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+/** What a number, a bool, a date or a time is made of. */
+let SCALAR = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-+.:"
+
+fn digitOf(c: char, base: int) → int?
+    let v = match c
+        ['0', '9']: c.toInt() - '0'.toInt()
+        ['a', 'f']: c.toInt() - 'a'.toInt() + 10
+        ['A', 'F']: c.toInt() - 'A'.toInt() + 10
+        _: 99
+    → if v < base then v else nil
+
+/** Digits with `_` only between two of them. */
+fn grouped(digits: str) → bool
+    → digits ≠ "" ∧ ¬digits.startsWith("_") ∧ ¬digits.endsWith("_") ∧ ¬digits.contains("__")
+
+fn unsigned(word: str) → str
+    → if word.startsWith("+") ∨ word.startsWith("-") then word.slice(1) else word
+
+/** The int a word spells as TOML writes one: decimal, `0x`, `0o` or `0b`, with `_` between digits. nil if it is none, or does not fit. */
+fn intOf(word: str) → int?
+    let body = unsigned(word)
+    let base = match body.slice(0, 2)
+        "0x": 16
+        "0o": 8
+        "0b": 2
+        _: 10
+    if base ≠ 10 ∧ body ≠ word
+        → nil
+    let digits = if base == 10 then body else body.slice(2)
+    if ¬grouped(digits) ∨ (base == 10 ∧ digits.length > 1 ∧ digits.startsWith("0"))
+        → nil
+    // Counted below zero, where an int has room for one number more.
+    var n = 0
+    for c in digits.chars() if c ≠ '_'
+        let d = digitOf(c, base) ?? → nil
+        n = (n.checkedMul(base) ?? → nil).checkedSub(d) ?? → nil
+    let zero = 0
+    → if word.startsWith("-") then n else zero.checkedSub(n)
+
+/** The float a word spells as TOML writes one: a fraction, an exponent or both; `inf`, `nan`. nil if it is none. */
+fn floatOf(word: str) → float?
+    let body = unsigned(word)
+    let sign = if word.startsWith("-") then -1.0 else 1.0
+    if body == "inf"
+        → sign * ∞
+    if body == "nan"
+        → 0.0 / 0.0
+    let s = Scanner(body)
+    let whole = s.span(DIGITS + "_")
+    let fraction = if s.take(".") then s.span(DIGITS + "_") else "0"
+    let scaled = s.take("e") ∨ s.take("E")
+    if scaled ∧ ¬s.take("+")
+        _ = s.take("-")
+    let exponent = if scaled then s.span(DIGITS + "_") else "0"
+    if ¬s.atEnd() ∨ ¬grouped(whole) ∨ ¬grouped(fraction) ∨ ¬grouped(exponent)
+        → nil
+    if (whole.length > 1 ∧ whole.startsWith("0")) ∨ ¬(scaled ∨ body.contains("."))
+        → nil
+    → word.replace("_", "").toFloat()
+
+/** Takes two digits that make a number up to `max`. */
+fn twoDigits(s: Scanner, max: int) → int?
+    let t = s.span(DIGITS)
+    if t.length ≠ 2
+        → nil
+    let n = t.toInt() ?? → nil
+    → if n ≤ max then n else nil
+
+fn daysIn(year: int, month: int) → int
+    let leap = year % 4 == 0 ∧ (year % 100 ≠ 0 ∨ year % 400 == 0)
+    → match month
+        2: if leap then 29 else 28
+        4 | 6 | 9 | 11: 30
+        _: 31
+
+/** Takes `YYYY-MM-DD` if a real date stands here. */
+fn takesDate(s: Scanner) → bool
+    let year = s.span(DIGITS)
+    if year.length ≠ 4 ∨ ¬s.take("-")
+        → false
+    let month = twoDigits(s, 12) ?? → false
+    if month < 1 ∨ ¬s.take("-")
+        → false
+    let day = twoDigits(s, 31) ?? → false
+    → day ≥ 1 ∧ day ≤ daysIn(year.toInt() ?? 0, month)
+
+/** Takes `HH:MM:SS` and a fraction of the second if a real time stands here. */
+fn takesTime(s: Scanner) → bool
+    if twoDigits(s, 23) == nil ∨ ¬s.take(":")
+        → false
+    if twoDigits(s, 59) == nil ∨ ¬s.take(":")
+        → false
+    if twoDigits(s, 60) == nil
+        → false
+    → ¬s.take(".") ∨ s.span(DIGITS) ≠ ""
+
+/** Takes `Z` or `+HH:MM` if one stands here; true also when nothing is left. */
+fn takesOffset(s: Scanner) → bool
+    if s.atEnd() ∨ s.take("Z") ∨ s.take("z")
+        → true
+    if ¬(s.take("+") ∨ s.take("-"))
+        → false
+    → twoDigits(s, 23) ≠ nil ∧ s.take(":") ∧ twoDigits(s, 59) ≠ nil
+
+/** True if a word begins as a date (`1979-`) or a time (`07:`) does, whether or not it is a real one. */
+fn datelike(word: str) → bool
+    let s = Scanner(word)
+    let first = s.span(DIGITS)
+    → (first.length == 4 ∧ s.has("-")) ∨ (first.length == 2 ∧ s.has(":"))
+
+/** A date, a time or both as RFC 3339 writes them, with `T` and `Z` in upper case. nil if the word is none. */
+fn dateOf(word: str) → str?
+    let s = Scanner(word)
+    if s.span(DIGITS).length == 2
+        s.at = 0
+        → if takesTime(s) ∧ s.atEnd() then word else nil
+    s.at = 0
+    if ¬takesDate(s)
+        → nil
+    if s.atEnd()
+        → word
+    if ¬(s.take("T") ∨ s.take("t")) ∨ ¬takesTime(s) ∨ ¬takesOffset(s)
+        → nil
+    → if s.atEnd() then word.upper() else nil
+
+/** Reads a TOML text. It keeps what each table and array is, since TOML forbids defining one twice or adding to one that is closed. */
+class TomlReader(text: str)
+    let s: Scanner = Scanner(text)
+    let root: [str: Value] = [:]
+    /** The table that key = value lines go into, and the name it is known by in `made`. */
+    var table: [str: Value] = [:]
+    var tableId: str = ""
+    /** The path of that table, for `docs`. */
+    var prefix: [str] = []
+    /** Where a path being walked has come to. */
+    var here: [str: Value] = [:]
+    var hereId: str = ""
+    /** What each table and array is: `header` ([a]), `implicit` (the a of [a.b]), `dotted` (the a of a.b = 1), `inline`, `array`, `tables` ([[a]]). */
+    var made: [str: str] = [:]
+    /** The comment lines directly above a key, by the key's path. */
+    var docs: [str: str] = [:]
+    var pending: [str] = []
+    var inlines: int = 0
+
+    init
+        table = root
+
+    fn fail(message: str) → str
+        → "toml: line {s.line()}: {message}"
+
+    fn document() → Result<Value>
+        if ¬s.wellFormed()
+            throw "toml: the text is not UTF-8"
+        while ¬s.atEnd()
+            line()?
+        → Ok(Map(root))
+
+    fn line() throws str
+        s.skip(" \t")
+        let c = s.peek()
+        if s.atEnd()
+            return
+        if s.take("\n") ∨ s.take("\r\n")
+            pending = []
+            return
+        if c == '#'
+            pending.push(comment()?)
+            if ¬s.take("\n")
+                _ = s.take("\r\n")
+            return
+        if c == '['
+            header()?
+        else
+            pair()?
+        pending = []
+        s.skip(" \t")
+        if s.peek() == '#'
+            _ = comment()?
+        if ¬(s.atEnd() ∨ s.take("\n") ∨ s.take("\r\n"))
+            throw fail("'{s.upTo("\n").trim()}' follows where the line should end")
+
+    /** Takes a comment, up to the end of its line, and gives its text. */
+    fn comment() → Result<str>
+        _ = s.take("#")
+        let text = s.upTo(CONTROLS_AND_BREAKS)
+        if ¬(s.atEnd() ∨ s.has("\n") ∨ s.has("\r\n"))
+            throw fail("a comment holds a control character")
+        → Ok(text.trim())
+
+    /** A `key = value` line: sets the key in the current table. */
+    fn pair() throws str
+        let keys = key()?
+        s.skip(" \t")
+        if ¬s.take("=")
+            throw fail("expected '=' after the key '{keys.join(".")}'")
+        s.skip(" \t")
+        let v = value()?
+        here = table
+        hereId = tableId
+        assign(keys, v)?
+        if len(pending) > 0
+            docs[(prefix + keys).join(".")] = pending.join(" ")
+
+    /** Sets a dotted key under `here`, making the tables on the way. */
+    fn assign(keys: [str], v: Value) throws str
+        for i in [0, len(keys) - 1[
+            enter(keys[i], true)?
+        let last = keys.last() ?? ""
+        if here.contains(last)
+            throw fail("the key '{last}' is set twice")
+        here[last] = v
+        made[hereId + SEP + last] = match v.kind()
+            "map": "inline"
+            "list": "array"
+            _: "value"
+
+    /** Moves `here` into the table under a key, making it if it is not there. `dotted` says the key is part of a dotted key and not of a header. */
+    fn enter(k: str, dotted: bool) throws str
+        let id = hereId + SEP + k
+        if ¬here.contains(k)
+            let fresh: [str: Value] = [:]
+            here[k] = Map(fresh)
+            made[id] = if dotted then "dotted" else "implicit"
+            here = fresh
+            hereId = id
+            return
+        let kind = made[id] ?? ""
+        if let m = here[k]!.asMap()
+            if kind == "inline" ∨ (dotted ∧ kind == "header")
+                throw fail("the table '{k}' is already defined and cannot be added to here")
+            here = m
+            hereId = id
+            return
+        let items = here[k]!.asList() ?? throw fail("'{k}' is a value and not a table")
+        if dotted ∨ kind ≠ "tables"
+            throw fail("'{k}' is an array and not a table")
+        hereId = "{id}#{len(items) - 1}"
+        here = items[len(items) - 1].asMap() ?? [:]
+
+    /** `[a.b]` or `[[a.b]]`: the table that the lines below it go into. */
+    fn header() throws str
+        let array = s.take("[[")
+        if ¬array
+            _ = s.take("[")
+        let keys = key()?
+        if ¬s.take(if array then "]]" else "]")
+            throw fail("the table name '{keys.join(".")}' is not closed")
+        here = root
+        hereId = ""
+        for i in [0, len(keys) - 1[
+            enter(keys[i], false)?
+        let last = keys.last() ?? ""
+        if array
+            openArray(last)?
+        else
+            openTable(last)?
+        prefix = keys
+        if len(pending) > 0
+            docs[keys.join(".")] = pending.join(" ")
+
+    fn openTable(last: str) throws str
+        let id = hereId + SEP + last
+        if ¬here.contains(last)
+            here[last] = Map([:])
+            made[id] = "implicit"
+        if made[id] ≠ "implicit"
+            throw fail(if made[id] == "header" then "the table '{last}' is defined twice" else "'{last}' is already set and cannot be opened as a table")
+        made[id] = "header"
+        table = here[last]!.asMap() ?? [:]
+        tableId = id
+
+    fn openArray(last: str) throws str
+        let id = hereId + SEP + last
+        if ¬here.contains(last)
+            here[last] = List([])
+            made[id] = "tables"
+        if made[id] ≠ "tables"
+            throw fail("'{last}' is already set and is not an array of tables")
+        let items = here[last]!.asList() ?? []
+        let fresh: [str: Value] = [:]
+        items.push(Map(fresh))
+        table = fresh
+        tableId = "{id}#{len(items) - 1}"
+
+    /** A key: parts joined by dots, each bare or in quotes. */
+    fn key() → Result<[str]>
+        var keys: [str] = []
+        while true
+            s.skip(" \t")
+            keys.push(keyPart()?)
+            s.skip(" \t")
+            if ¬s.take(".")
+                → Ok(keys)
+        → Ok(keys)
+
+    fn keyPart() → Result<str>
+        if s.has("\"\"\"") ∨ s.has("'''")
+            throw fail("a key is written on one line: in one pair of quotes, not three")
+        if s.peek() == '"'
+            → basicString()
+        if s.peek() == '\''
+            → literalString()
+        let word = s.span(BARE)
+        if word == ""
+            throw fail(if s.atEnd() then "a key is missing" else "expected a key, found '{s.peek()}'")
+        → Ok(word)
+
+    fn value() → Result<Value>
+        match s.peek()
+            '"': → Ok(Str(basicString()?))
+            '\'': → Ok(Str(literalString()?))
+            '[': → array()
+            '{': → inlineTable()
+            _: → scalar()
+
+    /** A bool, a number, a date or a time. */
+    fn scalar() → Result<Value>
+        var word = s.span(SCALAR)
+        // A date and a time may have a space between them in place of the T.
+        if datelike(word) ∧ s.peek() == ' ' ∧ s.peekAfter().isDigit()
+            let mark = s.at
+            _ = s.next()
+            let time = s.span(SCALAR)
+            if datelike(time)
+                word = word + "T" + time
+            else
+                s.at = mark
+        if word == "true" ∨ word == "false"
+            → Ok(Bool(word == "true"))
+        if word == ""
+            throw fail(if s.atEnd() ∨ s.peek() == '\n' ∨ s.peek() == '#' then "a value is missing" else "expected a value, found '{s.peek()}'")
+        if datelike(word)
+            → Ok(Date(dateOf(word) ?? throw fail("'{word}' is not a date or a time (RFC 3339: 2026-12-27, 07:32:00, 2026-12-27T07:32:00Z)")))
+        if let n = intOf(word)
+            → Ok(Int(n))
+        if let x = floatOf(word)
+            → Ok(Float(x))
+        throw fail("'{word}' is not a value: a string stands in quotes, and a number has no zero in front and a digit on each side of its point")
+
+    fn filler() throws str
+        s.skipSpace()
+        while s.peek() == '#'
+            _ = comment()?
+            s.skipSpace()
+
+    fn array() → Result<Value>
+        _ = s.take("[")
+        var items: [Value] = []
+        while true
+            filler()?
+            if s.take("]")
+                → Ok(List(items))
+            if s.atEnd()
+                throw fail("an array is not closed")
+            items.push(value()?)
+            filler()?
+            if ¬s.take(",") ∧ s.peek() ≠ ']'
+                throw fail(if s.atEnd() then "an array is not closed" else "expected ',' or ']' in an array")
+        → Ok(List(items))
+
+    fn inlineTable() → Result<Value>
+        _ = s.take("\{")
+        let fresh: [str: Value] = [:]
+        inlines += 1
+        let id = "inline {inlines}"
+        s.skip(" \t")
+        if s.take("}")
+            → Ok(Map(fresh))
+        while true
+            let keys = key()?
+            if ¬s.take("=")
+                throw fail("expected '=' after the key '{keys.join(".")}'")
+            s.skip(" \t")
+            let v = value()?
+            here = fresh
+            hereId = id
+            assign(keys, v)?
+            s.skip(" \t")
+            if s.take("}")
+                → Ok(Map(fresh))
+            if ¬s.take(",")
+                throw fail("expected ',' or '}' in an inline table, which is written on one line")
+        → Ok(Map(fresh))
+
+    /** A string in double quotes, or in three of them for several lines: `\` starts an escape. */
+    fn basicString() → Result<str>
+        let started = s.line()
+        let multi = s.take("\"\"\"")
+        if ¬multi
+            _ = s.take("\"")
+        else if ¬s.take("\n")
+            _ = s.take("\r\n")
+        var out: [str] = []
+        while true
+            out.push(s.upTo(if multi then "\"\\\r" + CONTROLS else "\"\\" + CONTROLS_AND_BREAKS))
+            let c = s.peek()
+            if c == '\\'
+                out.push(escape(multi)?)
+            else if multi ∧ s.take("\r\n")
+                out.push("\r\n")
+            else if c ≠ '"' ∧ ¬s.atEnd() ∧ c ≠ '\n'
+                throw fail("a string holds a control character: write it as an escape, such as \\t or \\u0007")
+            else if c ≠ '"'
+                throw fail("the string that starts on line {started} is not closed")
+            else if closes(multi, out)
+                → Ok(out.join(""))
+        → Ok(out.join(""))
+
+    /** At a quote inside a string: true if it ends the string. If it does not, the quote is text and is taken. */
+    fn closes(multi: bool, out: [str]) → bool
+        if multi ∧ ¬s.has("\"\"\"")
+            out.push(s.next().toString())
+            → false
+        _ = s.take(if multi then "\"\"\"" else "\"")
+        // One or two quotes directly before the closing three are text.
+        for extra in [1, 2] if multi ∧ s.take("\"")
+            out.push("\"")
+        → true
+
+    /** What the escape that starts here stands for. */
+    fn escape(multi: bool) → Result<str>
+        _ = s.next()
+        let c = s.next()
+        if multi ∧ (c == ' ' ∨ c == '\t' ∨ c == '\n' ∨ c == '\r')
+            // A backslash at the end of a line: the line break and the white space after it are left out.
+            if c ≠ '\n' ∧ ¬s.upTo("\n").trim().isEmpty()
+                throw fail("a backslash before a space is not an escape")
+            s.skipSpace()
+            → Ok("")
+        if c == 'u' ∨ c == 'U'
+            → codePoint(if c == 'u' then 4 else 8)
+        let text = match c
+            'b': 8.toChar().toString()
+            't': "\t"
+            'n': "\n"
+            'f': 12.toChar().toString()
+            'r': "\r"
+            '"': "\""
+            '\\': "\\"
+            _: throw fail("'\\{c}' is not an escape: \\b \\t \\n \\f \\r \\\" \\\\ \\uXXXX \\UXXXXXXXX are")
+        → Ok(text)
+
+    fn codePoint(digits: int) → Result<str>
+        let hex = s.slice(s.at, s.at + digits)
+        s.at += hex.byteLength
+        var n = 0
+        for c in hex.chars()
+            n = n * 16 + (digitOf(c, 16) ?? throw fail("'\\u' is followed by {digits} hex digits, not by '{hex}'"))
+        if hex.length ≠ digits ∨ n > 0x10FFFF ∨ n ∈ [0xD800, 0xDFFF]
+            throw fail("'{hex}' is not a Unicode character")
+        → Ok(n.toChar().toString())
+
+    /** A string in single quotes, or in three of them for several lines: every character is itself. */
+    fn literalString() → Result<str>
+        if ¬s.take("'''")
+            _ = s.take("'")
+            let body = s.upTo("'" + CONTROLS_AND_BREAKS)
+            if ¬s.take("'")
+                throw fail("the string is not closed on its line, or holds a control character")
+            → Ok(body)
+        if ¬s.take("\n")
+            _ = s.take("\r\n")
+        var body = s.through("'''") ?? throw fail("the string that starts here is not closed")
+        for extra in [1, 2] if s.take("'")
+            body += "'"
+        if Scanner(body.replace("\r\n", "\n")).upTo(CONTROLS + "\r").byteLength ≠ body.replace("\r\n", "\n").byteLength
+            throw fail("a string holds a control character")
+        → Ok(body)
+
+fn tomlKey(k: str) → str
+    → if k ≠ "" ∧ (∀ c ∈ k.chars(): c.toString() ∈ BARE) then k else Str(k).toJson()
+
+fn tomlPath(keys: [str]) → str
+    → keys.map(k → tomlKey(k)).join(".")
+
+/** True for an array that is written as `[[name]]` sections: one of tables, and not empty. */
+fn isTables(v: Value) → bool
+    let items = v.asList() ?? → false
+    → len(items) > 0 ∧ ∀ i ∈ items: i.kind() == "map"
+
+/** A value as it stands to the right of `=`: a table as an inline table. */
+fn inlineOf(v: Value) → Result<str>
+    match v
+        Nil: throw "toml: TOML has no way to write nil; leave the key out"
+        Bool(b): → Ok("{b}")
+        Int(n): → Ok("{n}")
+        Float(x): → Ok(if x.isNaN() then "nan" else if x.isInfinite() then (if x < 0.0 then "-inf" else "inf") else "{x}")
+        Str(s): → Ok(v.toJson())
+        Date(text): → Ok(text)
+        List(items):
+            var parts: [str] = []
+            for i in items
+                parts.push(inlineOf(i)?)
+            → Ok("[" + parts.join(", ") + "]")
+        Map(entries):
+            var parts: [str] = []
+            for (k, e) in entries
+                parts.push(tomlKey(k) + " = " + inlineOf(e)?)
+            → Ok(if len(parts) == 0 then "\{}" else "\{ " + parts.join(", ") + " }")
+
+/** Writes a table: its own keys first, then a section for each table and each array of tables in it. */
+fn section(out: [str], path: [str], entries: [str: Value]) throws str
+    for (k, v) in entries if v.kind() ≠ "map" ∧ ¬isTables(v)
+        out.push(tomlKey(k) + " = " + inlineOf(v)?)
+    for (k, v) in entries
+        let name = tomlPath(path + [k])
+        if let m = v.asMap()
+            // A table that holds only tables needs no line of its own: its name is in theirs.
+            if len(m) == 0 ∨ ∃ e ∈ m.values(): e.kind() ≠ "map"
+                out.push("")
+                out.push("[" + name + "]")
+            section(out, path + [k], m)?
+        for item in (if isTables(v) then v.asList() ?? [] else [])
+            out.push("")
+            out.push("[[" + name + "]]")
+            section(out, path + [k], item.asMap() ?? [:])?
+
+/** Reading and writing TOML. */
+@since("0.2.0")
+pub class Toml
+    /**
+     * Reads a TOML text. The result is a `Map`: a table is a `Map`, an array a `List`, a date or time a `Date`.
+     *
+     * Err: the text is not TOML 1.0: a value is missing or malformed, a string is not closed, a key or a table is defined twice. The message starts with `toml: line N:`.
+     * aka: loads, load, decode, fromToml, deserialize
+     */
+    pub static fn parse(text: str) → Result<Value>
+        example Toml.parse("port = 8080\n[server]\nhost = \"localhost\"")!.strAt("server.host") == "localhost"
+        example Toml.parse("a.b = 1\na.c = [1.5, true]")! == Map(["a": Map(["b": Int(1), "c": List([Float(1.5), Bool(true)])])])
+        example Toml.parse("[[item]]\nn = 1\n[[item]]\nn = 2")!.intAt("item.1.n") == 2
+        example Toml.parse("when = 2026-12-27 07:32:00Z")!.at("when") == Date("2026-12-27T07:32:00Z")
+        example Toml.parse("a = 1\na = 2").error() == "toml: line 2: the key 'a' is set twice"
+        example Toml.parse("name = Ada").isErr()
+        → TomlReader(text).document()
+
+    /**
+     * Reads one value as it stands to the right of `=`: `8080`, `"text"`, `[1, 2]`, `\{ a = 1 }`.
+     *
+     * Err: the text is not one TOML value.
+     */
+    pub static fn parseValue(text: str) → Result<Value>
+        example Toml.parseValue("[1, 2]") == Ok(List([Int(1), Int(2)]))
+        example Toml.parseValue("0x1F") == Ok(Int(31))
+        example Toml.parseValue("1 2").isErr()
+        let reader = TomlReader(text.trim())
+        let v = reader.value()?
+        if ¬reader.s.atEnd()
+            → Err(reader.fail("'{reader.s.rest()}' follows the value"))
+        → Ok(v)
+
+    /**
+     * Reads a TOML file.
+     *
+     * Err: the file cannot be read, or its text is not TOML; the message names the file.
+     * aka: load, readFile
+     */
+    pub static fn read(path: str) → Result<Value>
+        let text = readText(path) ?? → Err("toml: cannot read {path}")
+        match Toml.parse(text)
+            Ok(v): → Ok(v)
+            Err(e): → Err("{path}: {e}")
+
+    /**
+     * Writes a `Map` as TOML: its own keys first, then a `[section]` for each table in it and a `[[section]]` for each element of an array of tables.
+     *
+     * Err: the value is not a `Map`, or holds a `Nil`, which TOML cannot write.
+     * aka: dumps, dump, encode, toToml, serialize, stringify
+     */
+    pub static fn format(value: Value) → Result<str>
+        example Toml.format(Map(["port": Int(8080), "server": Map(["host": Str("a b")])])) == Ok("port = 8080\n\n[server]\nhost = \"a b\"\n")
+        example Toml.format(Map(["item": List([Map(["n": Int(1)]), Map(["n": Int(2)])])])) == Ok("[[item]]\nn = 1\n\n[[item]]\nn = 2\n")
+        example Toml.format(Map(["a": List([Int(1), Map(["k": Nil])])])).isErr()
+        example Toml.format(Int(1)).isErr()
+        let entries = value.asMap() ?? → Err("toml: a document is a table: a {value.kind()} cannot be written as one")
+        var out: [str] = []
+        section(out, [], entries)?
+        → Ok(out.join("\n").trimStart() + "\n")
+
+// ── Settings ──────────────────────────────────────────────────────────────────
+
+/** Every path to a value that is not a table: the options. */
+fn leaves(v: Value, path: str, out: [str])
+    let entries = v.asMap() ?? [:]
+    if len(entries) == 0 ∧ path ≠ ""
+        out.push(path)
+    for (k, e) in entries
+        leaves(e, if path == "" then k else path + "." + k, out)
+
+/** How many single changes turn one word into another. */
+fn distance(a: str, b: str) → int
+    let x = a.chars()
+    let y = b.chars()
+    var row = [j for j in [0, len(y)]]
+    for i in [1, len(x)]
+        var next = [i]
+        for j in [1, len(y)]
+            let change = row[j - 1] + (if x[i - 1] == y[j - 1] then 0 else 1)
+            next.push(min(change, min(row[j], next[j - 1]) + 1))
+        row = next
+    → row[len(y)]
+
+/** A kind with its article: `an int`, `a list`. */
+fn a(kind: str) → str
+    → (if kind == "int" then "an " else "a ") + kind
+
+/** `8080` for an Int, `"text"` for a Str: a default as `usage` shows it. */
+fn shown(v: Value) → str
+    → inlineOf(v).value() ?? ""
+
+/**
+ * The options of a program, each with a default, and what a configuration file, the environment
+ * and the command line say in its place. Later layers win: call `file`, `env` and `args` in that order.
+ *
+ * The defaults are a TOML text and are the schema. An option exists if the defaults have its
+ * key and has the kind of its default (an int where the default is a float becomes a float),
+ * so a layer that names an unknown key, or gives a word for a number, is an error that says so.
+ * A comment line above a key in the defaults is the option's description in `usage`.
+ *
+ * On the command line an option is its path: `--port=8080`, `--port 8080`, `--server.host=example.com`.
+ * A bool needs no value: `--verbose`, and `--no-verbose` for false. A list takes `a,b,c` or a TOML
+ * array. `--` ends the options, and everything that is not an option is given back by `args`.
+ *
+ * aka: Config, Options, ArgParser, argparse, clap, flags, getopt, CommandLine
+ */
+@since("0.2.0")
+pub class Settings(defaults: Value, docs: [str: str])
+    /** The options as they stand now: the defaults with every layer so far laid over them. */
+    pub var values: Value = defaults
+    /** True once `args` has met `--help` or `-h`. */
+    pub var helpAsked: bool = false
+    var shorts: [str: str] = [:]
+
+    /**
+     * Settings with the defaults that a TOML text gives.
+     *
+     * Err: the text is not TOML.
+     */
+    pub static fn of(defaults: str) → Result<Settings>
+        example Settings.of("port = 8080")!.int("port") == 8080
+        example Settings.of("port = ").isErr()
+        let reader = TomlReader(defaults)
+        let v = reader.document()?
+        → Ok(Settings(v, reader.docs))
+
+    /** The paths of every option, in the order of the defaults. */
+    pub fn options() → [str]
+        example Settings.of("a = 1\n[b]\nc = 2")!.options() == ["a", "b.c"]
+        var out: [str] = []
+        leaves(defaults, "", out)
+        → out
+
+    /** True if there is an option at the path. */
+    pub fn has(path: str) → bool
+        → path ∈ options()
+
+    fn unknown(path: str, source: str) → str
+        let near = options().minBy(o → distance(o, path)) ?? ""
+        let hint = if near ≠ "" ∧ distance(near, path) ≤ 2 then "; did you mean '{near}'?" else ""
+        → "{source}: there is no option '{path}'{hint}"
+
+    /** Sets an option to a value from a layer, after checking that the option exists and the value is of its kind. */
+    fn place(path: str, v: Value, source: str) throws str
+        let was = defaults.at(path) ?? throw unknown(path, source)
+        if was.kind() == "map"
+            throw unknown(path, source)
+        let fits = v.kind() == was.kind() ∨ (was.kind() == "float" ∧ v.kind() == "int")
+        if ¬fits
+            throw "{source}: '{path}' takes {a(was.kind())} (its default is {shown(was)}), not the {v.kind()} {shown(v)}"
+        _ = values.put(path, if was.kind() == "float" then Float(v.asFloat() ?? 0.0) else v)
+
+    /** Lays every value of a tree over the options. */
+    fn layer(over: Value, path: str, source: str) throws str
+        let entries = over.asMap() ?? [:]
+        if over.kind() ≠ "map" ∨ (len(entries) == 0 ∧ path ≠ "")
+            place(path, over, source)?
+            return
+        for (k, e) in entries
+            layer(e, if path == "" then k else path + "." + k, source)?
+
+    /**
+     * Lays a TOML text over the options. `source` is what an error calls it.
+     *
+     * Err: the text is not TOML, names a key that is no option, or gives a value of another kind than the option's default.
+     */
+    pub fn toml(text: str, source: str = "settings") → Result<bool>
+        example
+            let s = Settings.of("port = 8080\n[server]\nhost = \"localhost\"")!
+            s.toml("[server]\nhost = \"example.com\"").isOk() ∧ s.text("server.host") == "example.com" ∧ s.int("port") == 8080
+        example Settings.of("port = 8080")!.toml("prot = 1").error() == "settings: there is no option 'prot'; did you mean 'port'?"
+        example Settings.of("port = 8080")!.toml("port = \"http\"").error() == "settings: 'port' takes an int (its default is 8080), not the str \"http\""
+        values = defaults.merged(values)
+        match Toml.parse(text)
+            Ok(over): layer(over, "", source)?
+            Err(e): throw "{source}: {e}"
+        → Ok(true)
+
+    /**
+     * Lays a TOML file over the options, if the file is there. Ok(false) when there is no such file, which is no error.
+     *
+     * Err: the file is not TOML, names a key that is no option, or gives a value of another kind than the option's default. The message names the file.
+     */
+    pub fn file(path: str) → Result<bool>
+        let text = readText(path) ?? → Ok(false)
+        → toml(text, path)
+
+    /** A value given as text, by the environment or the command line, as the kind that the option at `path` has. */
+    fn convert(path: str, raw: str, source: str) → Result<Value>
+        let was = defaults.at(path) ?? throw unknown(path, source)
+        let kind = was.kind()
+        if kind == "map"
+            throw unknown(path, source)
+        if kind == "str"
+            → Ok(Str(raw))
+        if kind == "bool" ∧ raw.lower() ∈ ["true", "yes", "on", "1", "false", "no", "off", "0"]
+            → Ok(Bool(raw.lower() ∈ ["true", "yes", "on", "1"]))
+        if kind == "list" ∧ ¬raw.trim().startsWith("[")
+            // a,b,c: each element as the first element of the default is, or as text.
+            let like = (was.asList() ?? []).first() ?? Str("")
+            → Ok(List([if like.kind() == "str" then Str(part.trim()) else (Toml.parseValue(part).value() ?? Str(part.trim())) for part in raw.split(",") if part.trim() ≠ ""]))
+        → Ok(Toml.parseValue(raw).value() ?? throw "{source}: '{path}' takes {a(kind)} (its default is {shown(was)}), and '{raw}' is not one")
+
+    /**
+     * Lays the environment over the options: the variable for `server.max-size` under the prefix `APP` is `APP_SERVER_MAX_SIZE`.
+     * A value is read as the kind of its option: text as it is, a bool as `true`, `1`, `yes`, `on` or their opposites, a list as `a,b,c`.
+     *
+     * Err: a variable holds what is not a value of its option's kind; the message names the variable.
+     */
+    pub fn env(prefix: str) → Result<bool>
+        for path in options()
+            let name = (if prefix == "" then path else prefix + "_" + path).upper().replace(".", "_").replace("-", "_")
+            let raw = Env.of(name) ?? continue
+            place(path, convert(path, raw, name)?, name)?
+        → Ok(true)
+
+    /** Lets `-letter` on the command line stand for the option at `path`: `short("v", "verbose")`. */
+    pub fn short(letter: str, path: str)
+        requires letter.length == 1
+        requires has(path)
+        shorts[letter] = path
+
+    fn isFlag(path: str) → bool
+        → (defaults.at(path) ?▷ _.kind()) == "bool"
+
+    /**
+     * Lays the command line over the options and gives back the arguments that are not options, in order.
+     * `--path=value` and `--path value` set an option; `--flag` and `--no-flag` set a bool; `-v`, `-o value`
+     * and `-vq` are the letters that `short` declared; `--help` and `-h` set `helpAsked`; after `--` nothing is an option.
+     *
+     * Err: an option is not known (the message says which is close), has no value, or has one that is not of its kind.
+     * aka: parse, parseArgs, getopt
+     */
+    pub fn args(args: [str]) → Result<[str]>
+        example
+            let s = Settings.of("port = 8080\nverbose = false\ntags = [\"x\"]\n[server]\nhost = \"localhost\"")!
+            s.short("v", "verbose")
+            s.args(["in.txt", "--port", "9090", "-v", "--server.host=example.com", "--tags=a,b", "--", "--out"]) == Ok(["in.txt", "--out"]) ∧ s.int("port") == 9090 ∧ s.flag("verbose") ∧ s.text("server.host") == "example.com" ∧ s.strings("tags") == ["a", "b"]
+        example Settings.of("port = 8080")!.args(["--port=http"]).error() == "--port: 'port' takes an int (its default is 8080), and 'http' is not one"
+        example Settings.of("port = 8080")!.args(["--prt=1"]).error() == "--prt: there is no option 'prt'; did you mean 'port'?"
+        example Settings.of("port = 8080")!.args(["--port"]).error() == "--port needs a value"
+        var rest: [str] = []
+        var i = 0
+        while i < len(args)
+            let arg = args[i]
+            i += 1
+            if arg == "--"
+                rest.pushAll(args.drop(i))
+                break
+            if arg == "--help" ∨ (arg == "-h" ∧ ¬shorts.contains("h"))
+                helpAsked = true
+            else if arg.startsWith("--")
+                i += long(arg.slice(2), args.get(i))?
+            else if arg.startsWith("-") ∧ arg.length > 1 ∧ arg.toFloat() == nil
+                i += letters(arg.slice(1), args.get(i))?
+            else
+                rest.push(arg)
+        → Ok(rest)
+
+    /** One `--name`, `--name=value` or `--no-name`; `following` is the argument after it. Gives how many of the following arguments it took. */
+    fn long(body: str, following: str?) → Result<int>
+        let eq = body.indexOf("=")
+        let name = if eq < 0 then body else body.slice(0, eq)
+        let source = "--" + name
+        if eq ≥ 0
+            place(name, convert(name, body.slice(eq + 1), source)?, source)?
+            → Ok(0)
+        if isFlag(name)
+            place(name, Bool(true), source)?
+            → Ok(0)
+        if name.startsWith("no-") ∧ isFlag(name.slice(3))
+            place(name.slice(3), Bool(false), source)?
+            → Ok(0)
+        if ¬has(name)
+            throw unknown(name, source)
+        let raw = following ?? throw "{source} needs a value"
+        place(name, convert(name, raw, source)?, source)?
+        → Ok(1)
+
+    /** The letters after one `-`: flags, and at most one option that takes the rest of the argument or the next one as its value. */
+    fn letters(body: str, following: str?) → Result<int>
+        let chars = body.chars()
+        for k in [0, len(chars)[
+            let source = "-{chars[k]}"
+            let path = shorts[chars[k].toString()] ?? throw "{source}: there is no such option"
+            if isFlag(path)
+                place(path, Bool(true), source)?
+                continue
+            let attached = body.slice(k + 1)
+            let raw = if attached ≠ "" then attached else following ?? throw "{source} needs a value"
+            place(path, convert(path, raw, source)?, source)?
+            → Ok(if attached ≠ "" then 0 else 1)
+        → Ok(0)
+
+    /** The text option at a path. */
+    pub fn text(path: str) → str
+        requires values.strAt(path) ≠ nil
+        → values.strAt(path) ?? ""
+
+    /** The int option at a path. */
+    pub fn int(path: str) → int
+        requires values.intAt(path) ≠ nil
+        → values.intAt(path) ?? 0
+
+    /** The float option at a path. */
+    pub fn float(path: str) → float
+        requires values.floatAt(path) ≠ nil
+        → values.floatAt(path) ?? 0.0
+
+    /** The bool option at a path. */
+    pub fn flag(path: str) → bool
+        requires values.boolAt(path) ≠ nil
+        → values.boolAt(path) ?? false
+
+    /** The list option at a path. */
+    pub fn list(path: str) → [Value]
+        requires values.listAt(path) ≠ nil
+        → values.listAt(path) ?? []
+
+    /** The list option at a path as texts: a `Str` as it is, any other element as `Value.text` gives it. */
+    pub fn strings(path: str) → [str]
+        requires values.listAt(path) ≠ nil
+        → (values.listAt(path) ?? []).map(v → v.text())
+
+    /**
+     * The options as a help text: one line each, with the letter that `short` gave it, the kind of its value,
+     * the comment that stands above it in the defaults, and its default.
+     *
+     * aka: help, printHelp, describe
+     */
+    pub fn usage() → str
+        example
+            let s = Settings.of("# Port to listen on\nport = 8080\n# Say more\nverbose = false")!
+            s.short("v", "verbose")
+            s.usage() == "      --port <int>   Port to listen on (default 8080)\n  -v, --verbose      Say more\n      --help         Show this text\n"
+        let letterOf = [path: letter for (letter, path) in shorts]
+        var names: [str] = []
+        var notes: [str] = []
+        for path in options()
+            let was = defaults.at(path) ?? Nil
+            let letter = if letterOf.contains(path) then "-" + letterOf[path]! + ", " else "    "
+            names.push("  " + letter + "--" + path + (if was.kind() == "bool" then "" else " <{was.kind()}>"))
+            let note = docs[path] ?? ""
+            // A flag that is on is turned off by its `--no-` form, which is then the one worth showing.
+            let standard = if was.kind() == "str" ∧ was.text() == "" then "" else if was.kind() ≠ "bool" then "(default {shown(was)})" else if was.asBool() ?? false then "(on; --no-{path} turns it off)" else ""
+            notes.push([note, standard].filter(t → t ≠ "").join(" "))
+        names.push("      --help")
+        notes.push("Show this text")
+        let width = names.map(n → n.length).max() + 3
+        → [(names[k].padRight(width) + notes[k]).trimEnd() + "\n" for k in [0, len(names)[].join("")

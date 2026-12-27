@@ -147,8 +147,11 @@ object VsCode {
         // Annotations with their arguments, a loop's label, and modifiers such as `pub(pkg)`.
         val before = """^\s*(?:(?:@\w+|(?:${words(Indentation.MODIFIERS)})\b)(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*"""
         return listOf(
-            // Up to the last word, a string is passed over whole, so that `"https://…"` is not a colon and a comment.
-            EnterRule("""^(?:[^"/]|"(?:[^"\\]|\\.)*"|/(?!/))*(?::|\b(?:${words(Indentation.TRAILING)}))$comment""", indent = true),
+            // Up to the last word, a string is passed over whole, so that `"https://…"` is not a colon and a comment;
+            // and a line that opens a `/* … */` is none of this rule's, since `https://…` may stand in one.
+            // A `"""` opens a raw string of several lines, which is passed over to its end or the line's: the plain string
+            // cannot begin at one (it holds a character, or is `""` with no third quote), so nothing reads into it.
+            EnterRule("""^(?:[^"/]|"{3}(?:[^"]|"(?!""))*(?:"{3}|$)|"(?:[^"\\]|\\.)+"|""(?!")|/(?![/*]))*(?::|\b(?:${words(Indentation.TRAILING)}))$comment""", indent = true),
             EnterRule("""^\s*@c(?:pp)?\s*$""", indent = true),
             EnterRule("""$before(?:${words(Indentation.OPENERS)})\b""", indent = true),
             EnterRule("""$before(?:${words(Indentation.CONTEXTUAL)})\s*(?:→|->|\(|(?://.*)?$)""", indent = true),

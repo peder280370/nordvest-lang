@@ -6,7 +6,13 @@
 #define _GNU_SOURCE
 #include "nv_platform.h"
 #include <dirent.h>
+#include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -14,11 +20,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 int64_t nv_atomic_add(int64_t *p, int64_t delta) { return __atomic_add_fetch(p, delta, __ATOMIC_SEQ_CST); }
 
@@ -225,6 +235,191 @@ char *nv_plat_capture(const char *cmd, int *exit_code) {
     int st = pclose(f);
     if (exit_code) *exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
     return buf;
+}
+
+/* ── sockets ────────────────────────────────────────────────────────────────
+ * Every socket is non-blocking and every wait is a poll, so that a timeout is
+ * the same for connect, accept, read and write. The collector's signal ends a
+ * poll early (EINTR): the wait then goes on for what is left of its time. */
+
+static _Thread_local char t_net_reason[160];
+static int64_t net_fail(int e) {
+    snprintf(t_net_reason, sizeof t_net_reason, "%s", strerror(e));
+    switch (e) {
+        case ETIMEDOUT: return NV_NET_TIMEOUT;
+        case ECONNREFUSED: return NV_NET_REFUSED;
+        case EADDRINUSE: return NV_NET_IN_USE;
+        case EPIPE: case ECONNRESET: case ECONNABORTED: case ENOTCONN: case EBADF: return NV_NET_CLOSED;
+        default: return NV_NET_OTHER;
+    }
+}
+const char *nv_plat_net_reason(void) { return t_net_reason; }
+
+/* Waits until the socket can be read (or written). 1 when it can, 0 when the time is up, -1 with errno. */
+static int net_wait(int fd, short events, int64_t timeout_ms) {
+    int64_t end = timeout_ms < 0 ? 0 : nv_plat_mono_ns() / 1000000 + timeout_ms;
+    for (;;) {
+        int64_t left = timeout_ms < 0 ? -1 : end - nv_plat_mono_ns() / 1000000;
+        if (timeout_ms >= 0 && left < 0) left = 0;
+        struct pollfd p = { fd, events, 0 };
+        int r = poll(&p, 1, left > 2000000000 ? 2000000000 : (int)left);
+        if (r > 0) return 1;
+        if (r == 0) return 0;
+        if (errno != EINTR) return -1;
+    }
+}
+static void net_prepare(int fd) {
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+#if defined(SO_NOSIGPIPE)
+    int on = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+}
+static void net_no_delay(int fd) { int on = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on); }
+static struct addrinfo *net_resolve(const char *host, int port, bool passive) {
+    struct addrinfo hints, *found = NULL; char service[16];
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM; hints.ai_flags = passive ? AI_PASSIVE : 0;
+    snprintf(service, sizeof service, "%d", port);
+    int r = getaddrinfo(host && *host ? host : NULL, service, &hints, &found);
+    if (r != 0) { snprintf(t_net_reason, sizeof t_net_reason, "%s", gai_strerror(r)); return NULL; }
+    return found;
+}
+
+int64_t nv_plat_net_connect(const char *host, int port, int64_t timeout_ms) {
+    struct addrinfo *found = net_resolve(host, port, false);
+    if (!found) return NV_NET_UNKNOWN_HOST;
+    int64_t result = NV_NET_OTHER;
+    for (struct addrinfo *a = found; a; a = a->ai_next) {
+        int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) { result = net_fail(errno); continue; }
+        net_prepare(fd);
+        int r; do r = connect(fd, a->ai_addr, a->ai_addrlen); while (r < 0 && errno == EINTR);
+        int e = r == 0 ? 0 : errno;
+        if (e == EINPROGRESS) {
+            int w = net_wait(fd, POLLOUT, timeout_ms);
+            socklen_t n = sizeof e;
+            if (w == 0) e = ETIMEDOUT;
+            else if (w < 0) e = errno;
+            else if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &n) < 0) e = errno;
+        }
+        if (e == 0) { net_no_delay(fd); freeaddrinfo(found); return fd; }
+        close(fd);
+        result = net_fail(e);
+    }
+    freeaddrinfo(found);
+    return result;
+}
+int64_t nv_plat_net_listen(const char *host, int port, int backlog) {
+    struct addrinfo *found = net_resolve(host, port, true);
+    if (!found) return NV_NET_UNKNOWN_HOST;
+    int64_t result = NV_NET_OTHER;
+    for (struct addrinfo *a = found; a; a = a->ai_next) {
+        int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) { result = net_fail(errno); continue; }
+        net_prepare(fd);
+        int on = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, backlog > 0 ? backlog : 128) == 0) { freeaddrinfo(found); return fd; }
+        result = net_fail(errno);
+        close(fd);
+    }
+    freeaddrinfo(found);
+    return result;
+}
+int64_t nv_plat_net_accept(int64_t listener, int64_t timeout_ms) {
+    for (;;) {
+        int w = net_wait((int)listener, POLLIN, timeout_ms);
+        if (w == 0) return net_fail(ETIMEDOUT);
+        if (w < 0) return net_fail(errno);
+        int fd = accept((int)listener, NULL, NULL);
+        if (fd >= 0) { net_prepare(fd); net_no_delay(fd); return fd; }
+        /* Someone who gave up before being accepted is no failure of the listener. */
+        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK && errno != ECONNABORTED) return net_fail(errno);
+    }
+}
+int64_t nv_plat_net_read(int64_t s, void *buf, int64_t n, int64_t timeout_ms) {
+    for (;;) {
+        ssize_t got = recv((int)s, buf, (size_t)n, 0);
+        if (got >= 0) return (int64_t)got;
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) return net_fail(errno);
+        int w = net_wait((int)s, POLLIN, timeout_ms);
+        if (w == 0) return net_fail(ETIMEDOUT);
+        if (w < 0) return net_fail(errno);
+    }
+}
+int64_t nv_plat_net_write(int64_t s, const void *buf, int64_t n, int64_t timeout_ms) {
+#if defined(MSG_NOSIGNAL)
+    int flags = MSG_NOSIGNAL;
+#else
+    int flags = 0;
+#endif
+    for (int64_t done = 0; done < n; ) {
+        ssize_t put = send((int)s, (const char *)buf + done, (size_t)(n - done), flags);
+        if (put >= 0) { done += put; continue; }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) return net_fail(errno);
+        int w = net_wait((int)s, POLLOUT, timeout_ms);
+        if (w == 0) return net_fail(ETIMEDOUT);
+        if (w < 0) return net_fail(errno);
+    }
+    return n;
+}
+void nv_plat_net_finish(int64_t s) { shutdown((int)s, SHUT_WR); }
+void nv_plat_net_close(int64_t s)  { close((int)s); }
+static bool net_name(int64_t s, bool remote, struct sockaddr_storage *a) {
+    socklen_t n = sizeof *a;
+    return (remote ? getpeername((int)s, (struct sockaddr *)a, &n) : getsockname((int)s, (struct sockaddr *)a, &n)) == 0;
+}
+int nv_plat_net_port(int64_t s) {
+    struct sockaddr_storage a;
+    if (!net_name(s, false, &a)) return -1;
+    return a.ss_family == AF_INET6 ? ntohs(((struct sockaddr_in6 *)&a)->sin6_port) : ntohs(((struct sockaddr_in *)&a)->sin_port);
+}
+char *nv_plat_net_address(int64_t s, bool remote) {
+    struct sockaddr_storage a; char host[64], out[96];
+    if (!net_name(s, remote, &a)) return NULL;
+    if (a.ss_family == AF_INET6) {
+        struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&a;
+        if (!inet_ntop(AF_INET6, &v6->sin6_addr, host, sizeof host)) return NULL;
+        snprintf(out, sizeof out, "[%s]:%d", host, ntohs(v6->sin6_port));
+    } else {
+        struct sockaddr_in *v4 = (struct sockaddr_in *)&a;
+        if (!inet_ntop(AF_INET, &v4->sin_addr, host, sizeof host)) return NULL;
+        snprintf(out, sizeof out, "%s:%d", host, ntohs(v4->sin_port));
+    }
+    return strdup(out);
+}
+
+char *nv_plat_exe_path(void) {
+    char raw[4096];
+#if defined(__APPLE__)
+    uint32_t size = sizeof raw;
+    if (_NSGetExecutablePath(raw, &size) != 0) return NULL;
+#elif defined(__linux__)
+    ssize_t n = readlink("/proc/self/exe", raw, sizeof raw - 1);
+    if (n <= 0) return NULL;
+    raw[n] = 0;
+#else
+    return NULL;
+#endif
+    char *whole = realpath(raw, NULL);          /* malloc'd */
+    return whole ? whole : strdup(raw);
+}
+
+bool nv_plat_random(void *buffer, int64_t count) {
+    int fd;
+    do fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC); while (fd < 0 && errno == EINTR);
+    if (fd < 0) return false;
+    int64_t got = 0;
+    while (got < count) {
+        ssize_t n = read(fd, (char *)buffer + got, (size_t)(count - got));
+        if (n > 0) got += n;
+        else if (n < 0 && errno == EINTR) continue;      /* the collector's signal */
+        else break;
+    }
+    close(fd);
+    return got == count;
 }
 
 uint64_t nv_plat_entropy(void) {

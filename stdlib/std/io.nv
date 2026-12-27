@@ -69,6 +69,7 @@ sealed class IOError
 /** Read everything that is left. */
 @extern(fn: "nv_file_read_all")    pub fn fileReadAll(file: str) → str
 @extern(fn: "nv_file_read_bytes")  fn _fileReadBytes(file: str, count: int) → [int]?
+@extern(fn: "nv_file_read_text")   fn _fileReadText(file: str, count: int) → str?
 @extern(fn: "nv_file_write_bytes") fn _fileWriteBytes(file: str, values: [int]) → bool
 /** True if the path exists. */
 @extern(fn: "nv_file_exists")      pub fn fileExists(path: str) → bool
@@ -128,6 +129,19 @@ pub class File(handle: str, pub path: str)
     pub fn lines() → Sequence<str>
         while true
             yield fileReadLine(handle) ?? break
+
+    /**
+     * The next piece of the file as text: `count` bytes, and up to three more where that would end inside a
+     * character, so that pieces read one after the other are each whole text. Fewer bytes only at the end of the file.
+     *
+     * nil: nothing is left to read, or the file is closed.
+     * panics: `count` is less than 1.
+     * aka: read, readChars, readString
+     */
+    @since("0.2.0")
+    pub fn read(count: int) → str?
+        requires count ≥ 1
+        → _fileReadText(handle, count)
 
     /**
      * The next bytes of the file, at most `count` of them; fewer only at its end.

@@ -1,0 +1,149 @@
+// std.html: HTML read as browsers read it, searched with CSS selectors, and written out.
+
+import std.html
+import std.xml
+import std.bytes
+import std.fs
+
+let PAGE = r"""<!DOCTYPE html>
+<HTML lang=en>
+<head>
+  <meta charset="utf-8">
+  <TITLE>Fish &amp; Chips &mdash; menu</TITLE>
+  <style>body > p { color: red }</style>
+  <script>if (a < b && c > d) { document.write("<p>not a tag</p>") }</script>
+</head>
+<body class="wide dark">
+  <!-- the menu -->
+  <h1 id=top>Menu</h1>
+  <p>Fresh <b>every</b> day
+  <p>Caf&eacute; open 9&ndash;17, 5 &lt; 7 &amp; AT&T &unknown; &#8364;4 &#x263A;
+  <ul class=menu>
+    <li class="item hot"><a href="/cod?size=1&sort=2">Cod</a>
+    <li class="item"><a href='/plaice' title="It's &quot;fresh&quot;">Plaice</a>
+    <li class=item><a>No link</a><br>
+  </ul>
+  <table>
+    <tr><th>Day<th>Open
+    <tr><td>Mon<td>9
+    <tr><td>Tue<td>10
+  </table>
+  <form><input type=checkbox checked disabled><select><option value=1>One<option selected>Two</select>
+  <textarea><b>not bold</b> &amp; so on</textarea></form>
+  <img src=fish.png alt="A fish"/>
+  <svg viewBox="0 0 1 1"><circle r="1"/><rect/></svg>
+  <pre>  kept
+    as is</pre>
+  </div></span>
+  <p>last
+</body>
+</html>
+trailing
+"""
+
+fn main()
+    let page = Html.parse(PAGE)
+    println(page.name(), page.attr("lang") ?? "?", page.elements().map(e → e.name()), page.first("body")?.classes() ?? [])
+    println(page.first("title")?.text() ?? "?")
+    println(page.first("head")?.elements()?.map(e → e.name()) ?? [])
+    println(page.first("script")?.text() ?? "?")
+    println(page.query("body > p").map(p → p.text().trim()))
+    for a in page.query("ul.menu > li a")
+        println(a.text(), a.attr("href") ?? "-", a.attr("title") ?? "-")
+    println(page.query("li.item").length, page.query("li.hot a[href^=\"/cod\"]").length, page.query("li:last-child br").length, page.first("#top")?.id() ?? "?")
+    println(page.query("tr").map(tr → tr.elements().map(c → c.name() + "=" + c.text().trim()).join(",")))
+    println(page.query("input, option").map(e → e.attrs().keys().join("+")), page.query("option").map(o → o.text().trim()), page.first("option[selected]")?.hasClass("x") ?? true)
+    println(page.first("textarea")?.text() ?? "?", "|", page.first("img")?.attr("alt") ?? "?", "|", page.first("svg")?.elements()?.map(e → e.name()) ?? [])
+    println(page.first("pre")?.text() ?? "?")
+    println(page.query("body > p:last-of-type").map(p → p.text().trim()))
+    println("---")
+    println(page.plainText())
+    println("---")
+    println(page.first("ul")?.toHtml() ?? "?")
+    println(page.first("table")?.toHtml(indent: 2) ?? "?")
+    println(page.first("form")?.innerHtml() ?? "?")
+    println("---")
+
+    // What it writes, it reads back the same.
+    let again = Html.parse(page.toHtml())
+    println(again == page, Html.parse(page.toHtml(indent: 2)).plainText() == page.plainText(), Html.parse(page.toHtml(indent: 2)).query("*").length == page.query("*").length)
+
+    // Pieces, and what is broken.
+    let pieces = ["<li>a<li>b", "<p>one<div>two</div>three", "<b>bold <i>both</b> italic?</i>", "a < b and <3", "<a href=x>unclosed", "</p>stray",
+        "<dl><dt>t<dd>d<dt>t2", "<p>a<table><tr><td><p>b</table>c", "<br/><hr><div/>x", "<!-- open", "<a b='c", "<SCRIPT>1<2</script >x", "<div", "<p>x</p>&copy",
+        "<?php echo 1 ?>y", "<td>alone", "<h1>a<h2>b"]
+    for piece in pieces
+        println(piece, "  ⇒  ", Html.fragment(piece).map(n → n.toHtml()).join(""))
+    println(Html.parse("").toHtml(), Html.parse("just text").toHtml(), Html.parse("<body id=b><p>x").toHtml())
+    println(Html.parse("<title>t</title><link rel=x><p>p</p><meta name=late>").toHtml())
+
+    // A page built, not read.
+    let list = Element("ul", ["class": "tags"], [Element("li", [:], [Text(tag)]) for tag in ["a&b", "<c>", "d\"e"]])
+    let built = Element("html", ["lang": "da"], [Element("head", [:], [Element("title", [:], [Text("Blåbær & fløde")])]), Element("body", [:], [list, Element("input", ["disabled": "", "value": "a \"b\""], [])])])
+    print(Html.doctype() + built.toHtml(indent: 2) + "\n")
+    println(Html.escape("<a href=\"x\">'q' & co</a>"), Html.unescape("&lt;p&gt; &Aring;rhus &hearts; &#x1F41F; &amp;lt; &nbsp;|") == "<p> Århus ♥ 🐟 &lt; {160.toChar()}|")
+
+    mended()
+    pagesAndPieces()
+
+/** What is written wrongly is read as a browser reads it. */
+fn mended()
+    let cases = [
+        // Formatting closed out of turn, and left open across blocks.
+        "<b><i>x</b>y</i>", "<a>1<p>2</a>3</p>", "<b>1<p>2</b>3</p>", "<i>one<p>two<p>three</i>four", "<a href=1>x<a href=2>y",
+        "<b><b><b><b>x</b></b></b></b>y", "<div><a><b><u><i><code><div></a>", "<nobr>1<nobr>2", "<font><p>hello<b>cruel</font>world",
+        // Paragraphs, lists, headings, forms and things to choose from.
+        "<p>a<ul><li>b<li>c</ul>d", "<ul><li>a<ul><li>b</ul><li>c</ul>", "</br>x", "<form><div></form><span>y</span></div>", "<form>a<form>b",
+        "<button>a<button>b", "<select><option>a<option>b<optgroup><option>c<hr><option>d</select>e", "<ruby>a<rt>b<rp>c</ruby>",
+        "<pre>\nkept</pre><textarea>\n\ntwo</textarea>", "<plaintext><b>no</b> more tags",
+        // Tables: the parts a text leaves out, and what a table cannot hold.
+        "<table><td>a<td>b<tr><td>c</table>", "<table><col><tr><th>h</table>", "<table>text<tr><td>cell</table>", "<table><b><tr><td>aaa</td></tr>bbb</table>ccc",
+        "<table><tr><td><table><tr><td>in</table>out</table>", "<table><caption>c<tr><td>d</table>", "<table><tr>x<td>y</td>z</tr></table>",
+        "<table><input type=hidden><input><style>td \{}</style></table>", "<table><td></table><table>",
+        // Comments, tags and character references that are not quite those.
+        "<!--a--!>b", "<!-->c", "<!--d--", "</>e", "</ f>g", "<!x>h", "a <1 b", "<div a=1 a=2 B=3>", "<p/>x", "<br></br>",
+        "&amp &lt;&gt &copy; &copy &copyx &notit; &notin; &#65;&#x42 &#0; &#128; &#xD800; &#x110000; &bogus; &", "<a href='?a=1&copy=2&reg;'>l</a>",
+        // SVG and MathML inside HTML, and HTML inside those.
+        "<svg viewbox='0 0 1 1'><clippath/><foreignobject><p>html</p></foreignobject><path d=M0/></svg>after", "<svg><b>out</b>",
+        "<math><mi>x</mi><annotation-xml encoding=text/html><p>y</annotation-xml></math>", "<svg><![CDATA[a<b]]></svg><![CDATA[c]]>",
+        // Templates hold what they are given, parts of tables too.
+        "<template><tr><td>cell</td></tr><div>x</div></template>", "<template><li>a<template><td>b</template></template>"]
+    for text in cases
+        println(text, "  ⇒  ", Html.fragment(text).map(n → n.toHtml()).join(""))
+    let svg = Html.fragment("<svg><circle r=1 xlink:href=#a /></svg><math><mi/></math>")
+    println(svg.map(n → n.namespace()), svg[0].first("circle")?.namespace() ?? "?", Html.fragment("<p>")[0].namespace() == "")
+
+/** Whole pages, with what stands around the page, and pieces read as what an element holds. */
+fn pagesAndPieces()
+    let pages = ["<!-- before --><!DOCTYPE html><html lang=en><!-- in --><title>t</title></head> <p>x</body><!-- after --></html><!-- last -->",
+        "<head></head><meta name=late>text", "<html a=1><body b=2><html a=9 c=3><body b=9 d=4>", "<p>x</p></body></html><p>y", " <!DOCTYPE html> \n<title>t</title> \n body",
+        "<noscript><meta><p>in body</noscript>", "<script><!--<script>x</script>--></script><p>", "<title>a</title><title>b</title></head><title>c</title>",
+        "<frameset cols=1><frame src=a><noframes>none</noframes></frameset>", "<p>shown</p><frameset><frame>", "<div></div><frameset><frame>",
+        // A page of an old kind, or of none, keeps a table in its paragraph.
+        "<p><table></table>", "<!DOCTYPE html><p><table></table>", "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 3.2 Final//EN\"><p><table></table>",
+        "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\" \"http://www.w3.org/TR/html4/strict.dtd\"><p><table></table>"]
+    for text in pages
+        println(text, "  ⇒  ", Html.parseAll(text).map(n → n.toHtml()).join(""))
+    let inside = [("<td>1<td>2", ""), ("<td>1<td>2", "tr"), ("<td>1<td>2", "table"), ("<td>1<td>2", "div"), ("<tr><td>x", "tbody"), ("<col><col>", "colgroup"),
+        ("<b>x</b>&amp;", "title"), ("<b>x</b>&amp;", "script"), ("<option>a<option>b<input>", "select"), ("<title>t</title><p>x", "html"),
+        ("<circle/><foreignObject><p>h</foreignObject>", "svg"), ("<mi>x</mi><b>out</b>", "math"), ("</tr>text<td>cell", "tr")]
+    for (text, element) in inside
+        println(text, "in", if element == "" then "nothing" else element, "  ⇒  ", Html.fragment(text, element).map(n → n.toHtml()).join(""))
+    // What was read and written is read the same again, whatever was wrong with it.
+    let odd = ["<b><i>x</b>y</i><table>a<tr>b<td>c", "<pre>\n\nx</pre><p><svg><desc><p>d</svg>", "<select><option>a<hr><optgroup label=g><option>b</select><template><tr><td>t"]
+    println([Html.parse(Html.parse(text).toHtml()) == Html.parse(text) for text in odd])
+
+    // Bytes: a page says what it is written in, or its bytes do.
+    let path = "nv_conformance_html.html"
+    let old = Bytes.of("<title>Caf".bytes() + [233, 32, 150, 32, 128] + "5</title><p>bl".bytes() + [229, 98, 230, 114])
+    let said = Bytes.of("<meta http-equiv=Content-Type content='text/html; charset=ISO-8859-1'><p>".bytes() + [195, 169])
+    var wide = Bytes.of([0xFE, 0xFF])
+    for c in "<p>høj ∀</p>".chars()
+        wide.appendU16(c.toInt())
+    for (name, bytes) in [("UTF-8", Bytes.ofStr("<p>blåbær ∀ 😀")), ("windows-1252, unsaid", old), ("ISO 8859-1, said", said), ("UTF-16", wide), ("broken UTF-8, said", Bytes.of([60, 112, 62, 255, 195, 169]))]
+        _ = writeBytes(path, bytes)
+        let page = if name.startsWith("broken") then Html.parse(Html.decode(bytes, "utf-8").value() ?? "not read") else Html.read(path).value() ?? Html.parse("not read")
+        println(name, "  ⇒  ", page.plainText())
+    println(Html.decode(Bytes.ofStr("<meta charset=euc-kr>")).error() ?? "?", Html.decode(Bytes.ofStr("x"), "Big5").error() ?? "?", Html.read("nowhere.html").error() ?? "?")
+    _ = Path.of(path).delete()
+

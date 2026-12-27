@@ -1,0 +1,59 @@
+title (str): "TOML é \"quoted\"\ttab"
+path (str): "C:\\Users\\nodejs"
+answer (int): 42
+hex (int): 3735928559
+big (int): 1000000
+ratio (float): 6.626e-34
+limit (float): null
+on (bool): true
+born (date): "1979-05-27T07:32:00-08:00"
+day (date): "1979-05-27"
+at (date): "07:32:00.5"
+both (date): "1979-05-27T07:32:00"
+mixed.3.y.z (int): 2
+lines (str): "  first second\nthird"
+raw (str): "no \\escape''here"
+Oslo ["alpha", "beta"] 2
+Hammer 50 -1
+toml: line 1: 'Tom' is not a value: a string stands in quotes, and a number has no zero in front and a digit on each side of its point
+toml: line 2: the key 'a' is set twice
+toml: line 2: the table 't' is defined twice
+toml: line 2: 'a' is already set and cannot be opened as a table
+toml: line 2: the table 't' is already defined and cannot be added to here
+toml: line 2: an array is not closed
+toml: line 1: the string that starts on line 1 is not closed
+toml: line 1: '01' is not a value: a string stands in quotes, and a number has no zero in front and a digit on each side of its point
+toml: line 1: '1.' is not a value: a string stands in quotes, and a number has no zero in front and a digit on each side of its point
+toml: line 1: '2026-02-30' is not a date or a time (RFC 3339: 2026-12-27, 07:32:00, 2026-12-27T07:32:00Z)
+toml: line 2: 'a' is already set and cannot be opened as a table
+toml: line 2: 'a' is already set and is not an array of tables
+toml: line 1: '2' follows where the line should end
+toml: line 1: expected a key, found '='
+toml: line 1: '\q' is not an escape: \b \t \n \f \r \" \\ \uXXXX \UXXXXXXXX are
+toml: line 1: expected '=' after the key 'k'
+name = "demo"
+tags = ["a", "b"]
+pairs = [1, { k = "v" }]
+
+[empty]
+
+[server]
+host = "localhost"
+port = 8080
+
+[server.tls]
+on = false
+
+[nested.only]
+deep = 1.5
+
+[[point]]
+x = 1
+
+[[point]]
+x = 2
+"odd key" = 2026-12-27
+
+true true
+toml: TOML has no way to write nil; leave the key out toml: a document is a table: a list cannot be written as one
+{"a":[1,2],"b":"c"} date true

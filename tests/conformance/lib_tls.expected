@@ -1,0 +1,21 @@
+true
+the certificate of localhost was not accepted: The certificate is not correctly signed by the trusted CA (its SHA-256 is 01fef0fb99e4e917e9539cd6e9c0c9b1e16fc0e3e05a0c23675dcc660a7c3455)
+you said 'hello' over TLSv1.3
+you said 'hello' over TLSv1.3
+the certificate of 127.0.0.1 was not accepted: The certificate Common Name (CN) does not match with the expected CN (its SHA-256 is 01fef0fb99e4e917e9539cd6e9c0c9b1e16fc0e3e05a0c23675dcc660a7c3455)
+the certificate of localhost was not accepted: the file nv_conformance_tls.pem of certificates to trust cannot be read
+the certificate of localhost was not accepted: the certificates to trust are not PEM text
+you said 'hello' over TLSv1.3
+you said 'hello' over TLSv1.3
+the certificate of localhost was not accepted: it is not the pinned one: its SHA-256 is 01fef0fb99e4e917e9539cd6e9c0c9b1e16fc0e3e05a0c23675dcc660a7c3455
+the certificate of localhost was not accepted: the pin is not a SHA-256: 64 hex digits
+failed: closed
+encrypt the connection to localhost
+read a TLS identity: the certificate and the key together: the key is not this certificate's
+read a TLS identity: the certificate: X509 - The CRT/CRL/CSR format is invalid, e.g. different type expected
+read a TLS identity: the file no-such.crt cannot be read
+trusted 200 hello, Ada
+pinned 200 hello, Bo
+posted 200 QUIET
+unknown failed: http: the certificate of localhost was not accepted: The certificate is not correctly signed by the trusted CA
+in the clear failed: http: read a line

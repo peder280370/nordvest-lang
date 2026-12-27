@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html>
+<head><title>Harbour &amp; weather · Nordvest Tidende</title></head>
+<body>
+  <h1>Harbour &amp; weather</h1>
+  <ul>
+    <li class="harbour newest"><a href="https://example.com/cod">Cod quota raised</a> <time>2026-12-27</time></li>
+    <li class="weather"><a href="https://example.com/storm?a=1&amp;b=2">Storm &lt;Bodil&gt; passes &amp; fades</a> <time>2026-12-26</time></li>
+  </ul>
+  <p>2 of 3 items, 1 more in the feed.</p>
+</body>
+</html>
+
+--
+Harbour & weather
+Cod quota raised 2026-12-27
+Storm <Bodil> passes & fades 2026-12-26
+2 of 3 items, 1 more in the feed.
+--
+links:  https://example.com/cod https://example.com/storm?a=1&b=2
+newest: Cod quota raised
+output: news.html (text/html, 465 characters)
