@@ -16,7 +16,7 @@ fn main()
 
 Nordvest is statically typed, indentation-based and compiled to native code through LLVM. `∀ ∃ ∑ ∏ ∈` and interval notation are grammar, contracts are part of a function's signature, and the same contracts can be checked at run time, tested on arbitrary values, or proved by Lean 4.
 
-> **Status.** An exploration of language design, not a product. All 154 feature programs in [`tests/conformance/`](tests/conformance/) pass on macOS arm64, 147 of them on Linux x86_64 and 136 on Linux arm64. Windows is deferred: nothing has been linked or run there. On [19 benchmarks](tests/performance/) Nordvest takes 1.02 times as long as C (geometric mean). [`IMPL.txt`](docs/IMPL.txt) lists what runs, feature by feature.
+> **Status.** An exploration of language design, not a product. Every feature program in [`tests/conformance/`](tests/conformance/) passes on macOS arm64, and nearly all of them have run on Linux x86_64 and arm64. Windows is deferred: nothing has been linked or run there. On [23 benchmarks](tests/performance/) Nordvest takes 1.07 times as long as C and 0.84 times as long as Java (geometric means). [Status](docs/status.md) lists what runs, feature by feature, with the counts.
 
 ![166 spheres of glass, metal and chalk on a chequered floor](docs/images/spheres.png)
 
@@ -182,7 +182,7 @@ fn main()
 
 `gpu` after a collection, where `par` may stand, runs the expression as a kernel: one thread of the graphics processor for each element. Nothing is annotated and nothing is copied: the functions the expression calls go with it, and a `Buffer` is memory the two processors share.
 
-The picture at the top of this page is from [`tracer`](https://github.com/peder280370/nordvest-projects/tree/main/tracer), a path tracer of under 900 lines of Nordvest. Its whole renderer is one expression, which follows `count` more paths of light through every point of the picture:
+The picture at the top of this page is from [`tracer`](https://github.com/peder280370/nordvest-projects/tree/main/tracer), a path tracer of under 2000 lines of Nordvest. Its whole renderer is one expression, which follows `count` more paths of light through every point of the picture:
 
 ```
 [sum[y * width + x] + (∑ s ∈ [0, count[: radiance(shapes, materials, tree, lamps, texels, view, x, y, width, height, first + s))
@@ -199,11 +199,11 @@ A graphics processor pays where there is much arithmetic for each element: a Man
 fn dot(a: [float], b: [float]) → float
     var acc = f64x4.zero()                        // four doubles in one register
     var i = 0
-    while i + 4 ≤ a.len
+    while i + 4 ≤ a.length
         acc = acc + f64x4.load(a, i) * f64x4.load(b, i)
         i += 4
     var sum = acc.sum()
-    while i < a.len
+    while i < a.length
         sum += a[i] * b[i]
         i += 1
     → sum
@@ -214,7 +214,7 @@ fn sorted(xs: [int]) → [int]
     → xs
 ```
 
-More: [`examples/`](examples/) holds 26 programs, from `hello.nv` to small applications, and [`EXAMPLE.txt`](docs/EXAMPLE.txt) is the full tour of the language as designed. `nv guide` prints a short reference to the language as it runs.
+More: [`examples/`](examples/) holds programs from `hello.nv` to small applications, and [`language.md`](docs/language.md) is the specification of the language as designed. `nv guide` prints a short reference to the language as it runs.
 
 ## The `nv` tool
 
@@ -261,11 +261,11 @@ cd nordvest-lang
 compiler/            The compiler (Kotlin) and the C runtime it ships
 tools/               The nv command line and the language server
 stdlib/std/          The standard library, written in Nordvest
-tests/               unit/ · conformance/ · proofs/ · performance/ (19 problems in Nordvest, C and Java)
+tests/               unit/ · conformance/ · proofs/ · packages/ · install/ · performance/ (23 problems in Nordvest, C and Java)
 examples/            Programs, from hello.nv to small applications
 ide/nv-intellij/     The IntelliJ IDEA plugin
 ide/nv-vscode/       The Visual Studio Code extension
-docs/                How it works and why; the specification, plan and decision records
+docs/                How it works and why; the specification, status, roadmap and decision records
 ```
 
 Programs and libraries written in Nordvest outside this repository are in [nordvest-projects](https://github.com/peder280370/nordvest-projects): `flate` (deflate and inflate), `pdf` and `pdftext` (the text of PDF files) and `tracer` (the path tracer above).
@@ -279,7 +279,7 @@ Programs and libraries written in Nordvest outside this repository are in [nordv
 | [Contracts and proofs](docs/proofs.md) | Contracts, claims, models, and what `nv prove` does |
 | [The toolchain](docs/toolchain.md) | Every `nv` command, the language server, the IntelliJ plugin, the Visual Studio Code extension |
 | [Building and testing](docs/building.md) | Building from source and the kinds of test |
-| [Roadmap](docs/roadmap.md) | The milestones and where each stands |
+| [Status](docs/status.md) | What runs today, feature by feature; the platforms; the known limits |
+| [Roadmap](docs/roadmap.md) | What is still to be built and decided |
 | [Influences](docs/influences.md) | Where the ideas come from, and where Nordvest differs |
-| [`EXAMPLE.txt`](docs/EXAMPLE.txt) · [`language.md`](docs/language.md) · [`nv.peg`](docs/nv.peg) · [`decisions/`](docs/decisions/) | The language by example, the specification, the grammar, the decision records |
-| [`IMPL.txt`](docs/IMPL.txt) · [`PLAN.txt`](docs/PLAN.txt) | What runs today, measured; goals, principles and design decisions |
+| [`language.md`](docs/language.md) · [`nv.peg`](docs/nv.peg) · [`decisions/`](docs/decisions/) | The specification, the grammar, the decision records |

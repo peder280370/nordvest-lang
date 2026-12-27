@@ -249,7 +249,7 @@ internal fun Elaborator.membership(left: Expr, right: Expr, span: SourceSpan): X
     val l = expr(left, null)
     val (letL, x) = temp(l, "x")
     val lh = l.ty.head()
-    // As where something is iterated, `[a, b]` after ∈ is the closed interval (PLAN.txt D5).
+    // As where something is iterated, `[a, b]` after ∈ is the closed interval (ADR-012).
     val interval = when {
         r is RangeExpr -> r
         r is ArrayLiteralExpr && r.elements.size == 2 && (lh == TInt || lh == TFloat || lh == TChar) -> RangeExpr(r.span, RangeKind.CLOSED, r.elements[0], r.elements[1])

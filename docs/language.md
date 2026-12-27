@@ -1,6 +1,6 @@
 # Nordvest Language Specification
 
-> **Status**: Living document. It specifies the language as designed; see [`IMPL.txt`](IMPL.txt) for what the compiler runs today.
+> **Status**: Living document. It specifies the language as designed; see [Status](status.md) for what the compiler runs today.
 > The normative grammar is [`docs/nv.peg`](nv.peg).
 > This document provides the narrative rationale and detailed rules that accompany the grammar.
 
@@ -40,7 +40,7 @@ Nordvest is a statically typed, compiled, indentation-sensitive language designe
 - **Performance without ceremony.** Memory is reclaimed by a garbage collector; structs are value types; the language reaches down to SIMD, pointers, inline C and assembly where that pays.
 - **Clean tooling.** A single `nv` CLI handles compiling, running, testing, formatting, documenting, and package management.
 
-Non-goals for v1: garbage collection, borrow checking (reserved for an opt-in post-v1 annotation), and dynamic dispatch beyond virtual method tables.
+Not goals: a borrow checker, dynamic typing, and exceptions.
 
 Nordvest draws from Python (whitespace, expressiveness), Kotlin (null safety, extension functions, primary constructors), Go (tooling, channels), and adds first-class mathematical notation.
 
@@ -103,7 +103,7 @@ The type of an integer literal is `int` (64-bit signed) unless the context deman
 - String interpolation: `{expr}` embeds the result of `expr` (converted via its `str()` method). `{expr:fmt}` passes a format specifier — e.g., `{x:.4f}` for four decimal places.
 - Nested braces inside an interpolated expression are allowed and properly matched by the lexer's interpolation mode stack.
 
-**Raw strings** `r"..."` contain no escape sequences and no interpolation — every character is literal. The multi-line form `r"""..."""` spans multiple lines; leading whitespace on continuation lines is stripped up to the indentation of the opening delimiter.
+**Raw strings** `r"..."` contain no escape sequences and no interpolation — every character is literal. The multi-line form `r"""..."""` spans multiple lines and keeps every character between the delimiters, line breaks and indentation included. An ordinary string ends on its line.
 
 ```
 let path = r"C:\Users\alice\docs"   // no escaping needed
@@ -119,14 +119,13 @@ Identifiers begin with a Unicode `XID_Start` character (letter, underscore, or `
 **Reserved keywords** (cannot be used as identifiers):
 
 ```
-and break by catch class continue defer default else enum extend false
-fn for guard if import in init interface is let match mod module nil not
-or override par parallel pub pure record return sealed select self spawn
-struct super throw throws true try type unowned unsafe var weak while
-xor yield
+as break by catch class continue defer else enum extend false finally fn
+for guard if import in init interface is let match module nil pkg pub
+record return sealed select self spawn struct super then throw throws true
+try type unowned unsafe var weak where while xor yield
 ```
 
-**Contextual keywords** (only reserved in specific positions): `after`, `default`, `from`, `get`, `set`.
+**Contextual words** are words only where the grammar needs them and ordinary names anywhere else: `pure`, `static`, `override`; `requires`, `ensures`, `example`, `invariant`, `decreases`, `assert`, `model`; `get`, `set`; `par`, `parallel`, `gpu`, `copy`; `from`, `after`, `default` in the arms of a `select`; and the ASCII spellings `forall`, `exists`, `sum`, `product`, `div`. `try`, `catch` and `finally` are reserved and mean nothing (§5.8).
 
 ### 2.6 Unicode Operators and Constants
 
@@ -240,9 +239,9 @@ comments in front of each declaration.
 | `byte` | 8-bit unsigned | Raw byte |
 | `char` | Unicode scalar | Single Unicode code point |
 
-Integer overflow wraps silently in release builds. Integer widening (e.g., `int32` to `int`) is implicit. Narrowing requires an explicit cast.
+`+ - * ^` on `int` wrap, unless the program is built with `--checked` (§6.6). Integer widening (e.g., `int32` to `int`) is implicit. Narrowing requires an explicit cast.
 
-Float literals widen to `float64` unless the target type is `float32`. Arithmetic between `int` and `float` requires an explicit conversion (`x.toFloat()`).
+Float literals widen to `float64` unless the target type is `float32`. In arithmetic between an `int` and a `float` the `int` is widened; `x.toFloat()` says so explicitly.
 
 ### 3.2 Nullable Types
 
@@ -283,10 +282,10 @@ Positional tuple: `(T, U)`. Named-field tuple: `(x: T, y: U)`.
 
 ```
 fn minmax(values: [int]) → (int, int)
-    → values.min(), values.max()
+    → (values.min(), values.max())
 
 fn divmod(a: int, b: int) → (quotient: int, remainder: int)
-    → a / b, a % b
+    → (a ÷ b, a % b)
 ```
 
 Destructuring at the call site:
@@ -346,9 +345,9 @@ Operators are listed from lowest to highest precedence:
 
 | Level | Operators | Associativity |
 |-------|-----------|---------------|
-| 1 | `∨` / `or` | left |
-| 2 | `∧` / `and` | left |
-| 3 | `¬` / `not` | prefix (right) |
+| 1 | `∨` / `\|\|` | left |
+| 2 | `∧` / `&&` | left |
+| 3 | `¬` / `!` | prefix (right) |
 | 4 | `==` `!=`/`≠` `<` `>` `<=`/`≤` `>=`/`≥` `is` | non-associative |
 | 5 | `▷` / `\|>` | left |
 | 6 | `\|` (bitwise OR) | left |
@@ -359,7 +358,7 @@ Operators are listed from lowest to highest precedence:
 | 11 | `*` `/` `%` `÷` | left |
 | 12 | unary `-` `~` | prefix (right) |
 | 13 | `^` (exponentiation) | right |
-| 14 | `?.` `!.` `?` `as?` `as!` | postfix / left |
+| 14 | `?.` `!` `?` `as?` `as!` | postfix / left |
 | 15 | `()` `[]` `.` | left |
 
 Unary minus binds looser than `^`, as in mathematics: `-x^2` is `-(x^2)`, and a negative base is written `(-x)^2`. The exponent may carry a sign of its own: `2^-1` is `2^(-1)`. Unary minus still binds tighter than `*` and `+`: `-x * y` is `(-x) * y`.
@@ -370,7 +369,7 @@ Standard arithmetic operators: `+`, `-`, `*`, `/` (float division), `%` (modulo)
 
 Comparison operators return `bool`: `==`, `!=`/`≠`, `<`, `>`, `<=`/`≤`, `>=`/`≥`.
 
-Logical operators: `∧`/`and`, `∨`/`or`, `¬`/`not`. Short-circuit evaluation: `and` does not evaluate its right operand if the left is `false`; `or` does not evaluate its right operand if the left is `true`.
+Logical operators: `∧` (`&&`), `∨` (`||`), `¬` (`!`). Evaluation short-circuits: `∧` does not evaluate its right operand if the left is `false`, and `∨` does not if the left is `true`. `and`, `or` and `not` are not words of the language.
 
 The built-in constants `π`, `e`, `∞` are of type `float`.
 
@@ -420,7 +419,7 @@ let noArgs  = () → print("hi")
 let stringify: fn(int) → str = x → "{x}"
 ```
 
-**Capture semantics:** Closures capture variables from the enclosing scope by reference (RC reference) by default. To snapshot a value at the time the closure is created, use `[name]` in a capture list before the parameters: `[x] y → x + y`. For `go` coroutines that run concurrently, use `[copy name]` to ensure a full independent copy.
+**Capture semantics:** Closures capture variables from the enclosing scope by reference by default. To snapshot a value at the time the closure is created, use `[name]` in a capture list before the parameters: `[x] y → x + y`. A spawned block must use `[copy name]` to capture a `var`.
 
 ### 4.5 Pipeline Operator
 
@@ -429,9 +428,8 @@ let stringify: fn(int) → str = x → "{x}"
 ```
 fn process(raw: [float]) → [float]
     → raw
-        ▷ filter(_, x → x > 0.0)   // _ receives raw
-        ▷ normalize                  // normalize(prev result)
-        ▷ map(_, x → x.round(4))
+        ▷ positive                   // positive(raw)
+        ▷ scale(_, 2.0)              // _ receives the result so far
 ```
 
 Desugaring: `a ▷ f(_, b)` ≡ `f(a, b)`.
@@ -444,7 +442,7 @@ let width = fields.get(2) ?▷ _.toInt() ?▷ _ * 2 ?? 80
 
 ### 4.6 Quantifier Expressions
 
-Quantifiers desugar to loops over any `Iterable` value. The binding variable (before `∈`/`in`) is scoped to the quantifier body.
+Quantifiers desugar to loops over anything a `for` runs over (§5.4). The binding variable (before `∈`/`in`) is scoped to the quantifier body.
 
 | Form | Result type | Semantics |
 |------|-------------|-----------|
@@ -455,7 +453,7 @@ Quantifiers desugar to loops over any `Iterable` value. The binding variable (be
 | `∑ coll` | numeric | Direct sum of the collection elements |
 | `∏ coll` | numeric | Direct product of the collection elements |
 
-Imperative block form — `∀` and `∃` can open a statement block using `→`:
+Imperative block form — `∀` and `∃` can open a statement block using `→`. *Designed, not built ([roadmap](roadmap.md#designed-and-not-built)).*
 
 ```
 ∀ v ∈ values →          // like: for v in values
@@ -511,7 +509,7 @@ let middle = primes[1, 4[   // slice: elements at indices 1, 2, 3
 ```
 let squares = [x^2    for x in [1, 10]]            // 1, 4, 9, …, 100
 let evens   = [x      for x in primes if x % 2 == 0]
-let grid    = [i + j  for i in [0, 3[, j in [0, 3[]  // nested generators
+let grid    = [i + j  for i in [0, 3[ for j in [0, 3[]  // nested generators
 ```
 
 `∈` and `in` are interchangeable in comprehensions. Multiple generators are evaluated as nested loops (leftmost is outermost). An optional `if pred` guard filters elements before the body expression is evaluated.
@@ -536,7 +534,7 @@ let lengths = [w: w.length for w in words]          // [str: int]
 fn classify(n: int) → str
     match n
         0:          → "zero"
-        1, 2, 3:    → "small"
+        1 | 2 | 3:  → "small"
         [4, 9]:     → "medium"
         [10, 99]:   → "large"
         _:          → "huge"
@@ -544,13 +542,12 @@ fn classify(n: int) → str
 
 Arm forms:
 - **Literal value:** `42:`
-- **Comma-separated list:** `1, 2, 3:`
 - **Range:** `[a, b]:` — uses the same interval notation as §4.7
 - **Sealed class variant:** `Dog(name):` (see §10.1)
 - **Wildcard:** `_:` matches anything (required when not all cases are covered)
-- **Or-patterns:** `A | B:` — two variants share one arm body
+- **Several values or variants:** `1 | 2 | 3:`, `A | B:` — they share one arm body. The separator is `|`, not a comma
 - **Guard clause:** `[90, 100] if score ≠ 100:` — arm is selected only if the guard is true
-- **Let binding in arm:** `(200, let b):` — binds part of the matched value
+- **Let binding in arm:** `(200, let b):` — binds part of the matched value. *Designed, not built ([roadmap](roadmap.md#designed-and-not-built)).*
 
 Each arm body is either an inline `→ expr` or an indented block of statements. Inline arms that span multiple logical lines use an indented block.
 
@@ -613,7 +610,7 @@ var label: str       // mutable; must be assigned before use
 
 Type inference is bidirectional: the type can be inferred from the initialiser, or the declared type can constrain the initialiser.
 
-`weak var x: T?` declares a weak reference (does not increment the RC; see §16.1).
+`weak var` and `unowned let` are accepted and are ordinary references (§7.4).
 
 ### 5.2 Assignment
 
@@ -656,7 +653,7 @@ else
     print("Not found")
 ```
 
-Chained `if let` — all bindings must succeed for the block to execute:
+Chained `if let` — all bindings must succeed for the block to execute. *Designed, not built ([roadmap](roadmap.md#designed-and-not-built)).*
 
 ```
 if let u = findUser(42), let city = u.address?.city
@@ -738,7 +735,7 @@ A sequence has the methods of an array under the same names. `map`, `flatMap`, `
 
 ### 5.6 Defer Statement
 
-`defer stmt` schedules `stmt` to run when the enclosing *scope* exits, regardless of how it exits (normal return, early `return`, or thrown exception).
+`defer stmt` schedules `stmt` to run when the enclosing *scope* exits, however it exits (reaching the end, an early `return`, or `?` passing an error up). `defer` followed by an indented block schedules the block.
 
 Multiple `defer` statements in the same scope execute in LIFO (last-in, first-out) order:
 
@@ -751,7 +748,7 @@ fn withLocks()
     // work…
 ```
 
-`defer` interacts with the RC lifecycle: the deferred statement runs before the final RC decrement of any local class instances in scope. This guarantees that file handles, locks, and other resources are released before the enclosing function's return path unwinds.
+Nothing runs when the collector reclaims an object (§16.1), so `defer` is how a file handle, a lock or a connection is released.
 
 ### 5.7 Pattern Matching Statements
 
@@ -853,7 +850,7 @@ log("started")            // level = nil → "INFO"
 log("warn", level: "W")
 ```
 
-**Variadic parameters** — `T...` collects remaining arguments into an array:
+**Variadic parameters** — `T...` collects remaining arguments into an array. *Designed, not built ([roadmap](roadmap.md#designed-and-not-built)).*
 
 ```
 fn sum(values: int...) → int
@@ -878,13 +875,15 @@ class Circle(radius: float)
         → 2.0 * self.radius
 ```
 
-**Settable properties** use `get`/`set` blocks:
+**Settable properties** use `get` and `set` blocks, each with its body indented under it:
 
 ```
-class Temperature(celsius: float)
+class Temperature(var celsius: float)
     fn fahrenheit → float
-        get → self.celsius * 9.0 / 5.0 + 32.0
-        set(f) self.celsius = (f - 32.0) * 5.0 / 9.0
+        get
+            → self.celsius * 9.0 / 5.0 + 32.0
+        set(f)
+            self.celsius = (f - 32.0) * 5.0 / 9.0
 ```
 
 Assignment to a settable property (`t.fahrenheit = 32.0`) calls the `set` block.
@@ -895,7 +894,7 @@ Assignment to a settable property (`t.fahrenheit = 32.0`) calls the `set` block.
 
 ```
 class Grid<T>(rows: int, cols: int, fill: T)
-    data: [T] = [fill for _ in [0, rows * cols[]
+    var data: [T] = [fill for _ in [0, rows * cols[]
 
     fn [](row: int, col: int) → T
         → self.data[row * self.cols + col]
@@ -1036,23 +1035,22 @@ class Point(x: float, y: float)
         → (dx^2 + dy^2).sqrt()
 ```
 
-**Body fields** — declared inside the class body with an initialiser expression. Every new instance starts with that value. They are NOT constructor arguments:
+**Body fields** — declared inside the class body with `let` or `var` and an initialiser expression. Every new instance starts with that value. They are NOT constructor arguments:
 
 ```
 class HttpClient(baseUrl: str, timeout: int = 30)
-    headers: [str: str] = [:]   // per-instance initialiser
-    retries: int = 3
+    var headers: [str: str] = [:]   // per-instance initialiser
+    var retries: int = 3
 ```
 
-**Explicit `init` block** — for custom construction logic, add an `init` block (no `fn` keyword, no return type):
+**`init` block** — for construction logic beyond the initialisers, add an `init` block (no `fn` keyword, no return type). Body fields are initialised before it runs:
 
 ```
-class Square(topLeft: Point, side: float) : Rectangle
+class Account(opening: float)
+    var balance: float = 0.0
     init
-        super.init(topLeft, Point(topLeft.x + side, topLeft.y - side))
+        self.balance = self.opening
 ```
-
-Body fields are initialised before the `init` block runs.
 
 ### 7.2 Inheritance
 
@@ -1068,7 +1066,7 @@ class Dog(name: str) : Animal
         → "Woof!"
 ```
 
-`override fn` is required when replacing a superclass method. `super.method(args)` calls the superclass implementation. `super.init(args)` calls the superclass constructor from within an `init` block.
+`override fn` is required when replacing a superclass method. `super.method(args)` calls the superclass implementation. A subclass names its superclass without arguments: the parameters of its own constructor that have the names of the superclass's are passed on (`class Square(w: float, h: float) : Rect`).
 
 A class may also implement multiple interfaces: `class C(…) : ParentClass, Interface1, Interface2`.
 
@@ -1117,7 +1115,8 @@ let boiling = Temperature.ofFahrenheit(212.0)
 
 ```
 struct Vec2(x: float, y: float)
-    fn length() → (self.x^2 + self.y^2).sqrt()
+    fn length() → float
+        → (self.x^2 + self.y^2).sqrt()
     fn +(other: Vec2) → Vec2
         → Vec2(self.x + other.x, self.y + other.y)
 
@@ -1130,7 +1129,7 @@ print(a.x)         // 1.0 — a is unchanged
 Structs:
 - May have methods and implement interfaces.
 - Cannot inherit from other structs or classes.
-- Have no RC overhead.
+- Are held as their fields in a variable, a parameter and a result, with no allocation; in an array, a field, a map or a captured variable a struct is a box that is never changed in place ([ADR-008](decisions/ADR-008-structs-as-values.md)). Taking one out of those is a copy, while `xs[0].x = 1.0` changes the element.
 - Fields are mutable (`var` semantics) unless the binding holding the struct is `let`.
 
 Use structs for small, performance-sensitive data (coordinates, colours, spans) where copy semantics are natural.
@@ -1149,7 +1148,7 @@ print(red == blue)    // false
 print(red)            // Color(r: 255, g: 0, b: 0)
 ```
 
-Records are heap-allocated, and their fields cannot be mutated after construction. Because records have no mutable back-references, they cannot form reference cycles.
+Records are heap-allocated, and their fields cannot be changed after construction.
 
 `.copy(field: newValue)` creates a shallow copy with one field changed — requires `@derive(Copy)` or `@derive(All)` (see §17.1).
 
@@ -1157,7 +1156,7 @@ Records are heap-allocated, and their fields cannot be mutated after constructio
 
 | | `struct` | `record` | `class` |
 |-|----------|----------|---------|
-| Allocation | Stack | Heap (RC) | Heap (RC) |
+| Allocation | None in a variable; a box inside a collection | Heap (collected) | Heap (collected) |
 | Mutability | Mutable fields | Immutable | Mutable fields |
 | `==` / `hash()` | Must implement | Auto-generated | Must implement |
 | Inheritance | No | No | Single inheritance |
@@ -1183,8 +1182,10 @@ A class, struct, or record conforms to an interface by listing it after `:` and 
 
 ```
 class Circle(center: Point, radius: float) : Shape
-    fn area()      → π * self.radius^2
-    fn perimeter() → 2.0 * π * self.radius
+    fn area() → float
+        → π * self.radius^2
+    fn perimeter() → float
+        → 2.0 * π * self.radius
 ```
 
 Default implementations are inherited automatically unless overridden.
@@ -1196,27 +1197,29 @@ Default implementations are inherited automatically unless overridden.
 ```
 extend int
     fn isPrime() → bool
-        if self < 2: → false
+        if self < 2
+            → false
         → ∀ i ∈ [2, self ÷ 2]: self % i ≠ 0
 
     fn factorial() → int
         → ∏ k ∈ [1, self]: k
 
 extend str
-    fn words() → [str]   → self.split(" ")
+    fn words() → [str]
+        → self.split(" ")
 ```
 
 Extensions can add methods to any type, including built-in primitives and types from other modules.
 
-**Constrained extensions** — apply only when the element type satisfies a constraint:
+**Constrained extensions** — apply only when the element type satisfies a constraint. *Designed, not built ([roadmap](roadmap.md#designed-and-not-built)).*
 
 ```
 extend [T] where T: Comparable<T>
     fn minmax() → (T, T)
-        → self.min(), self.max()
+        → (self.min(), self.max())
 ```
 
-**Retroactive conformance** — `extend T : Interface` declares that an existing type satisfies an interface. This conformance is module-scoped: only code that imports the declaring module can use it. Two modules may not declare conflicting conformances for the same type + interface pair:
+**Retroactive conformance** — `extend T : Interface` declares that an existing type satisfies an interface. This conformance is module-scoped: only code that imports the declaring module can use it. Two modules may not declare conflicting conformances for the same type + interface pair. *Designed, not built ([roadmap](roadmap.md#designed-and-not-built)).*
 
 ```
 extend int : Printable
@@ -1226,7 +1229,7 @@ extend int : Printable
 
 ### 9.3 Associated Types
 
-An interface may declare `type Name` — an abstract type filled in by each conforming type:
+An interface may declare `type Name` — an abstract type filled in by each conforming type. *Designed, not built ([roadmap](roadmap.md#designed-and-not-built)): the declaration parses, and a signature that names the type does not compile.*
 
 ```
 interface Container
@@ -1237,10 +1240,13 @@ interface Container
 
 class Bag<T> : Container
     type Item = T
-    items: [T] = []
-    fn add(item: T)          self.items.append(item)
-    fn get(index: int) → T?  → self.items[index]
-    fn size() → int          → self.items.length
+    var items: [T] = []
+    fn add(item: T)
+        self.items.push(item)
+    fn get(index: int) → T?
+        → self.items.get(index)
+    fn size() → int
+        → self.items.length
 ```
 
 `where` clauses may constrain associated types:
@@ -1262,7 +1268,7 @@ class LoggingList<T>(inner: MutableList<T>) : MutableList<T> by inner
         → inner.add(item)
 ```
 
-All methods of `MutableList<T>` not overridden in `LoggingList` are forwarded to `inner` automatically. Delegation is statically dispatched.
+All methods of `MutableList<T>` not overridden in `LoggingList` are forwarded to `inner` automatically. Delegation is statically dispatched. A class may delegate several interfaces, each to its own expression: `class C(a: A, b: B) : A by a, B by b`.
 
 ---
 
@@ -1376,21 +1382,20 @@ let n = field.toInt() ?? continue
 
 In a `match`, a binding arm after a `nil:` arm has the value, not a nullable; and when the arms of a match used as a value are values of type `T` and `nil`, the match is a `T?`.
 
-**Forced unwrap `!.`** — accesses the value directly; panics at runtime if `nil`:
+**Forced unwrap `!`** — takes the value; panics at runtime if it is `nil`. On a value that cannot be nil it is a compile error:
 
 ```
-let name = user!.name    // crashes if user is nil
+let name = user!.name    // panics if user is nil
 ```
 
-Use `!.` only when you have out-of-band knowledge that the value is non-nil.
+Use `!` only when you have out-of-band knowledge that the value is non-nil.
 
 ### 11.2 if let and guard let
 
 See §5.3 for the full syntax. Key semantics:
 
 - `if let x = expr` — `x` is bound as a non-nullable value; valid only within the then-block.
-- `guard let x = expr else { … }` — `x` is bound as a non-nullable value; valid in the scope *after* the guard. The `else` block must unconditionally exit (via `return`, `break`, `continue`, or `throw`).
-- Chained `if let` — `if let a = e1, let b = e2` — all bindings must succeed for the block to run.
+- `guard let x = expr else` followed by an indented block — `x` is bound as a non-nullable value; valid in the scope *after* the guard. The `else` block must unconditionally exit (via `return`, `break`, `continue`, or `throw`).
 
 ### 11.3 Flow Analysis and Smart Cast
 
@@ -1444,9 +1449,7 @@ place needs, so the program around it is checked, and it panics with
 `not implemented` if it is reached; `todo("why")` adds the text. `nv check`
 lists each one with the type it must have.
 
-Combinators:
-- `result.getOrElse(default)` — unwraps `Ok` or returns the default.
-- `result.getOrThrow()` — unwraps `Ok` or throws the error (in a `throws` context).
+`result ?? default` is the value of an `Ok`, or the default; the error is dropped. The right side may also leave (§11.1): `result ?? → fallback`.
 
 ### 12.2 The ? Propagation Operator
 
@@ -1461,10 +1464,10 @@ fn compute(a: str, b: str) → Result<float>
 
 ### 12.3 throws Sugar
 
-`fn f() throws E → T` is syntactic sugar for `fn f() → Result<T, E>`. Inside such a function `→ value` returns `Ok(value)` and `throw e` returns `Err(e)`:
+`fn f() throws E → T` (the `throws` clause stands before the return type) is syntactic sugar for `fn f() → Result<T, E>`. Inside such a function `→ value` returns `Ok(value)` and `throw e` returns `Err(e)`:
 
 ```
-fn readConfig(path: str) → str throws IOError
+fn readConfig(path: str) throws IOError → str
     → File.read(path)
 ```
 
@@ -1488,17 +1491,20 @@ trace and is not caught, except by `panicMessage` and `assertPanics` in
 Generic type parameters are declared in angle brackets. Type arguments are inferred at call sites:
 
 ```
-fn identity<T>(x: T) → T  → x
+fn identity<T>(x: T) → T
+    → x
 
 fn first<T>(items: [T]) → T?
     → if items.isEmpty() then nil else items[0]
 
 class Stack<T>
-    items: [T] = []
-    fn push(item: T)   self.items.append(item)
+    var items: [T] = []
+    fn push(item: T)
+        self.items.push(item)
     fn pop() → T?
-        if self.items.isEmpty() → nil
-        → self.items.removeLast()
+        if self.items.isEmpty()
+            → nil
+        → self.items.pop()
 ```
 
 Usage:
@@ -1529,15 +1535,15 @@ fn printAndCompare<T>(a: T, b: T) where T: Comparable<T>, T: Printable
 
 ```
 class SortedList<T> where T: Comparable<T>
-    items: [T] = []
+    var items: [T] = []
     fn insert(item: T)
-        self.items.append(item)
+        self.items.push(item)
         self.items.sort()
 ```
 
 ### 13.3 Associated Types
 
-See §9.3 for associated types in interfaces. The `where` clause may constrain an associated type:
+See §9.3 for associated types in interfaces, which are not built. The `where` clause may constrain an associated type:
 
 ```
 fn printAll<C: Container>(c: C) where C.Item: Printable
@@ -1545,19 +1551,7 @@ fn printAll<C: Container>(c: C) where C.Item: Printable
         print(c.get(i)!)
 ```
 
-The built-in `Iterator` and `Iterable` interfaces use associated types:
-
-```
-interface Iterator
-    type Item
-    fn next() → Item?
-
-interface Iterable
-    type Item
-    fn iter() → Iterator where Iterator.Item == Item
-```
-
-`for x in coll` desugars to `let it = coll.iter(); while let x = it.next() { … }`.
+`for x in coll` needs no interface: it runs over anything with a method `next() → T?`, or `iter()` that returns such an object, and ends when `next()` gives `nil` (§5.4).
 
 ---
 
@@ -1576,7 +1570,6 @@ Imports:
 ```
 import std.math
 import std.io
-import std.collections.HashMap
 import myapp.utils as utils     // alias
 ```
 
@@ -1599,7 +1592,7 @@ pub class Vector2D(pub x: float, pub y: float)
 
     pub(pkg) fn validate()      // package-internal
         if self.length() == 0.0
-            throw Error("zero vector")
+            panic("zero vector")
 
     fn cacheKey() → str         // file-private
         → "{self.x},{self.y}"
@@ -1607,39 +1600,21 @@ pub class Vector2D(pub x: float, pub y: float)
 
 Individual constructor fields may carry their own `pub`/`pub(pkg)` annotation.
 
-### 14.3 Sub-modules and mod.nv
+### 14.3 Files and modules
 
-All `.nv` files in the same directory that share the same `module` declaration form one logical module. Subdirectories form sub-modules automatically:
-
-```
-geometry/core.nv     → module geometry          (one logical module)
-geometry/helpers.nv  → module geometry          (same module, second file)
-geometry/shapes/     → module geometry.shapes   (automatic sub-module)
-```
-
-`mod.nv` controls which sub-modules are re-exported:
-
-```
-// geometry/mod.nv
-module geometry
-pub import geometry.shapes    // expose geometry.shapes to consumers
-```
-
-Consumers write `import geometry.shapes` and access symbols as `geometry.shapes.Circle`. Symbols are not merged into the parent namespace.
+A module is one file, and in a package its place gives it its name. `import pdf.objects` is `src/objects.nv` of the package `pdf`, or `src/objects/mod.nv`; `import pdf.render.glyphs` is `src/render/glyphs.nv`; and `import pdf` alone is `src/pdf.nv` or `src/mod.nv`. Nothing is merged: a file sees its own declarations, then those of the files it imports, then the library's. A name that two imported files both declare is the error `ambiguous-name` where it is used, and `module.name` says which is meant. What a file neither declares nor imports it does not see.
 
 ### 14.4 Conditional Compilation
 
-`@if` / `@else` at declaration scope select which declarations are compiled:
+`@if` / `@else` at declaration scope select which declarations are compiled. Each is followed by an indented group of declarations:
 
 ```
 @if(platform == "linux")
-fn getMemoryUsage() → int
-    // Linux-specific implementation
-    ...
-
+    fn pathSeparator() → str
+        → "/"
 @else
-fn getMemoryUsage() → int
-    → 0
+    fn pathSeparator() → str
+        → "\\"
 ```
 
 Supported predicates:
@@ -1656,7 +1631,7 @@ Supported predicates:
 
 ## 15. Concurrency
 
-Functions are not divided into synchronous and asynchronous kinds. A call that waits (I/O, a channel operation, a lock) blocks the task that makes it. The runtime runs tasks on a pool of OS threads.
+Functions are not divided into synchronous and asynchronous kinds. A call that waits (I/O, a channel operation, a lock) blocks the task that makes it. Each task is an operating-system thread.
 
 ### 15.1 Data Parallelism (par)
 
@@ -1686,7 +1661,7 @@ Rules:
 ```
 let ta = spawn fetchData(urlA)
 let tb = spawn fetchData(urlB)
-let (a, b) = (ta.wait() getOrElse "", tb.wait() getOrElse "")
+let (a, b) = (ta.wait(), tb.wait())
 ```
 
 The arguments of a spawned call are evaluated in the new task, but any `var` they mention is read at the `spawn`: the task works on the values the variables had then.
@@ -1702,7 +1677,7 @@ spawn
 
 let size = spawn
     let data = loadCache()
-    → data.len
+    → data.length
 ```
 
 A spawned block may capture `let` bindings freely. Capturing a `var` requires a capture list that copies it:
@@ -1747,7 +1722,7 @@ fn consumer(ch: Channel<int>)
         print("Got: {value}")
 ```
 
-`ch.send(v)` blocks if the channel is full. `ch.recv()` blocks until a value is available. Iterating `for x in ch` exits when the channel is closed and drained.
+`ch.send(v)` blocks if the channel is full. `ch.receive()` blocks until a value is available and gives `T?`: `nil` once the channel is closed and empty. Iterating `for x in ch` exits when the channel is closed and drained.
 
 ### 15.5 Select Statement
 
@@ -1774,13 +1749,13 @@ Objects may be shared between tasks. Immutable data (`let` bindings of value typ
 
 ### 16.1 Garbage Collection
 
-`class`, `record` and `struct` instances, strings, arrays, maps and closures are allocated on a heap that is collected automatically (ADR-004). There is nothing to free.
+`class` and `record` instances, strings, arrays, maps and closures, and a `struct` wherever it is held inside one of those, are allocated on a heap that is collected automatically (ADR-004). There is nothing to free.
 
 | Kind | Semantics |
 |------|-----------|
 | `class` | Reference; mutable fields |
 | `record` | Reference; immutable |
-| `struct` | Value: copied on assignment and when passed |
+| `struct` | Value: copied on assignment and when passed; no allocation in a variable, a parameter or a result |
 
 The collector is conservative, non-moving and stop-the-world:
 
@@ -1862,11 +1837,11 @@ Naming a variable of any other type in a block is a compile error. An assignment
 fn dot(a: [float], b: [float]) → float
     var acc = f64x4.zero()
     var i = 0
-    while i + 4 <= a.len
+    while i + 4 <= a.length
         acc = acc + f64x4.load(a, i) * f64x4.load(b, i)
         i += 4
     var sum = acc.sum()
-    while i < a.len
+    while i < a.length
         sum += a[i] * b[i]
         i += 1
     → sum
@@ -1917,11 +1892,11 @@ class Color(pub r: int, pub g: int, pub b: int)
 
 ### 17.2 @builder
 
-`@builder` generates a Builder class and a `.build { }` DSL block for complex object construction. Required fields (those without defaults) are validated at `.build()` time:
+`@builder` generates `Type.build`, followed by an indented block with a line `field = value` for each field that is set. A field without a default must be set:
 
 ```
 @builder
-class Request(url: str, method: str = "GET", timeout: Duration = Duration.seconds(30))
+class Request(url: str, method: str = "GET")
 
 let req = Request.build
     url    = "https://example.com"
@@ -1945,20 +1920,20 @@ let raw: int   = id.value
 
 ### 17.4 @lazy
 
-`@lazy val field = expr` — the field is computed once on first access, then cached. Subsequent accesses return the cached value:
+`@lazy let field: T = expr` — the field is computed once on first access, then cached. Subsequent accesses return the cached value:
 
 ```
 class Parser(source: str)
-    @lazy val tokens: [Token] = tokenize(source)
+    @lazy let tokens: [Token] = tokenize(source)
 ```
 
-`@lazy var field = expr` — computed once on first access, but setting the field to `nil` causes it to be recomputed on the next access.
+`@lazy var field: T = expr` — computed once on first access, but setting the field to `nil` causes it to be recomputed on the next access.
 
 `@lazy` is valid on body fields only, not constructor parameters.
 
 ### 17.5 @config and @env
 
-`@config("prefix")` generates a static `.load(from: Config) → Result<T, str>` method that reads configuration values from a `Config` object (TOML files + environment variables). Fields with defaults are optional; non-nullable fields without defaults are required:
+`@config("prefix")` on a struct generates `T.configLoad() → Result<T, str>`, which reads each field from an environment variable. Fields with defaults are optional; a field without one that is not nullable is required, and its absence is the `Err`:
 
 ```
 @config("server")
@@ -1974,25 +1949,18 @@ struct DatabaseConfig(
     url: str,                               // required
 
     @env("DB_PASSWORD", sensitive: true)
-    password: str? = nil                    // optional; masked in logs
+    password: str? = nil                    // optional; masked when shown
 )
+
+fn main()
+    match ServerConfig.configLoad()
+        Ok(server): print("Listening on {server.host}:{server.port}")
+        Err(e):     print("configuration: {e}")
 ```
 
-`@env("VAR_NAME")` binds a specific environment variable to a field. `sensitive: true` masks the value in `Show` output, logs, and debug printouts.
+`@env("VAR_NAME")` binds a specific environment variable to a field. `sensitive: true` masks the value in `Show` output. Without `@env` the name is `UPPER_SNAKE(prefix)_UPPER_SNAKE(field)`: `port` of `"server"` is `SERVER_PORT`.
 
-When `@env` is absent, environment variable names are auto-derived as `UPPER_SNAKE(prefix)_UPPER_SNAKE(field)` — e.g., `server.port` → `SERVER_PORT`.
-
-`ConfigLoader.default()` merges: env vars > `config.local.toml` > `config.{NV_ENV}.toml` > `config.toml` > defaults.
-
-```
-fn main() throws
-    let cfg    = ConfigLoader.default().load()?
-    let server = cfg.bind<ServerConfig>()?
-    let db     = cfg.bind<DatabaseConfig>()?
-    print("Listening on {server.host}:{server.port}")
-```
-
-`@config("prefix", reload: true)` enables hot-reload: `cfg.onReload { … }` runs the callback whenever the config file changes.
+Both annotations are to move from the compiler into a library module. Configuration files, profiles, overrides on the command line and reloading are designed and not built ([roadmap](roadmap.md#designed-and-not-built)).
 
 ### 17.6 @extern, @c, @cpp, @asm, gpu
 

@@ -91,7 +91,7 @@ One part is simpler than it could be: there is no thread pool, so starting a tas
 
 ## Portability
 
-The targets are macOS and Linux on x86_64 and arm64; Windows is deferred, a later addition whose steps are listed in `PLAN.txt` D30. These rules keep it and other systems possible ([`PLAN.txt`](PLAN.txt), section 4):
+The targets are macOS and Linux on x86_64 and arm64; Windows is deferred, a later addition whose steps are listed in [ADR-011](decisions/ADR-011-windows-deferred.md). These rules keep it and other systems possible:
 
 1. The compiler is a JVM program with no native dependencies.
 2. Code generation is LLVM IR and a target triple.
@@ -100,11 +100,14 @@ The targets are macOS and Linux on x86_64 and arm64; Windows is deferred, a late
 5. The runtime core depends on nothing that only POSIX has. The regular expression engine is the runtime's own for that reason: Windows has no `<regex.h>`.
 6. The compiler never assumes a path separator, an executable suffix or a line ending.
 7. A function with an `@asm` block also has a plain Nordvest body, for other architectures.
+8. GPU code is an expression that also runs on the CPU. A `gpu` expression is compiled for the one graphics API a system has (Metal on macOS) and as plain C, and the runtime picks; no program depends on a graphics processor ([ADR-007](decisions/ADR-007-gpu-expressions.md)).
+
+`nv_platform_win32.c` is written and compiles with the MinGW headers; none of it has run. It is kept in step: a new `nv_plat_…` function is written in both platform files.
 
 | Platform | Status |
 |---|---|
 | macOS arm64 | Developed and measured here |
 | Linux arm64 and x86_64 | The conformance programs pass; x86_64 is in CI |
-| Windows | Deferred (`PLAN.txt` D30). The runtime compiles for x86_64 with the MinGW headers. No program has been linked or run. |
+| Windows | Deferred ([ADR-011](decisions/ADR-011-windows-deferred.md)). The runtime compiles for x86_64 with the MinGW headers. No program has been linked or run. |
 
-[`IMPL.txt`](IMPL.txt) has the dates and counts of each measurement.
+[Status](status.md#platforms) has the dates and counts of each measurement.

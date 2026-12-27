@@ -74,4 +74,4 @@ is why `backend/Kernels.kt`, `nir/Purity.kt` and `nv prove` needed no change.
 fields in the array itself would make `xs[i].x = 5.0` one store again and halve the memory, and
 is what closes the last 7% between `nbody` and C. It needs the runtime's arrays to have elements
 of more than one word, and every function over arrays (some eighty) reads and writes words. It
-is a known limit (`docs/PLAN.txt` section 8), to be taken up when a program needs it.
+is a [known limit](../status.md#known-limits), to be taken up when a program needs it.

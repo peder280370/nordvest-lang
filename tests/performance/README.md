@@ -228,7 +228,7 @@ Apple M2 Pro (10 cores, 19 graphics cores), macOS, 2026-12-27. Best of three.
   Write `gpu` for hundreds of thousands of elements, not thousands.
 - **With `NV_GPU=off` the kernels are 1.0 to 2.5 times slower than the C.** A read of a
   Buffer in a kernel notes a bad index rather than branching, which keeps Clang from
-  vectorising `gpu_heat`, and each expression starts its threads anew (`PLAN.txt`, F30).
+  vectorising `gpu_heat`, and each expression starts its threads anew.
 
 ## What the numbers say
 
@@ -261,16 +261,16 @@ Apple M2 Pro (10 cores, 19 graphics cores), macOS, 2026-12-27. Best of three.
   two numbers before it compares two strings.
 - **A struct costs what its fields cost** (`struct_vectors`, level with C; it was 19
   times slower). In a variable, a parameter and a result a struct is its fields, in
-  registers (ADR-008). In an array it is still a box: see `PLAN.txt`, F50.
+  registers (ADR-008). In an array it is still a box (the known limits of `docs/status.md`).
 - **A call through an interface is faster than a C function pointer** where the
   program has few types it can be (`interface_calls`, 0.56 times): the type is tested
   and the method called directly, which lets Clang inline it.
 - **A lambda written at the call is a loop** (`lambda_pipeline`, 1.7 times C; it was
   7 times). What is left is the array that each step of the chain makes, which C makes
-  too but fills with vector instructions (F51).
+  too but fills with vector instructions.
 - **`generic_stack` is 9 times a C loop that Clang turns into vector code**, at about
   2 ns for a push and a pop. The `pop() ?? 0` of a generic class allocates nothing;
-  what it costs is that an array's length lives in memory (F52).
+  what it costs is that an array's length lives in memory.
 - **`÷` and `%` are emitted in place**, so a known divisor is a shift or a
   multiplication: `fannkuch` and `spectral_norm` went from 1.12 and 1.15 times C to
   0.95 and 0.99.

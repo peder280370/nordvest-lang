@@ -59,9 +59,9 @@ The measure of progress is the conformance suite: a feature is done when its pro
 
 | Kind | Where | Run with | What it shows |
 |---|---|---|---|
-| Conformance programs | `tests/conformance/` | `tests/conformance/run.sh` | One small program per feature, each compared with its `.expected` output. 147 of 147 pass. |
-| Unit tests | `tests/unit/` | `./gradlew build` | JUnit tests of the lexer, parser, elaborator, emitter, runtime, formatter, language server, editor support and CLI. 1286 pass. |
-| Examples | `examples/` | `examples/run.sh` | Every example runs; where an `.expected` file exists the output is compared. 29 of 29 pass. |
+| Conformance programs | `tests/conformance/` | `tests/conformance/run.sh` | One small program per feature, each compared with its `.expected` output. |
+| Unit tests | `tests/unit/` | `./gradlew build` | JUnit tests of the lexer, parser, elaborator, emitter, runtime, formatter, language server, editor support and CLI. |
+| Examples | `examples/` | `examples/run.sh` | Every example runs; where an `.expected` file exists the output is compared. |
 | Proofs | `tests/proofs/` | `LeanProofTest` in the build; `tests/proofs/run.sh` | `nv prove` proves every contract in `cases/` and fails on those in `unproved/`. Skipped without Lean. |
 | Benchmarks | `tests/performance/` | `tests/performance/run.py` | Twenty-three problems timed in Nordvest, C and Java, and four on the graphics processor. Not part of the build or CI. |
 
@@ -73,7 +73,7 @@ NV_GC=stress tests/conformance/run.sh                           # collect at eve
 
 The conformance and example runners need the JAR. Tests that link and run binaries skip themselves when Clang is missing.
 
-**Conformance programs are also the documentation of what works.** Each row of [`IMPL.txt`](IMPL.txt) names the program that backs it, and `nv example` finds programs through those rows. Add the conformance program before implementing or fixing a feature, and update the row and the counts in `IMPL.txt` afterwards.
+**Conformance programs are also the documentation of what works.** Each row of [Status](status.md) names the program that backs it, and `nv example` finds programs through those rows. Add the conformance program before implementing or fixing a feature, and update the row and the counts in `status.md` afterwards. The counts of passing tests are kept there and nowhere else.
 
 ## Continuous integration
 
@@ -97,7 +97,7 @@ The plugin is a Gradle build of its own. It includes the root build and links th
 ```bash
 cd ide/nv-intellij
 ./gradlew runIde         # a sandboxed IntelliJ with the plugin
-./gradlew test           # in a headless IDE; 26 pass
+./gradlew test           # in a headless IDE
 ./gradlew buildPlugin    # a distributable ZIP
 ```
 

@@ -10,7 +10,7 @@ dependencies {
 kotlin.sourceSets["test"].kotlin.setSrcDirs(listOf("unit"))
 
 tasks.test {
-    // The project root, so that tests find stdlib/, examples/, docs/IMPL.txt and tools/build/libs/nv.jar
+    // The project root, so that tests find stdlib/, examples/, docs/status.md and tools/build/libs/nv.jar
     // whatever directory Gradle runs them in.
     systemProperty("projectDir", rootProject.projectDir.absolutePath)
     jvmArgs("-Xmx1g")

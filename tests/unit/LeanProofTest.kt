@@ -21,7 +21,7 @@ class LeanProofTest {
     private val root: File = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "tests/proofs/cases").isDirectory }
     private val cases = File(root, "tests/proofs/cases")
 
-    /** Programs that wait for models on interfaces (`PLAN.txt` M10). */
+    /** Programs that wait for models on interfaces (docs/roadmap.md). */
     private val waiting = setOf("iface_collection")
 
     private fun lean(src: String): LeanModule = (Compiler.lean(src, "<test>") as LeanResult.Module).module

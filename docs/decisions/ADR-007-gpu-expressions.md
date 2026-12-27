@@ -2,7 +2,7 @@
 
 **Status**: Accepted; implemented on macOS (Metal). Elsewhere the same programs run on the CPU.
 **Date**: 2026-12-26
-**Replaces**: the `@gpu` annotations of `docs/EXAMPLE.txt` section 16, and portability rule 8 of `docs/PLAN.txt` (SPIR-V)
+**Replaces**: the `@gpu` annotations of the first design, and the portability rule "GPU code targets SPIR-V"
 
 ## Context
 
@@ -97,4 +97,4 @@ an expression over a few thousand cheap elements loses by a factor of fifty.
 - A kernel in a compiled package (`nv pkg dist`) has not been tried.
 - Buffers of other element types (`f32x2`, `i64`, structs).
 - `min` and `max` as reductions; a reduction that gives a vector.
-- Open findings are in `docs/PLAN.txt` section 7 (F28 to F30).
+- What was found and left is under [known limits](../status.md#known-limits).

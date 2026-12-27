@@ -2,11 +2,11 @@
 
 **Status**: Accepted; implemented in part (see "Not built")
 **Date**: 2026-12-18
-**Replaces**: the SMT-backed `nv verify` that PLAN.txt D11 sketched
+**Replaces**: the SMT-backed `nv verify` that was first sketched
 
 ## Context
 
-Nordvest has `requires`, `ensures` and `∀` claims (PLAN.txt D11, D12), checked while a
+Nordvest has `requires`, `ensures` and `∀` claims ([ADR-012](ADR-012-language-choices.md)), checked while a
 program runs and by property tests. The question was whether the same lines could also
 be proved, simply, without a second specification language and without making programs
 run worse.
@@ -160,7 +160,7 @@ is still not handed to them.
 
 ## Not built
 
-These are designed here and not implemented. PLAN.txt M10 lists them as work.
+These are designed here and not implemented. The [roadmap](../roadmap.md#proofs) lists them as work.
 
 - **Models on interfaces.** `interface Collection<T>` with `model → [T]` becomes a type
   class with `model : C → List α`; generic code is proved once against the list

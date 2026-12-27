@@ -1,6 +1,6 @@
 # Packages
 
-Three packages that depend on each other by path (PLAN.txt M12, steps 2 to 4), and the script
+Three packages that depend on each other by path, and the script
 that builds, runs and tests them, and then fetches them from git: the script makes local
 repositories of them, in one repository and in one each, and a cache of its own.
 
@@ -10,7 +10,7 @@ repositories of them, in one repository and in one each, and a cache of its own.
 
 Each has its sources in `src/` and, the libraries, their tests in `tests/`.
 
-Two more for compiled packages (PLAN.txt M13):
+Two more for compiled packages:
 
     kitapp   a program            depends on kit
     kit      a library            depends on numbers; exports one of every construct

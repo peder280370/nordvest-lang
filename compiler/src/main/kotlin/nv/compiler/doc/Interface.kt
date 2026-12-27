@@ -16,7 +16,7 @@ import nv.compiler.parser.*
 
 /**
  * The interface file of a module: its public declarations without their bodies, which a program
- * that uses the compiled package is checked against (PLAN.txt M13). It is Nordvest, so every tool
+ * that uses the compiled package is checked against (ADR-010). It is Nordvest, so every tool
  * reads it as it reads a source file, and `todo()` stands where a body was: the body is in the
  * package's code. This is the stub file of Python and the `external` declaration of Kotlin.
  *

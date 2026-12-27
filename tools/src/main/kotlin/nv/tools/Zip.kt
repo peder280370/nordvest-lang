@@ -15,7 +15,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * The zip that carries packages (PLAN.txt M13 step 4): a directory for each package,
+ * The zip that carries packages (ADR-010): a directory for each package,
  * `<name>-<version>/`, and `nv.index`, which has a line for each in the form of nv.lock.
  * The same directories give the same bytes: the entries are in order and carry no time.
  */

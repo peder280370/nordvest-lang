@@ -57,8 +57,6 @@ These are named in [ADR-005](decisions/ADR-005-proofs-in-lean.md), which compare
 
 ## The principles behind the choices
 
-From [`PLAN.txt`](PLAN.txt), section 2:
-
 1. **Small core.** Take the best construct for each job, once. Two features that solve the same problem are one too many.
 2. **Working means running.** A feature is done when a program using it prints the right output.
 3. **Never miscompile silently.** What the back end cannot compile is a compile error that names the construct.

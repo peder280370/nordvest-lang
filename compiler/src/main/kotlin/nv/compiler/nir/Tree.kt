@@ -157,7 +157,7 @@ class Program {
     var globalInit: List<S> = emptyList()
     var main: FnInfo? = null
     /**
-     * For the module of one package, compiled without the program that uses it (PLAN.txt M13): the
+     * For the module of one package, compiled without the program that uses it (ADR-010): the
      * name of the function that sets its globals up, which that program's `main` calls. Such a module has no `main`.
      */
     var packageInit: String? = null

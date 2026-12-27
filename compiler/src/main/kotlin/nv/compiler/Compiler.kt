@@ -257,7 +257,7 @@ object Compiler {
     }
 
     /**
-     * The package [pkg] as a compiled package (`nv pkg dist`, PLAN.txt M13). The module holds the
+     * The package [pkg] as a compiled package (`nv pkg dist`, ADR-010). The module holds the
      * package's own code: what it calls of the packages it depends on, it calls by symbol.
      * With [contracts] `none` the clauses inside the package are not checked. [target] is the
      * machine the code is for, `linux-x86_64`, where that is not this one: it decides `@if` and `@asm`.

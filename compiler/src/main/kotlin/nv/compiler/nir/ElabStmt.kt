@@ -899,7 +899,7 @@ private fun Elaborator.assignMember(obj: X, name: String, newValue: (() -> X, Ty
 
 /**
  * What is iterated when [e] stands after `in`: a literal of two elements is the closed interval between them
- * (PLAN.txt D5), unless an element is written as something that cannot be a bound, and then it is the array.
+ * (ADR-012), unless an element is written as something that cannot be a bound, and then it is the array.
  */
 internal fun Elaborator.iterated(e: Expr): Expr {
     if (e !is ArrayLiteralExpr || e.elements.size != 2) return e
@@ -928,7 +928,7 @@ private fun notAnInterval(found: String, span: SourceSpan): Nothing = throw Elab
 internal fun Elaborator.forLoop(binding: Binding, iterable: Expr, label: String?, span: SourceSpan?, body: () -> List<S>): List<S> = scoped {
     val out = mutableListOf<S>()
     var it0 = if (iterable is ParenExpr) iterable.inner else iterable
-    // Where something is iterated, `[a, b]` is the closed interval (PLAN.txt D5); elsewhere it is a two-element array.
+    // Where something is iterated, `[a, b]` is the closed interval (ADR-012); elsewhere it is a two-element array.
     it0 = iterated(it0)
     if (it0 is RangeExpr) {
         val start = bound(it0.start, it0)

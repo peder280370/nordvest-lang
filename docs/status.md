@@ -1,0 +1,389 @@
+# Status
+
+What runs today, feature by feature. Each row names the program in [`tests/conformance/`](../tests/conformance/) that shows it: the program is compiled, run and compared with its expected output, on every build. [`language.md`](language.md) specifies the language as designed, and not all of it runs; a feature without a row here has not been shown to. What is still to be built is in the [roadmap](roadmap.md).
+
+| | Passing | Run by |
+|---|---|---|
+| Conformance programs | 154 of 154 | `tests/conformance/run.sh` |
+| Unit tests | 1352 | `./gradlew build` |
+| Examples | 29 of 29 | `examples/run.sh` |
+
+Last measured on 2026-12-27, on macOS arm64 with Apple Clang 21. [Platforms](#platforms) says what has run elsewhere. These counts are kept here and nowhere else.
+
+| Mark | Meaning |
+|---|---|
+| ok | Prints the expected output. |
+| WRONG | Compiles and runs, and prints something else. |
+| ERROR | Rejected with a compile error that says so. |
+| - | Not started. |
+
+A row marked "unit test only" has no conformance program: a program that is rejected or panics cannot be one. `nv example` reads the tables of this page from inside the compiler, so a row is one line of a table: the mark, the feature (with notes after a `<br>`), and the programs.
+
+To update this page, run `tests/conformance/run.sh`, change the rows whose result changed, and correct the counts above. When adding a feature, add its conformance program first.
+
+## Language
+
+### Basics
+
+| | Feature | Program |
+|---|---|---|
+| ok | let / var, int, float, bool, str | `var_float` |
+| ok | Top-level let | `var_top_level_let` |
+| ok | String interpolation, format specifiers | `str_concat_eq`, `str_format_spec` |
+| ok | + - \* / ÷ % and bitwise & \| ⊕ << >><br>>> keeps the sign. Shifts bind tighter than & and \|. | `ops_intdiv_bitwise` |
+| ok | ∧ ∨ ¬ and comparisons | `ops_logic_unicode` |
+| ok | ÷ % / with negative operands and zero<br>÷ rounds down (-7 ÷ 2 is -4) but % truncates (-7 % 2 is -1), so a == (a ÷ b) \* b + a % b fails when the signs differ. / on two ints gives a float. ÷ and % by an int zero panic. Both are emitted in place, so a known divisor costs a shift or a multiplication. | `arith_division` |
+| ok | x ∈ xs, x ∉ xs, p ⇒ q<br>∈ takes an array, a map, a string, anything with `contains`, or an interval. `[a, b]` after ∈ is the closed interval when x is a number or a char, and a two-element array otherwise. ⇒ is `==>` in ASCII, binds looser than ∨, to the right. ∉ is `!in`. | `expr_membership_implies` |
+| ok | An ASCII spelling for every symbol<br>`forall` `exists` `sum` `product` before a binding and `in`, `div` and `div=` after an operand, `xor=`, `!in`, `math.pi`, `math.inf`, beside `->` `>=` `<=` `!=` `&&` `\|\|` `!` `in` `==>` `xor`. The five words are names anywhere else. `sum (a, b) in ps: e` is told from a call by its colon. There is no ASCII form of `∑ xs` without a binding: write `sum x in xs: x`. | `syntax_ascii` |
+| ok | ^ on ints and floats | `ops_int_pow`, `ops_float_pow` |
+| ok | -x^2 is -(x^2); 2^-1; a^b^c is a^(b^c) | `ops_neg_pow` |
+| ok | Floats always print with a decimal point | `math_quantifiers` |
+| ok | countOnes, leadingZeros, trailingZeros, byteSwap, mulHigh on int | `int_bit_methods` |
+| ok | wrappingAdd/Sub/Mul, checkedAdd/Sub/Mul<br>`+ - *` on int wrap. The wrapping methods say so; the checked ones give nil when the result does not fit. With --checked (run, build, test) the plain operators, `^` and negation panic with "integer overflow" instead; the methods do not change. An ordinary build has no overflow tests in it. `÷` and `%` are not covered by --checked. | `int_overflow_methods` |
+
+### Control flow
+
+| | Feature | Program |
+|---|---|---|
+| ok | if / else, inline if-then-else | `ctl_inline_if` |
+| ok | while, for, break, continue, labels | `ctl_labeled_for`, `ctl_nested_for` |
+| ok | for i in [0, n[ with a variable bound | `ctl_for_halfopen_var_bound` |
+| ok | A literal of two elements after `in`<br>`[a, b]` is the closed interval, unless an element is written as a string, float, bool, nil, tuple, array, map or lambda: then it is the array, so `for s in ["a", "b"]` visits two strings. Two names still read as an interval; if they are not ints the error (pair-is-interval) says so and how to write the array. | `ctl_for_pair_literal` |
+| ok | defer | `ctl_defer` |
+| ok | A filter on a for: `for x in xs if cond` | `coll_building` |
+
+### Functions
+
+| | Feature | Program |
+|---|---|---|
+| ok | Functions, recursion, return, → | `fn_recursion` |
+| ok | Named and default arguments | `fn_named_arg`, `fn_default_arg` |
+| ok | Pipeline ▷ (ASCII \|>) with _ | `fn_pipeline` |
+| ok | Tuple return and destructuring | `fn_tuple_destructure` |
+| ok | A lambda that takes a tuple apart, `(a, b) → …`; assignment to a tuple of variables, `(a, b) = (b, a + b)` | `coll_building`, `seq_combinators` |
+| ok | Lambdas, closures, functions as arguments<br>A one-line body `fn f() → T → expr` is not supported. | `fn_closure_capture` |
+| ok | todo() where code is still to be written<br>Takes the type its place needs and panics "not implemented" if reached; `todo("why")` adds the text. nv check lists each one as a note with that type (code `hole`), and they are not errors. nv prove does not yet prove callers against the contract of a function whose body is todo(). | `fn_todo_hole` |
+| ok | requires and ensures, with `result`<br>Checked while the program runs; a broken clause panics and names it. nv build --release type-checks the clauses and runs none. In a `throws` function, ensures applies to a successful return. | `contract_requires_ensures` |
+| ok | old(e) in ensures<br>e is evaluated on entry, after the requires checks. An array is copied; a map or an instance of a class is a compile error (take old of the values needed). Not inside a lambda. | `contract_old` |
+| ok | old(e) in a loop invariant and in assert<br>The same value: what e was when the function was entered. | `contract_old_loop` |
+| ok | example clauses<br>`example f(2) == 4`, or a block whose last line is the condition. Type-checked in every build, run only by nv test, where a failed `==` reports what the left side was. A program does not run the examples of the library it uses; `nv test --std [module…]` runs them (153 in 14 of the 22 modules), and a unit test keeps them passing. | `contract_example` |
+| ok | assert p<br>A statement when a condition follows the word; `assert(p)` and `assert(p, "why")` are still the calls of std.test. | `contract_assert` |
+| ok | invariant and decreases on a while loop<br>The invariant is checked before each test of the condition, not after a break. The measure is an int. | `contract_loop_invariant` |
+| ok | invariant on a for loop, with seen and rest<br>Checked before each iteration, and after the loop unless it mentions the loop variable. With seen or rest the collection is first put in an array, and each check costs O(n). | `contract_loop_invariant` |
+| ok | invariant in a class, struct or record<br>Checked at the end of the constructor and on return from every `pub` method, `pub` setter and `pub` `[]=`; not assumed or checked on entry, and not after a getter or `[]`. | `contract_class_invariant` |
+| ok | requires in a class, struct or record<br>The precondition of the constructor: checked before the object exists, so over its parameters (naming a field is an error), and in a dependency too. A subclass checks its superclasses' as well. | `contract_constructor` |
+| ok | Clauses on properties, setters, subscripts<br>requires, ensures and example at the top of the body of a computed property (or of its `get` block), a setter (no example) and `fn []` / `fn []=`. They may be `pure`. | `contract_property_subscript` |
+| ok | Contracts on interface methods, inherited<br>Also from a method to what overrides it. The implementation must use the same parameter names. | `contract_interface` |
+| ok | requires and ensures under @extern<br>The function becomes the checks around the C call. Not on a generic @extern function. A release build does not type-check these clauses. | `contract_extern` |
+| ok | A claim at the top level: a law<br>Type-checked in every build, run only by nv test. | `claim_law` |
+| ok | pure fn<br>No input or output, no global that can change, no tasks, no unsafe, @c or @asm, and calls only to pure things; it may change what it made or was passed, `self` included. Declared, not inferred: a function written with `fn` is pure only when it says so, while a lambda, a constructor or a derived method is pure when its body is. `pure` on an @extern function is taken at its word. A method that replaces a pure one must be pure. The error names the effect and the call that leads to it (not-pure). | `pure_functions` |
+| ok | A top-level `let` array as a table<br>A pure function may read a top-level `let` of a number, a string, a record or an enum, and of an array of those (or of such arrays) that the whole program only reads in place: `T[i]`, `T.length`, `x ∈ T`, `for x in T`, `∑ x ∈ T`, a `let row = T[i]`, and get, first, last, contains, indexOf, slice, min, max. An array that is passed to a function, held by a `var`, a field or a lambda, or written to is an ordinary array, and the error says where that happens. No word marks a table. Not for an array declared in a compiled package, nor for maps. | `pure_tables` |
+| ok | model → T in a class<br>What an object is, for its contracts. Read only in ensures, invariant, assert, example and laws, never in requires or in code that runs; it must be pure. Stack, Queue and Set of std.collections state one, with their methods specified over it. Not in an interface. nv prove proves a pure method's body against the model. | `contract_model` |
+| ok | Which clauses run: --contracts<br>own (the default): all of them in the program's files, and only `requires` in the library and in installed packages, so a program does not pay for a library checking itself. all: everything (how the library is tested). none: nothing. On run, build, test. | unit test only |
+
+Every contract clause is left out of a release build, and the contract words are words only in their position. Not done: `break` and an early return leave a loop without a last check of its invariant; a function that yields takes no clauses; nothing checks that a condition is free of side effects.
+
+### Types
+
+| | Feature | Program |
+|---|---|---|
+| ok | Classes, methods, var fields, properties | `class_body_field_mutation` |
+| ok | static fn | `class_static_fn` |
+| ok | Subscripts: `fn [](i)` and `fn []=(i, value)` | `class_subscript` |
+| ok | Inheritance | `class_inheritance` |
+| ok | Delegation with `by`, override | `class_delegation` |
+| ok | Structs copy on assignment | `struct_copy_on_assign` |
+| ok | A struct is a value in the generated code ([ADR-008](decisions/ADR-008-structs-as-values.md)): its fields in registers when passed, returned and kept in a variable; a box only in an array, a field, a map, a captured variable or a generic value. One taken out of those is a copy; a field of one in an array or an object is changed there (`xs[0].x = 1.0`), also by a method. A field of a struct that a call or a map gave is the error struct-copy. | `struct_methods_by_value`, `struct_value_in_array` |
+| ok | A call through an interface or a base class is a test of the type and a direct call when the program has four types or fewer it can be; otherwise looked up by name | `class_dispatch_known_types` |
+| ok | Records | `record_eq` |
+| ok | Interfaces as parameter types | `iface_as_param` |
+| ok | Enums | `enum_match` |
+| ok | Extension methods | `ext_method` |
+| ok | override is required, and checked<br>A generic class cannot have static functions. | unit test only |
+
+### Pattern matching
+
+| | Feature | Program |
+|---|---|---|
+| ok | Ranges, wildcard, is | `match_int_range`, `match_is_test` |
+| ok | Sealed variants with any number of fields | `match_sealed_two_fields` |
+| ok | Statement arms | `match_statement_arm` |
+| ok | A match as the value of a let or an assignment, with statements after it; and `nv fmt` writes it back with its arms | `match_as_value` |
+| ok | Exhaustiveness for sealed classes, enums, bool, nullable and Result<br>Guards, or-patterns and nested patterns: not measured. | `match_exhaustive_error` |
+| ok | After a `nil:` arm a binding arm has the value; arms that are a value and `nil` join to `T?`<br>A subject that is a nullable of a nullable keeps its binding nullable after the `nil:` arm. | `opt_flow` |
+
+### Null safety
+
+| | Feature | Program |
+|---|---|---|
+| ok | T?, ??, if let, guard let, ?. | `null_guard_let`, `null_safe_navigation` |
+| ok | T? of a reference is the reference itself (no allocation); numbers, enums, nested nullables and type parameters keep nil apart | `null_reference_kinds` |
+| ok | A nullable number from a map, channel or sequence, taken apart at once, has no box | `null_number_taken` |
+| ok | `x ?? → v`, `?? return`, `?? break`, `?? continue`, `?? throw e`, on a `T?` and on a Result | `opt_flow` |
+| ok | `a ?▷ f(_)`: the pipe that passes nil by<br>At the precedence of `??`, so `a ?▷ f(_) ?? d` reads as it looks. A left side that is never nil is an error. | `opt_flow` |
+| ok | int?, float? and bool? from a function of the program, taken apart at once, have no box; nor has the `T?` of a generic function or method where T is such a type at the call<br>The function has a second entry (`name$into`) that writes the value to a local of the caller. Not for a method reached through an interface, a function of a compiled package, or a result that is kept as a `T?`: those are boxed as before. | `opt_flow`, `opt_generic_number` |
+
+### Errors
+
+| | Feature | Program |
+|---|---|---|
+| ok | Result, match on Ok / Err, ? | `result_propagate_ok`, `result_propagate_err` |
+| ok | throws and throw; no try / catch<br>`fn f() throws E → T` returns a Result\<T, E>; inside, `throw e` is Err(e). The caller uses match or ?. `try`, `catch` and `finally` are reserved and are one error (no-try-catch) that says so; `throw` in a function that cannot fail is throw-outside-throws. | `err_throws_match` |
+| ok | A Result that is dropped is a compile error<br>A call that gives a Result may not stand as a statement, in the last line of `main` included: `?`, `match`, a variable, or `_ = f()` to say the outcome does not matter (unused-result). | `result_must_be_used` |
+
+### Collections
+
+| | Feature | Program |
+|---|---|---|
+| ok | Arrays: literal, index, assignment, slices | `arr_element_assign`, `arr_slice` |
+| ok | Bounds checks of a counted loop that calls nothing are made once, in front of it | `arr_loop_bounds` |
+| ok | map with a lambda, comprehensions | `arr_map_lambda`, `arr_comprehension`, `arr_comprehension_halfopen` |
+| ok | A lambda written at the call of map, filter, reduce, forEach, any, all or count is a loop in place, not a call for each element; one passed by name, with a block body, a capture list, or that leaves (`?? →`, `e?`) is a closure as before | `arr_lambda_in_place` |
+| ok | An array of int, float, bool or char is memory the collector does not scan | `arr_lambda_in_place` |
+| ok | Matrix literals | `arr_matrix` |
+| ok | sort() in place and sorted(): ints by an in-place radix sort, the rest by merge sort | `arr_sort` |
+| ok | Maps | `map_literal_index` |
+| ok | A comprehension that builds a map, `[k: v for …]`, and a filter after each `for` of a comprehension | `coll_building` |
+| ok | pushAll, chunked, groupBy, minBy, maxBy; setAll, copy, mapValues on a map | `coll_building` |
+
+### Strings
+
+| | Feature | Program |
+|---|---|---|
+| ok | Concatenation, ==, length, methods | `str_upper`, `str_contains` |
+| ok | Closed slice s[i, j]<br>`{` in a string always starts interpolation. Write `\{` for a brace, or use a raw string. An empty `{}` is a parse error. | `str_slice_closed` |
+| ok | A quantifier in an interpolation, with a format after it: `"{∑ x ∈ xs: x:5}"`<br>A method named without its brackets in an interpolation or as an argument of print is the error method-not-called, with the fix. | `str_interp_quantifier` |
+
+### Mathematical notation
+
+| | Feature | Program |
+|---|---|---|
+| ok | ∑ ∏ ∀ ∃<br>Block-bodied quantifiers: not measured. | `math_quantifiers`, `conc_par` |
+| ok | A quantifier in parentheses, over an interval<br>`(∃ d ∈ [2, n[: p)` is a bool, not a one-element tuple. | `math_quantifier_paren` |
+| ok | ∀ as a statement: a claim<br>Panics with the first value for which the condition is false. As the last line of a function declared to return bool it is still the value. ∃ as a statement is not a claim. | `claim_forall_arbitrary` |
+| ok | arbitrary\<T>() and shrinking<br>100 values, or arbitrary\<T>(count: n), small ones first and the same on every run. T is int, float, bool, char, str, an enum, or an array, tuple or nullable of those; any other type is a compile error. Ints stay within ±100 and floats are eighths: the largest int, NaN and infinity are never tried. A claim written directly over arbitrary\<T>() reports the simplest counterexample found; over a variable holding such an array it reports the first. | `claim_forall_arbitrary` |
+
+### Generics
+
+| | Feature | Program |
+|---|---|---|
+| ok | Generic functions and classes | `gen_fn_int`, `gen_fn_str`, `gen_class` |
+
+### Annotations
+
+| | Feature | Program |
+|---|---|---|
+| ok | @derive Show, Eq, Compare, Hash, Copy | `derive_show`, `derive_copy_with` |
+| ok | @newtype | `derive_newtype` |
+| ok | @builder, @lazy, @config<br>@config generates `T.configLoad() → Result<T, str>` in the compiler, reading environment variables; it is to move to a library ([roadmap](roadmap.md)). | unit test only |
+| ERROR | An annotation the compiler does not know<br>unknown-annotation, with the nearest name as a fix; also an argument that @extern, @include or @test does not take. There are no annotations of a program's own. | unit test only |
+| - | @if conditional compilation: accepted, not measured |  |
+
+### Lazy sequences
+
+| | Feature | Program |
+|---|---|---|
+| ok | yield in a Sequence function<br>A function that yields is a state machine (an LLVM coroutine with its frame on the collected heap): no thread, some 5 ns an element. `yield` must stand in the function itself, not in a lambda inside it, and such a function takes no requires or ensures. A sequence is used once. | `seq_yield` |
+| ok | map, flatMap, filter, take, drop, takeWhile, dropWhile, zip, enumerate, chunked on a sequence, each lazy; lazy() on an array; next, first, toArray, forEach, reduce, find, any, all, count; a class with `next() → T?` in a for | `seq_combinators` |
+| ok | The lines and the bytes of a file as sequences: fileLines(path), File.lines(), File.chunks(size), File.readBytes(count)<br>A sequence over a file that is left before its end keeps the file open. | `lib_file_stream` |
+
+Any other array method on a sequence (sum, sorted, join, …) is the array's, on toArray().
+
+### Concurrency
+
+| | Feature | Program |
+|---|---|---|
+| ok | spawn f(x) and spawn blocks, Task\<T>, wait | `conc_spawn_task` |
+| ok | parallel scopes | `conc_parallel_scope` |
+| ok | par on for, comprehensions and quantifiers | `conc_par` |
+| ok | Channels, iteration until closed | `conc_channel` |
+| ok | select with after and default | `conc_select` |
+| ok | from, after, default as names<br>Words only in the arms of a select; names anywhere else. | `syntax_select_words` |
+| ok | Mutex, WaitGroup | `conc_mutex_waitgroup` |
+
+`spawn f(x)` passes the values its arguments have at the spawn. A spawned block may not capture a `var`; it takes `[copy name]`. `par` on a comprehension takes one generator and no filter.
+
+### Below the language
+
+| | Feature | Program |
+|---|---|---|
+| ok | @extern to C functions | `low_unsafe_ptr` |
+| ok | @asm with {name} operands, {ret}, clobbers | `low_asm_operands` |
+| ok | unsafe, ptr\<T>, pointer indexing and casts | `low_unsafe_ptr` |
+| ok | SIMD vectors f64x2/4/8, i64x2/4/8 | `low_simd_vectors` |
+| ok | @c and @cpp blocks<br>A block takes int, float, bool, char, str, ptr\<T>, [int] and [float] variables; other types are a compile error at the block. | `low_c_block` |
+| ok | @include of a C header, @extern(lib:) | `low_c_include` |
+| ok | nv build -g: lines, variables, types (DWARF) | unit test only |
+| ok | nv debug: lldb showing values as written | unit test only |
+| ERROR | @extern(cxx:), @CLayout<br>Not to be built ([ADR-012](decisions/ADR-012-language-choices.md)). The errors no-cxx-extern and no-c-layout say to use a @cpp block, and to pass fields to an @c block. | unit test only |
+
+A SIMD vector cannot be stored in an array, a field or a captured variable.
+
+With -g a debugger sees locals, parameters, self and top-level bindings under their Nordvest type names. nv debug opens lldb with nv_lldb.py loaded, which shows strings from memory and asks the runtime (nv_debug_describe) for everything else, so a program's own toString runs when its objects are shown; arrays list their elements. Measured with Apple lldb on macOS arm64 only, and through lldb-dap, where a breakpoint set in a .nv file stops and the variables come back. Not done: variables inside lambdas and spawned blocks (those functions have no debug information at all), lexical scopes, the fields a subclass or variant adds when the variable has the base type, a value whose type is a class's type parameter (shown as a raw word; a function's is shown properly), expressions in Nordvest syntax (lldb takes C), gdb pretty-printers, CodeView for Windows debuggers.
+
+### On a graphics processor
+
+[ADR-007](decisions/ADR-007-gpu-expressions.md) is the design.
+
+| | Feature | Program |
+|---|---|---|
+| ok | [e for i ∈ [a, b[ gpu], one interval or two | `gpu_map` |
+| ok | ∑ ∏ ∀ ∃ over an interval with gpu | `gpu_reduce` |
+| ok | Buffer\<f32>, Buffer\<i32>: new, from, [], toArray | `gpu_buffer` |
+| ok | A kernel reading Buffers at any index | `gpu_stencil` |
+| ok | Buffer\<f32x4>, vectors and ∑ inside a kernel | `gpu_vectors` |
+| ok | Index, division, i32 and assert as panics | `gpu_checks` |
+| ok | Structs of numbers made, passed, returned, changed | `gpu_structs` |
+| ok | & \| ⊕ << >> in a kernel | unit test only |
+| ERROR | @gpu on a function, with a fix | unit test only |
+
+Each program prints the same on the device and with NV_GPU=off, which runs the kernels on all cores, as they run where there is no Metal. A `float` in a kernel has 32 bits. A kernel may call functions of the program that hold to its rules (numbers, bools, vectors, structs of numbers, if, loops, Buffers); it may not be recursive or generic, and reads no array, string or object: the error `gpu` names what it met. --checked does not reach into a kernel. Measured on an M2 Pro against C on ten cores: 22 times faster (gpu_mandelbrot), 6 times (gpu_nbody), 1.4 times (gpu_heat), and 50 times slower on a 64 x 64 grid (gpu_small): starting a kernel costs 0.2 ms. On Linux the kernels run on the CPU. Not tried in a compiled package.
+
+### Modules
+
+| | Feature | Program |
+|---|---|---|
+| ok | import of a file next to the program | `mod_import_file` |
+| ok | pub, pub(pkg) and file-private, for functions, types, fields and methods<br>A name is the file's own declaration, then one of a file it imports, then the library's: two files may each have a helper of one name; a name that two imports give is the error ambiguous-name, and `module.name` says which; a file does not see what it does not import. A package is the files under one nv.pkg, and pub(pkg) reaches all of them; where there is no nv.pkg it is the files of one directory. | unit test only |
+
+## Runtime and library
+
+The runtime is C11 in `compiler/src/main/resources/nv/runtime/`, built once per compiler build into a cache directory and linked into each program; a program carries the runtime functions it reaches and no others. [Runtime](runtime.md) describes it.
+
+### Memory
+
+A conservative, non-moving mark-and-sweep collector reclaims what is no longer reachable, cycles included ([ADR-004](decisions/ADR-004-garbage-collection.md)). `NV_GC=off`, `NV_GC=stress` and `NV_GC_STATS=1` control a running program.
+
+| | Feature | Program |
+|---|---|---|
+| ok | Garbage and cycles are reclaimed | `mem_collect_churn` |
+| ok | Tasks allocate while others are collected | `mem_collect_tasks` |
+| ok | Tasks, channels and sequences are finalised | CollectorTest |
+| - | Weak references that become nil<br>`weak` and `unowned` are ordinary references. |  |
+| - | Memory from malloc in C code is not scanned |  |
+
+### Library
+
+Library modules are Nordvest source in stdlib/std/, shipped inside the compiler and loaded on `import std.x` or on first use of one of their names.
+
+| | |
+|---|---|
+| Modules | core, string, math, collections, iter, fmt, io, fs, process, time, rand, hash, json, regex, log, test, concurrent, encoding, bytes, stats, csv, crypto |
+| Classes | File, Path, Duration, Instant, Regex, Match, Json, Logger, Env, Stack, Queue, Set, BitSet, Mutex, WaitGroup, Base64, Base32, Hex, Percent, Utf8, Utf16, Bytes, ByteReader, Csv, CsvReader, CsvWriter, CsvTable, Histogram, Ed25519 |
+
+| | Feature | Program |
+|---|---|---|
+| ok | std.encoding<br>Base64 (both alphabets), Base32, hex, percent-encoding, UTF-8 and UTF-16. A byte is an int in [0, 255] and binary data a [int]; encoders require that, decoders return a Result. | `lib_encoding` |
+| ok | std.bytes<br>Bytes: a buffer that grows, with integers of 1 to 8 bytes in either byte order, slices and search. ByteReader reads one from the front and gives nil when too few bytes are left. | `lib_bytes` |
+| ok | std.stats<br>mean, median, percentile, variance and stddev (sample and population), covariance, correlation, histogram, over [float]. Too little data is a broken `requires`. | `lib_stats` |
+| ok | std.crypto<br>Ed25519.verify(key, message, signature) and verifyBytes: is this what the holder of the key signed (RFC 8032; key and signature in Base64). Verification only. sha512 in std.hash. Held against the JDK's Ed25519 and SHA-512 by the unit tests. | `lib_crypto` |
+| ok | std.csv<br>RFC 4180: quoted fields with separators, quotes and line breaks; a separator of choice; a table with a header row; a reader and a writer a row at a time. Text in memory only, not a file stream. | `lib_csv` |
+| ok | std.fs: a file as bytes<br>readBytes(path) and Path(p).readBytes() give Bytes?, nil when the file cannot be opened; writeBytes(path, bytes) and Path(p).writeBytes(bytes) say whether the file was written. The whole file at once, and a Bytes holds a word for each byte, so a file takes eight times its size in memory. | `lib_file_bytes` |
+
+`encoding`, `bytes`, `stats` and `csv` are written in Nordvest with no runtime code of their own. `lib_file_path` and `lib_regex_json` exercise File, Path, Regex and Json, and `lib_bitset` exercises BitSet; `lib_autoload` uses library classes with no import. The rest is covered by the `*RuntimeTest` unit tests and by the examples.
+
+Planned and not written ([roadmap](roadmap.md)); importing one is the compile error `unknown-module`, which says so: archive, bignum, debug, html, mime, net, signal, sql, template, toml, unicode, xml.
+
+## Tools
+
+[The toolchain](toolchain.md) describes each command; the rows here say what was measured and what is missing.
+
+| | Feature | Program |
+|---|---|---|
+| ok | nv run, nv build (-o, --release, -g, --emit-llvm, --contracts, --checked), nv clean<br>A program carries the runtime functions it reaches and no others (the linker's -dead_strip on macOS; sections and --gc-sections on Linux): a program that prints a line is 52 KB on macOS arm64. A build with -g keeps the whole runtime, since the debugger calls into it. |  |
+| ok | nv fmt (--check, --stdout, --ascii)<br>Keeps comments. Formatting every conformance program and example gives text that parses, is unchanged by a second formatting, and prints the same. A file with a syntax error is left untouched. Blank lines are normalised, not preserved. `var` on a constructor parameter is dropped. With --ascii no symbol is left outside strings and comments, and the result reads back as the same program (every conformance program and example, in the tests). |  |
+| ok | nv test: runs @test functions, examples and laws; compile-checks other files; TAP output<br>nv test --std [module…] does the same for the library's modules, each as a program's own file, so that all its clauses run. A false claim or a broken contract fails the test it happens in. std.test has panicMessage(body) and assertPanics(body). |  |
+| ok | An installed nv<br>`./gradlew :tools:release` writes nv-\<version>.tar.gz and .zip: nv.jar with the launchers `nv` and `nv.cmd` beside it. The script unpacks the archive elsewhere and compiles and runs a program outside the checkout; CI runs it on macOS and Linux, and a tag v\<version> publishes the archives, the VS Code extension and SHA256SUMS as a release, which tools/sign-release.sh then signs. `nv.cmd` has not been run. | tests/install/run.sh |
+| ok | Packages: nv.pkg, sources in src/, dependencies by path and from git, nv.lock, nv.local, `nv = "…"` and `@since`<br>The script builds three packages that depend on each other by path and from local git repositories. Used outside this repository by flate (inflate, zlib, Adler-32), pdf (the text of PDF files), which depends on it, and the program pdftext; each with tests, and flate and pdf with contracts that `nv prove` proves. Not there: `@deprecated`. | tests/packages/run.sh |
+| ok | Compiled packages: `nv pkg dist`, interface files, a signed zip, a dependency by `url`<br>The program of tests/packages (one of every construct: generics, sealed classes, enums, structs, records, properties with setters, subscripts, statics, extensions, delegation, interfaces with default methods implemented by the program, generators, globals, closures) prints the same against the compiled package as against the source, also with --release and with NV_GC=stress, and with the package it depends on compiled or from source. On macOS, and on Linux in CI. The per-target code files other than this machine's are compiled for their machines and not linked. Fetching is tested against local servers, and against GitHub (a public release) only by hand. [Known limits](#known-limits) has what is not there. | tests/packages/run.sh |
+| ok | nv outline \<path>… [--pub] [--json]<br>The declarations of a file or directory without their bodies: each as written on one line, with its line, its requires, ensures and example clauses, a class's model and invariants, and the first paragraph of its doc comment. A file with syntax errors gives what parsed. | unit test only |
+| ok | nv api [module \| symbol] [--search w] [--json]<br>The library from the source packed in the compiler. No argument: the modules, a line each. A module: its doc comment, which opens with a table of tasks, and a line for each public declaration and member. A symbol (`Path.readText`, `fs.Path`, `readText`): its doc comment, clauses, and its members with theirs. --search looks in names, summaries and `aka:` fields. Not shown: whether nv prove proved or trusts a contract. | unit test only |
+| ok | nv example [program \| words]<br>The conformance programs, packed in the compiler with what each prints. No argument: the rows of this page that name a program, then the programs no row names under their opening comment. Words find rows by their text; more than three programs are listed, not printed. | unit test only |
+| ok | nv doc --check \<path>… \| --std [module…]<br>What the doc comments of public declarations lack: a summary; `nil:` on a function that returns T?, `Err:` on one that returns a Result or throws; a `see:` that names nothing; `@param` and `@return`. Exit status 1 when there is any. The 22 library modules pass, and a test keeps it so. The format: a summary, any paragraphs, then the fields nil, Err, panics, aka, see, each of which may run over lines (DocComment in doc/Outline.kt). `see:` is resolved by name only. | unit test only |
+| ok | nv doc [path] [--html]<br>Writes docs/api.md from the same outline. A doc comment reaches the syntax tree only as the first thing in a file: anywhere else the lexer keeps it with the comments, which is where the outline reads it. |  |
+| ok | nv check \<path>… [--json]<br>Compiles without linking; a directory means every .nv file under it. Exit status 1 when there are errors. The JSON form gives each error its code, message, file, span (start and end; the end is not included), for a type mismatch the expected and found types, and its fixes as text edits. The format is described on CheckReport.toJson. There are no warnings. The one note is `hole`, for a todo(), with the type its place needs. Fixes exist for: `**`, `a..b` and `a..<b` between two names or numbers, `x in xs` likewise, `and` `or`, `def`, `elif`, `let mut`, `const`, `++` `--`, a `:` after a condition, `async`, `await`, `go`, an empty `{}` in a string, `a // b`, `null` `None` `True` `False` `this`, and an undefined name with a near one in scope. Not for the ternary, braces, a body on the `fn` line, or members. | unit test only |
+| ok | nv prove \<file> [--emit] [--assumptions] [--json]<br>Covered: int, bool, str (little), arrays, nullables, tuples, structs and records with pure methods, sealed classes, enums, match, while (needs `decreases`) and for loops with invariants, `seen`, an early return in a for loop, calls between contracts, recursion (as a theorem by induction on the function), `throws`, quantifiers, laws over arbitrary\<T>(); a local object of a class with a `model`; a class of the file that states a `model`, proved from its body, with properties, setters and subscripts as methods and fields that are arrays and maps (has, m[k] = v, remove, keys, len). On stdlib/std/collections.nv: 20 proved (every method of Stack, Queue and Set, and listAppend, listMap, listFilter, listFold), 4 skipped, no hints. On stdlib/std/bytes.nv: 7 proved (a new Bytes, isEmpty, get, set, append, appendAll, toArray, each with the invariant that every element is a byte). On stdlib/std/encoding.nv: isBytes. Not covered, reported as skipped: float, maps beyond those operations, strings beyond length and `+`, classes without a model, a method that is not pure, calls another method of its class or throws, a class that inherits fields, a function that changes what it was passed, a second name for an array or map that can be changed, a return inside a while loop, nested loops with a return, mutual recursion, closures that capture a variable they change, bit operations, comprehensions, the methods of a sequence, `?▷`. A program that uses a library class takes its contract on trust: the proof is made by nv prove on the library's file. 37 tests in LeanProofTest; the 16 programs of tests/proofs/cases that compile, and std.collections, are proved by Lean in the build when it is installed. [Contracts and proofs](proofs.md) says what a proof means. | unit test only |
+| ok | nv explain [code]<br>91 codes, short names such as type-mismatch. Each has a paragraph; 57 have a program with the error and the program put right, and both are compiled by ErrorCodeTest. An error raised with a message alone gets its code from the message (ErrorCodes.of); one that matches no pattern is `other`, and no message of the elaborator is (ErrorCodeCoverageTest). | unit test only |
+| ok | nv guide<br>A reference of about 610 lines, opening with the commands that answer questions and what differs from other languages. GuideTest compiles and runs its twelve programs and compares what they print with the output shown under each. It is written by hand, not generated from this page. | unit test only |
+| ok | nv lsp: diagnostics, hover, definition, references, completion, formatting, quick fixes, code lenses, document and workspace symbols, semantic tokens<br>The server is the protocol only; the answers are those of LanguageService in the compiler, which the IntelliJ plugin calls in process. References and definition stay inside the open file and the files it imports; there is no workspace index of uses. | unit test only |
+| - | nv lsp: rename, inlay hints |  |
+
+### Editors
+
+| | Feature | Tests |
+|---|---|---|
+| ok | IntelliJ plugin (ide/nv-intellij): colouring, symbol input, errors with quick fixes, hover, go to declaration, usages in the file, completion, formatting, structure view, symbol index, an inspection, run configurations, a debugger through lldb-dap<br>Not all of it has been tried by hand in a window; the debugger has been run in the headless test only. | 26 in a headless IDE |
+| ok | Visual Studio Code extension (ide/nv-vscode): the same from `nv lsp`, with Run, Debug and Run tests, and a debugger through lldb-dap<br>Little used by hand in a window, and not published. | `npm test`; 8 in a real editor |
+| - | Both: rename, usages across files, inlay hints, debugging `nv test`, watches and conditions in Nordvest syntax (lldb takes C), keyboard input to the debugged program |  |
+
+## Diagnostics
+
+What the compiler and a running program say about a mistake (ADR-006). Compile errors are checked by DiagnosticsTest, panics by PanicTraceTest; a program that is rejected or panics cannot be a conformance program, which must exit with 0.
+
+| | Feature | Program |
+|---|---|---|
+| ok | One error for one mistake<br>The first error on a line is the one reported. A statement that does not parse gives up its line and the block under it; a block whose first line failed does not take the statements after it. Messages name what is in the source (`}`, "end of line"), never a token kind. | unit test only |
+| ok | Type errors beside syntax errors<br>A file with syntax errors is still checked. Statements on the lines reported are left out; a variable declared on one, or by a statement that failed to type-check, is not reported again where it is used. A return that fails to type-check is still a return. Errors come in the order of the lines. | unit test only |
+| ok | The Nordvest form of a foreign idiom<br>`c ? a : b`, `a..b`, `async`, `await`, `go`, `x in xs`, `and` `or` `not`, `def` `func` `function` `fun`, `elif`, `let mut`, `const` `val`, `**`, `++` `--`, `:` after a condition, `{ }` around a block, a body on the `fn` line, an empty `{}` in a string, `null` `None` `True` `False` `this`. `x = a // 2` and `x = a // n` are errors: a comment holding only a number or a name used in the file, at most one space after an operand, on a line with `=`, `→`, `return`, `if` or `while`. Anything else after `//` is a comment, so `f(a // 2)` on a line without those is still not caught. | unit test only |
+| ok | Did you mean, for members<br>Fields, properties and methods of a class, and the methods of str, arrays, maps, int, float, char, Result, sequences, channels and tasks (from lists kept beside them in ElabCall.kt). When nothing is close by spelling, the `aka:` fields of the library's doc comments are asked: `p.slurp()` on a Path points to readText, `getenv(…)` to env. | unit test only |
+| ok | Calls name the signature<br>A missing, extra or unknown argument shows the signature, with a constructor under its class name; a mismatched argument names its parameter. | unit test only |
+| ok | A panic says where<br>`  at name (file:line)` for each call in progress, innermost first; a method with its class; a lambda at the line it is written on; a run of one call (recursion) as one line with a count; 24 lines at most. A broken `requires` is at its clause. Each function keeps a frame on its stack and stores the line before each statement. nv build --release leaves this out and a panic there prints its message alone. Not in the trace: the calls that led to a spawned task or a generator, which start a stack of their own. A panic caught by a test or by panicMessage keeps only its message. | unit test only |
+| ok | A lexical error has its place in the span | unit test only |
+
+## Platforms
+
+| Platform | Status |
+|---|---|
+| macOS arm64 | Developed and measured here: every conformance program, unit test and example. `gpu` expressions run on the graphics processor through Metal. |
+| Linux x86_64 | In CI (Ubuntu): the conformance programs, the installed archive and the packages, with the kernels of the `gpu_` programs on the CPU. Not yet run there: `gpu_structs`, `struct_value_in_array`, `struct_methods_by_value`, `arr_lambda_in_place`, `opt_generic_number`, `class_dispatch_known_types`. |
+| Linux arm64 | Measured in a container (Ubuntu, Clang 21), last on 2026-12-21: the 136 conformance programs of that day pass, and the collector under `NV_GC=stress` with several tasks. Not run there: the `gpu_` programs, `yield` as a coroutine, and the programs added since (`seq_combinators`, `coll_building`, `opt_flow`, `str_interp_quantifier`, `lib_file_stream`, and those listed for x86_64). |
+| Windows | Deferred ([ADR-011](decisions/ADR-011-windows-deferred.md)). The runtime, `nv_platform_win32.c` included, compiles for x86_64 with the MinGW headers. No program has been linked or run there, and the collector's way of suspending threads there has never executed. |
+
+A function that yields is an LLVM coroutine, and the IR ends it with the two-argument `llvm.coro.end` of LLVM 15 to 17, which a newer LLVM upgrades as it reads. It has run with Apple Clang 21 and with the Clang of CI's Ubuntu; no Clang known to be between 15 and 17 has compiled it.
+
+## Known limits
+
+What is known not to work, or to work slowly, and is not waiting to be mended: each is taken up when a program needs it. Work that is planned is in the [roadmap](roadmap.md).
+
+### Language
+
+- A one-line body `fn f() → T → expr` does not parse; the body goes on the next line.
+- A comparison is not chained: `0 ≤ i < n` is the error chained-comparison, which says to write `0 ≤ i ∧ i < n` or `i ∈ [0, n[`.
+- `guard` takes only `let`; `guard cond else` is an error that says to write `if`.
+- `if let (w, h) = pair()` is a syntax error: a nullable tuple is bound to a name and taken apart below.
+- `then` and the other reserved words cannot be member names (`a.then(b)`).
+- `x?` in a function that returns no Result panics with the error's message instead of being refused.
+- A function that yields takes no `requires` or `ensures`; a checked function returns the sequence of a private one, as `File.chunks` in std.io does.
+- A filter does not end an endless sequence: `for n in naturals() if n < 9` never returns, where `take` or `takeWhile` was meant.
+- A sequence over a file that is left before its end keeps the file open until the program ends: nothing runs when a sequence is dropped.
+- `xs.pop()` on an empty array panics, and there is no form that gives `T?`.
+- A class of a compiled package cannot be extended (closed-class), and a function that a compiled package adds to a type with `extend` cannot be passed as a value.
+- In an `@c` block a variable of the program is a macro, so a C struct with a field of the same name fails in Clang with errors that do not say why; `nv explain no-c-layout` says to choose other names.
+
+### Performance
+
+- An array of structs is an array of boxes ([ADR-008](decisions/ADR-008-structs-as-values.md)): `xs[i].x = 5.0` makes a new box where a C array has one store. A loop that changes several fields of each element should take the struct out, change it and store it back.
+- A chain of map and filter builds an array at each step; `xs.lazy()` builds none but calls a closure for each element. The steps of a chain are not joined into one loop.
+- A loop that calls a function, even a small pure one of the same file, keeps its bounds checks and is not vectorised.
+- A string interpolation makes a string for each part and one for each join; `m[k] = (m[k] ?? 0) + 1` hashes the key twice; a string does not keep its hash.
+- Pushing in a loop is slower than a C loop that Clang vectorises: an array's length is in memory, so each push waits for the store of the one before.
+- There is no build that is optimised and keeps `requires`: `--release` drops every check.
+
+### GPU
+
+- `gpu` has one back end, Metal. Elsewhere the kernels run on the CPU, where the twin of a kernel is slower than the same loop in C when Clang would vectorise the C (gpu_heat: 2.5 times): each read of a Buffer notes a bad index instead of branching, and a thread is started per core for each expression.
+- Apple's Metal compiler dies on a loop of whole numbers that it can replace by a closed form needing more than 64 bits. A reduction's own loop is written so that it cannot be folded, and a kernel that Metal refuses for any reason runs on the CPU with one line on stderr; a loop of that kind inside a function that a kernel calls can still meet it.
+- A kernel that runs for seconds can be stopped by the system; the panic says "did not finish". Nothing splits a long kernel.
+- `int` in a kernel has 64 bits, which a graphics processor computes slowly, `÷` and `%` most of all; there is no `i32` to compute with, only to store.
+- `sin`, `cos` and `pow` differ in the last digit between Metal and the C library, so a chaotic computation gives pictures that look alike and are not the same bytes on the device and with NV_GPU=off.
+- A kernel cannot capture a vector (`f64x4`) of the enclosing function. Structs in kernels have no vector fields; a struct may not come into a kernel from outside, nor be a Buffer's element. A function cannot give `[f64x4]`.
+- A kernel in a compiled package has not been tried.
+
+### Tools
+
+- `nv fmt` changes more of a hand-written file than it should: it removes the empty line between a class's first line and its first member and between groups of members, puts a wrapped array literal back on one line however long, and sets every comment after code two spaces from the code. Blank lines are normalised, not preserved.
+- `nv prove` skips a function that shifts bits, and one written with a comprehension, the methods of a sequence or `?▷`, which have no model in Lean.
+- Debug information: no variables inside lambdas and spawned blocks (those functions have none at all), no lexical scopes, not the fields a subclass or variant adds when the variable has the base type, a value whose type is a class's type parameter shown as a raw word, no gdb pretty-printers, no CodeView. Measured with Apple lldb on macOS arm64 only.
+- A panic trace does not hold the calls that led to a spawned task or a generator, and a build of a compiled package names no function of the package in one.
+- Compiled packages: C in a package travels as source, so `@include` of a header of the package's own is not found by the client's build; `@if(release)` in a package is decided when the vendor builds, and the interface is the host's variant of the source; a program's test build does not run the package's examples; no registry, no version ranges for a zip, no revoking of keys; fetching from a private GitHub release is written to GitHub's documentation and not tried.
+- std.hash has `crc32(s: str)` and nothing for bytes; `assertTrue` takes no message.

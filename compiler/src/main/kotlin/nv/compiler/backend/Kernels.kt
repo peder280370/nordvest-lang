@@ -451,7 +451,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                 append("        nv_int nv_lo = nv_g * NV_GROUP, nv_hi = nv_lo + NV_GROUP < $n ? nv_lo + NV_GROUP : $n, nv_one = $one;\n")
                 append("        $acc nv_acc = $init;\n")
                 // Metal's compiler fails on a sum of whole numbers that it can work out without the loop, since the
-                // closed form wants more than 64 bits (PLAN.txt F28). So the index passes through a value it cannot
+                // closed form wants more than 64 bits (docs/status.md, known limits). So the index passes through a value it cannot
                 // know: the second range, which a reduction does not have and the runtime sets to 1.
                 append("        for (int nv_k = 0; nv_k < (int)(nv_hi - nv_lo); nv_k++) {\n")
                 val t = elemCall("(($i0 + nv_lo + (nv_int)nv_k) ^ (nv_one - 1))", "")

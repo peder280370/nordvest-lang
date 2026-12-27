@@ -1850,7 +1850,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     }
 
     /**
-     * `try`, `catch` and `finally` are reserved and mean nothing (PLAN.txt D1). The whole construct is
+     * `try`, `catch` and `finally` are reserved and mean nothing (ADR-012). The whole construct is
      * read, so that it is one error, and none of it reaches the tree.
      */
     private fun parseTryCatchStmt(): Stmt {

@@ -61,25 +61,25 @@ Four rules, in the order they pay.
    every public declaration and `nil:` or `Err:` where the type says a function can fail,
    and a test holds the library to it.
 4. **No mistake passes in silence.** A dropped `Result` is an error. There is one error
-   model: `Result` with `?` and `match`, and panics; no `try` / `catch` (PLAN.txt D1).
-   Every symbol has an ASCII spelling that `nv fmt` turns into the symbol (D17).
-   `todo()` lets a design be checked before it is implemented (D18).
+   model: `Result` with `?` and `match`, and panics; no `try` / `catch` ([ADR-012](ADR-012-language-choices.md)).
+   Every symbol has an ASCII spelling that `nv fmt` turns into the symbol.
+   `todo()` lets a design be checked before it is implemented.
 
 Decided against, because each would trade an error that explains itself for a silent
 mistake:
 
 - **Accepting `a..b`.** It includes `b` in Kotlin and Ruby and leaves it out in Rust and
   in Python's `range`, so either reading is off by one for half of those who write it.
-  It stays an error that names both interval forms (D5).
+  It stays an error that names both interval forms.
 - **`{}` in a string as text.** `print("value {}", x)` would compile and print
-  `value {}` (D10).
+  `value {}`.
 - **Removing the Unicode operators.** No evidence was found that a handful of symbols
   hurts; they are the language's identity, and each can be typed in ASCII.
 
 ## Consequences
 
 - A new kind of error needs a code, a pattern and an explanation (`Diagnostics.kt`); a
-  new language feature needs a conformance program, a row in `IMPL.txt` that names it
+  new language feature needs a conformance program, a row in `docs/status.md` that names it
   (which `nv example` reads) and a place in the guide; a new library function needs a
   doc comment that passes the lint. `CLAUDE.md` says where each lives.
 - `try`, `catch`, `finally`, and words such as `forall` and `div` in the places they are
@@ -93,7 +93,7 @@ mistake:
   examples of a program's own files, and a library module is not a program.
 - `nv api` saying whether `nv prove` proved a contract or trusts it; `nv prove` proving
   callers against the contract of a function whose body is `todo()`; an unproved
-  contract reported at the one clause that failed (PLAN.txt M10).
+  contract reported at the one clause that failed (the [roadmap](../roadmap.md)).
 - Doc comments are read by the tools from the comments in front of a declaration
   (`doc/Outline.kt`); the parser does not attach them. Hover, `nv api`, `nv doc` and
   "did you mean" all go through the outline, so nothing waits for this.

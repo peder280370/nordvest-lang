@@ -34,7 +34,7 @@ object Versions {
 data class PackageProblem(val file: String, val line: Int, val message: String)
 
 /**
- * A package: a directory with an `nv.pkg` in it, and the files under it (PLAN.txt D21). The file
+ * A package: a directory with an `nv.pkg` in it, and the files under it (ADR-009). The file
  * holds keys and values and nothing else:
  *
  *     name = "pdftext"
@@ -69,7 +69,7 @@ class Package(val root: File, val name: String, val version: String, val entry: 
     val file: File get() = File(root, FILE)
 
     /**
-     * A package that came without its source (PLAN.txt M13): `interface/` holds its public
+     * A package that came without its source (ADR-010): `interface/` holds its public
      * declarations without bodies, a `.nvi` file for each module, and `code/` what they were
      * compiled to. Everywhere else it is a package like any other.
      */
@@ -508,7 +508,7 @@ data class Locked(val name: String, val version: String, val path: String? = nul
 
 /**
  * `nv.lock`, beside the nv.pkg of the package that is built: a line for every package of the
- * build (PLAN.txt D21). Minimal version selection chooses the versions; the file records what
+ * build (ADR-009). Minimal version selection chooses the versions; the file records what
  * was chosen, with the commit and the hash of the files, so that a tag that moves is noticed
  * and the whole list can be read in one place. Written by `nv pkg install`, never by hand.
  */
@@ -535,7 +535,7 @@ object Lock {
 
 /**
  * `nv.local`, beside the nv.pkg of the package that is built: checkouts to build from in place
- * of what the nv.pkg files of the build name (PLAN.txt D31).
+ * of what the nv.pkg files of the build name (ADR-009).
  *
  *     flate = { path = "../flate" }
  *

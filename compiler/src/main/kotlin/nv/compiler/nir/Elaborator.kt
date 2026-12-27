@@ -182,7 +182,7 @@ class Elaborator(
      * The package and module that a file is, as the symbols of its declarations carry it:
      * `pdf.parser`, `std.bytes`; for a file in no package, its own name. A symbol must be the
      * same whatever program the file is compiled into, since a package can be compiled by
-     * itself and linked (PLAN.txt M13).
+     * itself and linked (ADR-010).
      */
     internal fun scopeOf(file: String): String = scopes.getOrPut(file) {
         val f = java.io.File(file)
@@ -480,7 +480,7 @@ class Elaborator(
             val n = if (imp.name.text.startsWith("std.")) imp.name.text else canonicalModule(imp.name.text, file.sourcePath)
             val short = n.removePrefix("std.")
             if (n.startsWith("std.") && short in PLANNED_MODULES) {
-                if (!library) errors += Diagnostic("std.$short is not available yet: the module is planned and not implemented (PLAN.txt, M11)", imp.span, file.sourcePath)
+                if (!library) errors += Diagnostic("std.$short is not available yet: the module is planned and not implemented (docs/roadmap.md)", imp.span, file.sourcePath)
                 continue
             }
             if (!n.startsWith("std.")) refuseImport(n, file.sourcePath)?.let { why ->
@@ -506,7 +506,7 @@ class Elaborator(
             if (!library && classes[name]?.let { fileOf[it] == currentFile } == true) err("type '$name' is declared twice", d.span)
             val ci = ClassInfo(name, kind, tps.map { it.name }, d).also { it.home = scopeOf(currentFile); it.external = compiledFile(currentFile) }
             ci.annotations = anns
-            // Parked for good (PLAN.txt D29): every object has a header, and nothing in the program is laid out as C would lay it out.
+            // Parked for good (ADR-012): every object has a header, and nothing in the program is laid out as C would lay it out.
             anns.firstOrNull { it.name == "CLayout" }?.let {
                 throw ElabError("there is no @CLayout: '$name' is not laid out as C lays out a struct. Pass its fields to an `@c` block as separate variables and build the C struct there",
                     it.span, code = "no-c-layout")
@@ -634,7 +634,7 @@ class Elaborator(
         f.isSequence = rt.head() is TSeq
         for (a in anns) when (a.name) {
             "extern" -> {
-                // Parked for good (PLAN.txt D29): a mangled name says nothing of overloads, templates or `this`, and a @cpp block has them all.
+                // Parked for good (ADR-012): a mangled name says nothing of overloads, templates or `this`, and a @cpp block has them all.
                 a.args.firstOrNull { it.name == "cxx" }?.let {
                     throw ElabError("there is no @extern(cxx: …): a C++ function is not declared by its name. Give '$name' a body with a `@cpp` block that calls it, and the C++ compiler finds the name, the overload and the template",
                         a.span, code = "no-cxx-extern")
@@ -1254,7 +1254,7 @@ class Elaborator(
         val LIBRARY_TYPES = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Functions that live in library modules and are loaded on first use. */
         val LIBRARY_NAMES = java.util.concurrent.ConcurrentHashMap<String, String>()
-        /** Library modules that are planned (PLAN.txt, M11) and do not exist yet: importing one says so. */
+        /** Library modules that are planned (docs/roadmap.md) and do not exist yet: importing one says so. */
         val PLANNED_MODULES = setOf("archive", "bignum", "debug", "html", "mime", "net",
             "signal", "sql", "template", "toml", "unicode", "xml")
         val STD_MODULES = listOf(

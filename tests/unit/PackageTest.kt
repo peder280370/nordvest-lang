@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
 
-/** Packages: a directory with an nv.pkg, what its files can import, and what they can see (PLAN.txt M12). */
+/** Packages: a directory with an nv.pkg, what its files can import, and what they can see (ADR-009). */
 class PackageTest : NvCompilerTestBase() {
 
     private fun inDir(files: Map<String, String>, test: (File) -> Unit) {

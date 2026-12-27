@@ -1,5 +1,5 @@
 /* nv_platform_win32.c — Windows. Written against the Win32 API; not yet built
- * or tested (see IMPL.txt, Platforms). */
+ * or tested (see docs/status.md, Platforms). */
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include "nv_platform.h"

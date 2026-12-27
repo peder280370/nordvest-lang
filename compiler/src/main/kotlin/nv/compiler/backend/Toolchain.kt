@@ -96,7 +96,7 @@ object Toolchain {
     /**
      * What tells the linker to leave out what nothing reaches. Not in a build for the debugger, which
      * calls runtime functions that the program itself never does (`nv_debug_describe`), and not on
-     * Windows, where nothing has been linked (PLAN.txt D30).
+     * Windows, where nothing has been linked (ADR-011).
      */
     private val UNREACHED: List<String> get() = when { isMac -> listOf("-Wl,-dead_strip"); isElf -> listOf("-ffunction-sections", "-Wl,--gc-sections"); else -> emptyList() }
 

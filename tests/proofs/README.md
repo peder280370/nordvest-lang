@@ -152,5 +152,5 @@ on in `lakefile.toml`. Emitted Lean can therefore stay close to the source.
 
 ## Open questions
 
-`PLAN.txt` M10 and ADR-005 ("Not built") hold what is left. No case covers overflow,
+`docs/roadmap.md` and ADR-005 ("Not built") hold what is left. No case covers overflow,
 `break` or the aliasing rule yet.

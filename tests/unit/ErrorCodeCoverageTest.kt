@@ -37,7 +37,7 @@ class ErrorCodeCoverageTest : NvCompilerTestBase() {
     }
 
     private companion object {
-        /** Messages of the elaborator that are `other` today (docs/PLAN.txt, section 7). */
+        /** Messages of the elaborator that are `other` today (kept at none). */
         const val UNCODED = 0
     }
 }

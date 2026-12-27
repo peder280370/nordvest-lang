@@ -7,7 +7,7 @@ import java.io.File
 
 /**
  * `nv pkg dist`: a package as a compiled package, which a program can depend on without the
- * package's source (PLAN.txt M13). The result is a directory:
+ * package's source (ADR-010). The result is a directory:
  *
  *     nv.pkg          the package's own, with a [compiled] section
  *     LICENSE…        as the package has them

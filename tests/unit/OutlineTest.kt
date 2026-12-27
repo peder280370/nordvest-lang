@@ -195,8 +195,8 @@ class OutlineTest {
         val onDisk = File(root, "tests/conformance").listFiles()!!.filter { it.extension == "nv" }.map { it.nameWithoutExtension }.toSet()
         assertEquals(onDisk, Examples.programs.toSet())
         assertEquals(emptyList<String>(), Examples.programs.filter { Examples.source(it) == null || Examples.expected(it) == null })
-        // The rows of IMPL.txt are read: most programs are found through one.
-        val byRow = Examples.rows(File(root, "docs/IMPL.txt").readText()) { it in onDisk }
+        // The rows of docs/status.md are read: most programs are found through one.
+        val byRow = Examples.rows(File(root, "docs/status.md").readText()) { it in onDisk }
         assertTrue(byRow.size > 60 && byRow.any { it.feature.startsWith("let / var") && it.programs == listOf("var_float") }, "${byRow.size} rows")
     }
 

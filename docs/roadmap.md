@@ -1,112 +1,119 @@
 # Roadmap
 
-Nordvest is planned as thirteen milestones. Each is finished when its conformance programs pass. This page is the overview; [`PLAN.txt`](PLAN.txt) holds the roadmap in full, with the design decisions behind it, and [`IMPL.txt`](IMPL.txt) says what runs today.
+What is still to be built, and what is still to be decided. [Status](status.md) says what runs today and what its known limits are; the [decision records](decisions/) say why things are as they are.
 
-```mermaid
-flowchart LR
-    M1["<b>M1</b><br/>Honest baseline"] --> M2["<b>M2</b><br/>Core correctness"]
-    M2 --> M3["<b>M3</b><br/>Runtime in C"]
-    M3 --> M4["<b>M4</b><br/>Functions and generics"]
-    M4 --> M5["<b>M5</b><br/>Modules and library"]
-    M5 --> M6["<b>M6</b><br/>Below the language"]
-    M5 --> M7["<b>M7</b><br/>Concurrency"]
-    M6 --> M8["<b>M8</b><br/>GPU"]
-    M5 --> M9["<b>M9</b><br/>Tooling"]
-    M5 --> M10["<b>M10</b><br/>Proofs"]
-    M5 --> M11["<b>M11</b><br/>Library, second tier"]
-    M9 --> M12["<b>M12</b><br/>Projects and packages"]
-    M12 --> M13["<b>M13</b><br/>Compiled packages"]
+The core of the language, the C runtime with its collector, generics, modules, the first tier of the library, what lies below the language (`@asm`, SIMD, `unsafe`, inline C), concurrency, `gpu` expressions, packages from git and compiled packages are implemented. Tooling and proofs are implemented in part. The second tier of the library is the next large piece of work.
 
-    classDef done fill:#d9f2e3,stroke:#2f855a,color:#1c4532
-    classDef part fill:#fdf1cf,stroke:#b7791f,color:#5f370e
-    classDef open fill:#eeeeee,stroke:#888888,color:#333333
-    class M1,M2,M3,M4,M5,M6,M7,M8 done
-    class M9,M10,M11,M12 part
-    class M13 open
-```
+## Open findings
 
-Green is implemented, yellow is implemented in part, grey is not started. The arrows show the order the milestones were planned in, not strict dependencies.
+None.
 
-## Implemented
+An error or deficiency that is found and not fixed at once is written here, with how it was found. This list is work that is waiting, so it is kept empty: before a step is called finished, each entry is fixed, becomes a decision record, or moves to the [known limits](status.md#known-limits) with the reason it stays.
 
-| Milestone | What it delivered | Still open |
+## The library, second tier
+
+Twelve modules are planned and not written. Importing one is the compile error `unknown-module`, which says the module is planned (`PLANNED_MODULES` in `Elaborator.kt`). Each is designed when its turn comes, as classes in the style of the existing library, with doc comments, contracts and a conformance program. Four of the tier are written already, in Nordvest alone (`encoding`, `bytes`, `csv`, `stats`), and `crypto` came with compiled packages.
+
+| Needs | Module | Covers |
 |---|---|---|
-| **M1 Honest baseline** | The conformance suite in CI, with the pass count as the measure of progress. The compiler rejects what it cannot compile. | |
-| **M2 Core correctness** | NIR, a typed tree between the front end and LLVM. The core language runs correctly. | |
-| **M3 Runtime in C** | A portable C runtime behind one platform header, its own regular expression engine, and a garbage collector. | Weak references. A less simple collector. (Windows is deferred: `PLAN.txt` D30.) |
-| **M4 Functions and generics** | Lambdas, closures, generic functions and classes, iterators, collections, `yield`. | Monomorphisation (generics are erased). `yield` as a state machine (it uses a thread). |
-| **M5 Modules and library** | Imports across files, visibility, `static fn`, and the library as Nordvest classes: `File`, `Path`, `Instant`, `Duration`, `Regex`, `Json` and others. | Per-module caching and linking. The second tier of the library is M11. |
-| **M6 Below the language** | `@asm` with named operands, SIMD vector types, `unsafe` and `ptr<T>`, inline C and C++, debug information and `nv debug`. | Bindings generated from a C header. |
-| **M7 Concurrency** | `par`, `spawn` and `Task<T>`, `parallel` scopes, channels, `select`. `async` and `await` are gone. | A thread pool for tasks. |
-| **M8 GPU** | `gpu` after the collection of a comprehension or a quantifier makes the expression a kernel, and `Buffer<T>` is memory shared with the device ([ADR-007](decisions/ADR-007-gpu-expressions.md)). On macOS through Metal: 22 times faster than C on ten cores on a Mandelbrot picture. | A back end for Linux and Windows, where the kernels run on the CPU. |
+| Nothing new: written in Nordvest | `mime` | Types from an extension or from magic bytes; Content-Type |
+| | `toml` | Parse and serialise; typed lookup by path |
+| | `template` | Text templates with partials and helpers; HTML escaping |
+| | `html` | Parse to a tree, query by selector, serialise |
+| | `xml` | A document tree, and a reader and writer of events |
+| Runtime C (portable, no system headers) | `bignum` | BigInt and Decimal with rounding modes |
+| | `unicode` | Normalisation, graphemes, categories, case folding; needs the Unicode tables ([ADR-002](decisions/ADR-002-unicode-policy.md) sets the policy) |
+| | `archive` | zip and tar, with gzip; needs an inflate and deflate |
+| The platform layer (POSIX) | `net` | TCP connect, listen, read, write; URLs. HTTP over it is Nordvest code. TLS is an open question. |
+| | `signal` | Register, wait for and send signals |
+| A decision first | `sql` | Which database, and linked how (`@extern(lib:)` to SQLite is the small answer). Connections, statements, transactions, rows. |
+| | `debug` | Most of what was meant exists elsewhere: panic traces, `nv debug`, `NV_GC_STATS`, `assert`, `std.test`. Decide what is left (timers, heap statistics from inside a program) and whether it is a module at all. |
 
-## In progress
+The linker leaves out the runtime functions a program does not reach, so tables and codecs of the size `unicode` and `archive` need cost only the programs that use them.
 
-**M9 Tooling.** Done: the language server on the elaborator, with diagnostics that carry codes and quick fixes, hover, definition, references and completion; a formatter that keeps comments; and the commands that answer questions (`nv check`, `explain`, `guide`, `outline`, `api`, `example`, and the doc-comment lint).
+A module is finished when its name moves from `PLANNED_MODULES` to `STD_MODULES`, `nv doc --check --std <module>` is clean, and [Status](status.md) has its row.
 
-Open:
-- `example` clauses for the library modules that touch files, the clock, processes and chance. (The others have them: `nv test --std` runs 148.)
-- Language server: rename and references across files, inlay hints.
-- IntelliJ: rename, usages across files, inlay hints.
-- The IntelliJ debugger (breakpoints, stepping, variables through `lldb-dap`) does not yet debug `nv test`, takes watches in lldb's C syntax, and gives the program no keyboard input.
-- The Visual Studio Code extension (a client of the language server: colours, errors, navigation, formatting, symbol input, run buttons and a debugger through `lldb-dap`) is not published, and its debugger has the same three limits as IntelliJ's.
+Also for the library:
 
-**M10 Proofs.** Done: `nv prove` writes pure functions as Lean 4 and Lean proves their contracts; library classes are reasoned about through their models; and the body of a class is proved against its model, which covers every method of `Stack`, `Queue` and `Set`.
+- `example` clauses for the modules that touch files, the clock, processes and chance (`fs`, `io`, `process`, `rand`, `log`, `concurrent`), which need a place to work in.
+- `std.csv` reading a file row by row, over the sequences of `std.io`.
+- A form of `pop()` that gives `T?`; `crc32` over bytes in `std.hash`; a message on `assertTrue`.
+- `@config` and `@env` are to move from the compiler into a module `std.config`. That waits for a mechanism (see [Open questions](#open-questions)).
+- Not on the list, and mentioned in the first design of the language: `uuid`, TLS, and bindings to the Win32 and POSIX interfaces as modules.
 
-Open:
-- Models on interfaces.
-- Freeze on share, the aliasing rule that decides how much code that changes objects is provable.
+## Tooling
+
+- Language server: rename, references across files (an index of uses; the declarations of a workspace are found already), inlay hints. The IntelliJ plugin needs the same three.
+- Debuggers (IntelliJ and Visual Studio Code): debugging `nv test`, which needs a way to build the test runner with `-g`; watches and conditions in Nordvest syntax, where today they are lldb's C; keyboard input to the debugged program.
+- Debug information for lambdas and spawned blocks, and lexical scopes.
+- The Visual Studio Code extension is not published.
+- `nv api` showing whether an example was run, and whether `nv prove` proved a contract or trusts it.
+- What `nv fmt` keeps of the writer's layout: empty lines inside a body, a line break inside brackets, aligned comments.
+- Bindings generated from a C header: each C function is still declared by hand with `@extern`.
+
+## Proofs
+
+Each of these is designed in [ADR-005](decisions/ADR-005-proofs-in-lean.md), under "Not built". [Contracts and proofs](proofs.md) explains what exists.
+
+- Models on interfaces, as type classes.
+- Freeze on share: the aliasing rule that decides how much code that changes objects is provable. Measure it over `stdlib/std` and the examples first. `tests/proofs/rejected/alias_queue.nv` must be refused.
+- `return` inside a `while` and in nested loops; `break`.
 - A second tier: prove that a function never panics and never overflows.
-- More of the language: maps, strings, `return` inside a `while`, `break`.
-- Packages that ship their own Lean.
+- `@lean` for a package that ships its own Lean, one Lean library per package, and the weakest accepted level (trusted, tested, proved) in `nv.pkg`.
+- More of the language in the fragment: maps, strings, functions that change a parameter, a method that calls another method of its class, one that throws, a class that inherits fields, bit operations, comprehensions and sequences. `float` stays out.
+- An unproved contract reported at the one clause that failed: today all `ensures` clauses of a function are one theorem and the report spans them.
+- Callers proved against the contract of a function whose body is `todo()`, so that a design is proved before it is implemented.
 
-[Contracts and proofs](proofs.md) explains what exists; [ADR-005](decisions/ADR-005-proofs-in-lean.md) designs what does not.
+## Compiler and runtime
 
-## Not started
+- Monomorphisation. Generics are erased: one copy of each generic function, with type descriptors as hidden arguments. Monomorphisation remains the way to make generic code fast.
+- Per-module caching and linking. A program and the packages it has the source of are compiled as one LLVM module; only a compiled package is a module of its own.
+- A thread pool for tasks: a task is an operating-system thread.
+- The collector is simple: it marks on one thread and sweeps eagerly. Weak references that become nil are not implemented.
+- A `gpu` back end for Linux, where the kernels run on the CPU.
+- Linux arm64: a run of the conformance programs added since the last one there ([Status](status.md#platforms)).
+- Windows is deferred, and nothing here waits for it. [ADR-011](decisions/ADR-011-windows-deferred.md) lists what it takes.
 
-**M11 Library, second tier.** Sixteen more modules, grouped by what each needs. Four are written, in Nordvest alone: `encoding`, `bytes`, `stats` and `csv`; `crypto` (checking an Ed25519 signature) came with M13. Importing one of the others is a compile error that says the module is planned.
+## Packages
 
-| Needs | Modules |
-|---|---|
-| Nothing new: written in Nordvest | `mime`, `toml`, `template`, `html`, `xml` |
-| Runtime C | `bignum`, `unicode`, `archive` |
-| The platform layer (POSIX; Windows is deferred) | `net`, `signal` |
-| A decision first | `sql` (which database, linked how), `debug` (most of it now exists elsewhere) |
+[ADR-009](decisions/ADR-009-packages-and-versions.md) and [ADR-010](decisions/ADR-010-compiled-packages.md) list what was left out of packages and compiled packages, each with its reason. The parts most likely to be wanted:
 
-Each is designed afresh as classes in the style of the existing library, with doc comments, contracts and a conformance program. `PLAN.txt` says what each covers.
+- `@deprecated`, which needs the compiler to have warnings.
+- A bundled Java runtime or a native image, so that an installed `nv` does not need Java.
+- `nv pkg dist` naming the public pure functions that state no `ensures result == …`.
+- A kernel in a compiled package.
 
-**M12 Projects and packages.** What it takes to write a program outside this repository. The first four steps are done: `./gradlew :tools:release` builds an archive that is unpacked anywhere and runs from there, a directory with an `nv.pkg` is a package, and a package depends on another by its path. Dependencies by version are next.
+## Designed and not built
 
-| Step | What it adds |
-|---|---|
-| An installable toolchain | A release archive with the JAR and launchers that work from any directory. |
-| A project | `nv.pkg` marks the package root and names the package; the sources are in `src/` and imports resolve from there; `nv build`, `run` and `test` need no argument. |
-| Dependencies by path | Another package on disk, named in `nv.pkg` and imported by name. |
-| Dependencies from git | Packages from git tags, minimum versions, `nv.lock` with the commit and hash of each. No registry. |
-| The toolchain version | `nv.pkg` states the oldest compiler, and so the oldest library, the package builds with. |
+Forms from the first design of the language that the compiler does not accept. Each is to be built, or struck from [`language.md`](language.md) and [`nv.peg`](nv.peg) where it stands there:
 
-`nv` is the build tool and `nv.pkg` a declarative file; versions are stated there and never in an import. `PLAN.txt` decision D21 gives the reasons. A package from git is still its source.
+- Row and column slices of a matrix, `M[1, *]` and `M[*, 2]` (the error `not-supported`).
+- Patterns: a comparison inside a tuple pattern (`(> 0.0, > 0.0):`), a variant taken apart by field name (`Circle(radius: r):`), and `let` or `nil` nested in a variant or a tuple (`Ok(let n):`, `(200, let b):`). Guards, or-patterns and nested patterns are not measured.
+- A constructor with parameters in a class body, `init(rows: int, cols: int)`, and `super.init(…)` from an `init` block.
+- Associated types in interfaces (`type Item`, `where C.Item: Printable`): the declaration parses, and a signature that names the type is the error `unknown-type`.
+- Variadic parameters, `fn sum(values: int...)`.
+- Chained `if let a = e1, let b = e2`.
+- The block form of a quantifier, `∀ v ∈ values →` with an indented body.
+- Extensions with a constraint (`extend [T] where T: Comparable<T>`), and a type made to satisfy an interface afterwards (`extend int : Printable`) where a value of the interface is wanted.
+- `r"""…"""` with the indentation of its lines stripped: today every character is kept.
+- The chained builder of `@builder`: `T.builder(…)`, a call for each field, `.build()`.
+- Configuration beyond environment variables: files, profiles, overrides on the command line, a `validate()` hook, reloading.
+- `[features]` in `nv.pkg`, for the `feature("name")` predicate of `@if`.
 
-**M13 Compiled packages.** A library handed over without its source, for those whose source is what they sell. It runs on macOS: `nv pkg dist` writes the package and a signed zip of it and of those it depends on, and a program that names the zip by its address builds, runs, is checked and is proved against it (`IMPL.txt`, TOOLS). Left: Linux and Windows. It follows dependencies from git, which give it naming, fetching and `nv.lock`. The code of such a package is the compiler's LLVM text, one file for every platform (one for each where the package holds assembly or `@if`), beside an interface without bodies.
+## Open questions
 
-| Step | What it adds |
-|---|---|
-| Separate compilation | A package is emitted as a module of its own and linked. |
-| The interface file | The public declarations with contracts and doc comments and no bodies; a client is compiled, edited and proved against it. |
-| The compiled package | A directory of `nv.pkg`, the licence, the interface and the code, with a number for the layouts it assumes, so that `nv` refuses one it does not fit. |
-| `nv pkg dist` | Writes that directory and a zip of it, of one package or several; a signature. |
+Decisions not yet made. A new construct or built-in is proposed and agreed before it is written.
 
-`PLAN.txt` decisions D24, D25 and D27 say what was decided and what was tried.
-
-## Where the implementation departs from the plan
-
-Three decisions on record were not followed, each for a reason given in `PLAN.txt` section 3 or a decision record.
-
-| Planned | Built | Why |
-|---|---|---|
-| Reference counting ([ADR-001](decisions/ADR-001-memory-management.md)) | A tracing garbage collector ([ADR-004](decisions/ADR-004-garbage-collection.md)) | Counting meant retain and release around every expression and in about 250 runtime functions, where a mistake is a use-after-free. Cycles would still leak. |
-| Monomorphised generics | Erased generics with type descriptors | Simpler. Monomorphisation remains the way to make generic code fast. |
-| Structs on the stack | Heap objects with copy-on-assignment | One representation per type. |
+- **Compile-time evaluation.** `@builder`, `@lazy`, `@config` and `@env` are library features built into the compiler. The candidate mechanism is evaluation at compile time, as in Zig's `comptime`: reimplement `@derive` on it, then move the others out or drop them.
+- **Mathematical depth.** Candidates that fit the language's identity: set-builder comprehensions, a matrix type with shape checking, units of measure on `@newtype`, chained comparisons (`0 ≤ i < n`).
+- **The constant `e`.** Whether to drop the bare constant for `math.e`; today a variable, field or global of that name hides it.
+- **Ranges.** Whether `0..<n` would read better than `[0, n[`. `a..b` is declined ([ADR-012](decisions/ADR-012-language-choices.md)).
+- **Overflow.** Whether `+ - *` should panic by default outside release builds; whether `÷` and `%` should agree in rounding.
+- **Contracts.** Whether a class invariant should apply to every method and not only the `pub` ones. Whether a function that yields can take a `requires`, checked at the call.
+- **Claims.** Generators for user types (classes, records, maps), values at the edges of `int` and `float`, `∃` as a claim.
+- **`weak` and `unowned`.** Whether they leave the grammar, now that memory is collected.
+- **`x?` in a function that returns no Result** panics with the error's message; it should probably be refused.
+- **Reserved words as member names** (`a.then(b)`).
 
 ## What Nordvest is not aiming for
 

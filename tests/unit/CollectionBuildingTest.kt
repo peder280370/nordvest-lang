@@ -4,7 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
-/** Collections made and filled without a loop of statements (PLAN.txt D23). */
+/** Collections made and filled without a loop of statements (ADR-012). */
 class CollectionBuildingTest : NvCompilerTestBase() {
 
     private fun prints(src: String) = runProgramOrSkip(compileOk(src))

@@ -4,7 +4,7 @@ import nv.compiler.lexer.SourceSpan
 import nv.compiler.parser.Visibility
 
 /**
- * The top-level names of a program as each file sees them (PLAN.txt F20). A name asked for is
+ * The top-level names of a program as each file sees them (ADR-012, names by file). A name asked for is
  * looked up from [file]: in what that file declares, then in what the files it imports declare,
  * then in the library. A name that two imported files both give is an error where it is used,
  * as in Swift, Kotlin and Haskell, and what a file neither declares nor imports it does not see,

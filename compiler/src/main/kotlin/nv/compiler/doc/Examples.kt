@@ -2,14 +2,14 @@ package nv.compiler.doc
 
 import nv.compiler.Compiler
 
-/** A row of IMPL.txt: a feature, whether it runs, and the conformance programs that show it. */
+/** A row of docs/status.md: a feature, whether it runs, and the conformance programs that show it. */
 class FeatureRow(val section: String, val status: String, val feature: String, val programs: List<String>,
     /** The lines under the row: what the feature does and does not do. */
     val note: String = "")
 
 /**
  * The conformance programs, packed with the compiler: each is a small program that is known to run, with
- * the output it prints. They are found through the rows of IMPL.txt, whose right-hand column names them.
+ * the output it prints. They are found through the tables of docs/status.md, whose right-hand column names them.
  */
 object Examples {
     private fun resource(path: String): String? = Compiler::class.java.getResourceAsStream(path)?.bufferedReader()?.readText()
@@ -17,26 +17,23 @@ object Examples {
     fun source(program: String): String? = resource("/nv/examples/$program.nv")
     fun expected(program: String): String? = resource("/nv/examples/$program.expected")
 
-    /** The rows of [impl] (IMPL.txt) that name a program. A row may run over several lines; the lines after the first are indented under its text. */
-    fun rows(impl: String, exists: (String) -> Boolean): List<FeatureRow> {
+    /**
+     * The rows of [status] (docs/status.md) that name a program. A row is one line of a Markdown table,
+     * `| ok | feature<br>notes | `program`, `program` |`, under the heading of its section.
+     */
+    fun rows(status: String, exists: (String) -> Boolean): List<FeatureRow> {
         val out = ArrayList<FeatureRow>()
         var section = ""
-        val row = Regex("""^ {2}(ok|WRONG|ERROR|-) {2,}(\S.*?)(?: {2,}(\S.*))?$""")
-        val heading = Regex("""^[A-Z][A-Za-z ,/&-]*$""")
-        for (l in impl.lines()) {
-            if (heading.matches(l.trimEnd()) && !l.startsWith(" ")) { section = l.trim(); continue }
-            val m = row.find(l.trimEnd())
-            if (m != null) {
-                val names = m.groupValues[3].split(',', ' ').map { it.trim() }.filter { it.isNotEmpty() && exists(it) }
-                out += FeatureRow(section, m.groupValues[1], m.groupValues[2].trim(), names)
-            } else if (out.isNotEmpty() && l.startsWith("         ") && l.isNotBlank()) {
-                // A continuation: more text, and sometimes more programs at its end.
-                val last = out.removeAt(out.size - 1)
-                val words = l.trim().split(Regex(" {2,}"))
-                val names = words.last().split(',', ' ').map { it.trim() }.filter { it.isNotEmpty() && exists(it) }
-                val text = if (names.isNotEmpty() && words.size > 1) words.dropLast(1).joinToString(" ") else if (names.isNotEmpty()) "" else l.trim()
-                out += FeatureRow(last.section, last.status, last.feature, last.programs + names, (last.note + " " + text).trim())
-            }
+        val row = Regex("""^\| (ok|WRONG|ERROR|-) \| (.*) \|(.*)\|$""")
+        val bar = Regex("""(?<!\\)\|""")
+        fun plain(cell: String) = cell.replace(Regex("""\\([|*<\[\]_])"""), "$1").trim()
+        for (l in status.lines()) {
+            if (l.startsWith("#")) { section = l.trimStart('#').trim(); continue }
+            val m = row.find(l.trimEnd()) ?: continue
+            if (bar.containsMatchIn(m.groupValues[2]) || bar.containsMatchIn(m.groupValues[3])) continue
+            val text = m.groupValues[2].split("<br>", limit = 2)
+            val names = Regex("`([^`]+)`").findAll(m.groupValues[3]).map { it.groupValues[1] }.filter(exists).toList()
+            out += FeatureRow(section, m.groupValues[1], plain(text[0]), names, plain(text.getOrElse(1) { "" }))
         }
         return out.filter { it.programs.isNotEmpty() }
     }
@@ -44,8 +41,8 @@ object Examples {
     /** The name of every program packed. */
     val all: List<String> by lazy { resource("/nv/examples/index.txt")?.lines()?.filter { it.isNotBlank() } ?: emptyList() }
 
-    /** The rows of IMPL.txt, then a row for each program that none of them names: its opening comment, or its name. */
-    val rows: List<FeatureRow> by lazy { withUnnamed(rows(resource("/nv/IMPL.txt") ?: "") { it in all }, all, ::source) }
+    /** The rows of docs/status.md, then a row for each program that none of them names: its opening comment, or its name. */
+    val rows: List<FeatureRow> by lazy { withUnnamed(rows(resource("/nv/status.md") ?: "") { it in all }, all, ::source) }
 
     fun withUnnamed(rows: List<FeatureRow>, all: List<String>, source: (String) -> String?): List<FeatureRow> {
         val named = rows.flatMap { it.programs }.toSet()

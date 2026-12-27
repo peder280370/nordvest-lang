@@ -9,7 +9,7 @@ import nv.compiler.Versions
 import java.io.File
 
 /**
- * `nv pkg install`: fetches the dependencies that come from git and writes nv.lock (PLAN.txt D21).
+ * `nv pkg install`: fetches the dependencies that come from git and writes nv.lock (ADR-009).
  *
  * A dependency states the least version that will do, and the build takes, for each name, the
  * highest that any package of the graph asks for (minimal version selection): the same on every

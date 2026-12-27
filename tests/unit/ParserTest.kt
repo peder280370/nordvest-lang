@@ -843,7 +843,7 @@ class ParserTest {
         }
 
         @Test fun `try-catch`() {
-            // try, catch and finally are reserved and are one error together (PLAN.txt D1).
+            // try, catch and finally are reserved and are one error together (ADR-012).
             val errors = parseErrors("fn f()\n    try\n        risky()\n    catch e: IOError\n        print(e)\n    finally\n        print(1)\n")
             assertEquals(1, errors.size)
             assertTrue("there is no `try`" in errors.single().message!!)
