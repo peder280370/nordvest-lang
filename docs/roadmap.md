@@ -31,9 +31,7 @@ The linker leaves out the runtime functions a program does not reach, so tables 
 
 The package `web` is begun, in the repository of the test projects beside this one: an `App` that holds a `Router` and `Templates` and adds pages, error pages, the catching of panics, a log, `serve(settings)`, sessions on a cookie signed with `Hmac`, and the refusal of requests from other sites that would change something. `pdftext --serve` there is the first site written with it: a PDF is sent and its text shown.
 
-What is left, in this order:
-
-1. **OAuth 2 and OpenID Connect** in `web`, tried against a Keycloak: the provider is reached over TLS, and its tokens are checked with `Rsa.verifySha256`. A key as a PEM file, and the signatures ES256 and PS256, are not read yet.
+Signing in is there: `std.jwt` checks the tokens of an identity provider, and `web` has `web.auth.basic`, `web.auth.signin` (the routes and guards) and `web.auth.oauth` (OpenID Connect, the code flow with PKCE, which knows nothing of an application so that it can move into the library when it has held against more than one provider). pdftext signs in with a Keycloak. Left of it: the signatures ES256, PS256 and EdDSA; asking the provider whether a token still holds (introspection), without which one that was withdrawn is taken until it runs out; a session kept on the server, for what a cookie cannot hold (the tokens themselves, to refresh them); and anything shared between several servers.
 
 TLS is there ([ADR-013](decisions/ADR-013-tls.md)). Left of it: a certificate that the client shows (mutual TLS); sessions taken up again, so that the second connection to a host is cheaper; the authorities of the macOS keychain; Mbed TLS among what `nv pkg licenses` lists; its mutexes on Windows.
 

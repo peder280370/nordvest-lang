@@ -1,0 +1,262 @@
+/**
+ * JSON Web Tokens (RFC 7519): what an identity provider hands out to say who signed in.
+ *
+ *     the provider's keys   let keys = Jwks.fetch("https://id.example.com/realms/r/protocol/openid-connect/certs")?
+ *     check a token         let t = Jwt.verify(token, keys, issuer: "https://id.example.com/realms/r", audience: "my-app")?
+ *     what it says          t.subject, t.issuer, t.audiences, t.expires, t.text("email"), t.claims.at("realm_access.roles")
+ *     a token of one's own  Jwt.signHmac(Map(["sub": Str("7"), "exp": Int(now + 3600)]), secret), Jwt.verifyHmac(token, secret)?
+ *     without checking      Jwt.read(token)?        to see what is in one; never to trust it
+ *
+ * A token is three parts with dots between: a header, the claims, and a signature over the two, each in
+ * Base64. `verify` is the one way to trust one: it checks the signature against the provider's public
+ * keys (RS256), that the token has not expired, and, where they are given, that it is from the right
+ * provider and for this program. Give both: a token that the same provider made for another program
+ * is signed just as well.
+ *
+ * The caller says how a token must be signed, by which function it calls, and the token is refused if
+ * it says otherwise: `verify` takes RS256 and `verifyHmac` takes HS256. A token that names no
+ * algorithm (`none`) is always refused. Other signatures (ES256, PS256, EdDSA) are not read.
+ */
+module std.jwt
+
+import std.value
+import std.json
+import std.encoding
+import std.crypto
+import std.time
+import std.http
+
+/** The text that a part of a token stands for, if it is Base64 of UTF-8. */
+fn decoded(part: str) → str?
+    let bytes = Base64.decode(part) ?? → nil
+    let text = Utf8.decode(bytes) ?? → nil
+    → text
+
+/** A part of a token as the JSON object it holds. */
+fn objectOf(part: str) → Value?
+    let text = decoded(part) ?? → nil
+    let value = Json.read(text) ?? → nil
+    → if value.asMap() == nil then nil else value
+
+fn encoded(text: str) → str
+    → Base64.encodeUrl(Utf8.encode(text))
+
+/** A number of seconds, which JSON may have written with a fraction. */
+fn seconds(v: Value?) → int?
+    let value = v ?? → nil
+    → value.asInt() ?? (value.asFloat() ?▷ _.toInt())
+
+/** One public key of a set: an RSA key by its two numbers, in Base64 as the set gives them. */
+class Jwk(id: str?, modulus: str, exponent: str)
+
+/** The key that an entry of a key set holds, if it is an RSA key for signatures. */
+fn keyOf(entry: Value) → Jwk?
+    if entry.strAt("kty") ≠ "RSA" ∨ (entry.strAt("use") ?? "sig") ≠ "sig" ∨ (entry.strAt("alg") ?? "RS256") ≠ "RS256"
+        → nil
+    let modulus = entry.strAt("n") ?? → nil
+    let exponent = entry.strAt("e") ?? → nil
+    → Jwk(entry.strAt("kid"), modulus, exponent)
+
+/**
+ * The public keys of an identity provider (a JWK Set, RFC 7517): what its tokens are checked against.
+ * A provider publishes them at an address that its configuration names as `jwks_uri`, and changes them
+ * now and then, so a program fetches them when it starts and again when a token names a key that is
+ * not among them (`has`). Only RSA keys for signatures are kept.
+ */
+@since("0.2.0")
+pub class Jwks(keys: [Jwk])
+    /**
+     * Reads a key set from its JSON text: `{"keys": [{"kty": "RSA", "kid": "…", "n": "…", "e": "AQAB"}]}`.
+     *
+     * Err: the text is not JSON, has no `keys`, or holds no RSA key for signatures.
+     *
+     * aka: fromJson, load, jwks
+     */
+    pub static fn parse(text: str) → Result<Jwks>
+        let set = Json.read(text) ?? → Err("jwt: a key set is JSON, and this is not")
+        let entries = set.listAt("keys") ?? → Err("jwt: a key set has a list 'keys', and this has none")
+        let keys = [k for k in entries.map(e → keyOf(e)) if k ≠ nil]
+        if keys.isEmpty()
+            → Err("jwt: the key set holds no RSA key for signatures")
+        → Ok(Jwks([k! for k in keys]))
+
+    /**
+     * Fetches a key set from the address where a provider publishes it. `trust` and `pin` are as for
+     * `Http.get`: for a provider whose certificate is of one's own making.
+     *
+     * Err: the address could not be reached or did not answer 200, or what came is no key set.
+     *
+     * aka: download, get, jwksUri, certs
+     */
+    pub static fn fetch(url: str, trust: str? = nil, pin: str? = nil) → Result<Jwks>
+        let answer = Http.get(url, trust: trust, pin: pin) ?? → Err("jwt: the keys at {url} could not be fetched")
+        if ¬answer.ok
+            → Err("jwt: the keys at {url} were answered with {answer.status}")
+        → Jwks.parse(answer.text)
+
+    /** How many keys the set holds. */
+    pub fn length → int
+        → keys.length
+
+    /** True if the set holds a key of this name (`kid`). When a token names one it does not, the provider has new keys: fetch them again. */
+    pub fn has(keyId: str) → bool
+        → ∃ k ∈ keys: k.id == keyId
+
+    /** True if a key of the set signed `message` with `signature`: the key that is named, or any where none is. */
+    pub(pkg) fn signed(keyId: str?, message: str, signature: str) → bool
+        → ∃ k ∈ keys: (keyId == nil ∨ k.id == keyId) ∧ Rsa.verifySha256(k.modulus, k.exponent, message, signature)
+
+/**
+ * A token, read into its header and its claims. One that `verify` or `verifyHmac` gave can be trusted;
+ * one that `read` gave says only what somebody wrote.
+ */
+@since("0.2.0")
+pub class Jwt(pub header: Value, pub claims: Value, signedText: str, signature: str)
+    /**
+     * Reads a token without checking anything: to see what is in it, or which key it names. Whoever
+     * holds a token can write another with other claims, so nothing here is to be trusted.
+     *
+     * Err: the text is not three parts of Base64 whose two first are JSON objects.
+     *
+     * aka: decode, parse, unverified
+     */
+    pub static fn read(token: str) → Result<Jwt>
+        let parts = token.trim().split(".")
+        if parts.length ≠ 3
+            → Err("jwt: a token is three parts with dots between, and this is {parts.length}")
+        let header = objectOf(parts[0]) ?? → Err("jwt: the header of the token is not a JSON object in Base64")
+        let claims = objectOf(parts[1]) ?? → Err("jwt: the claims of the token are not a JSON object in Base64")
+        → Ok(Jwt(header, claims, parts[0] + "." + parts[1], parts[2]))
+
+    /**
+     * Checks a token of an identity provider and gives it read: that a key of the set signed it
+     * (RS256), that it has not expired and is not from the future, that it is from `issuer` and that
+     * `audience` is among those it is for. `leeway` is how many seconds the clocks of the two machines
+     * may differ, and `at` the time to check against, in seconds since 1970, where it is not now.
+     *
+     * Err: with the reason, for a token that fails any of it; for one that says another algorithm
+     *     than RS256; and for one that does not say when it expires.
+     *
+     * aka: validate, check, decode, parse, verifyRs256
+     */
+    pub static fn verify(token: str, keys: Jwks, issuer: str? = nil, audience: str? = nil, leeway: int = 60, at: int? = nil) → Result<Jwt>
+        let t = Jwt.read(token)?
+        if t.algorithm ≠ "RS256"
+            → Err("jwt: the token is signed with '{t.algorithm}', and a key set checks RS256")
+        let named = t.keyId
+        if named ≠ nil ∧ ¬keys.has(named)
+            → Err("jwt: the token is signed with the key '{named}', which is not in the key set")
+        if ¬keys.signed(named, t.signedText, t.signature)
+            → Err("jwt: the signature of the token is not that of a key in the set")
+        → t.inForce(issuer, audience, leeway, at)
+
+    /**
+     * Checks a token that this program, or one that shares its secret, made with `signHmac` (HS256),
+     * and gives it read. The rest is as for `verify`.
+     *
+     * Err: with the reason, for a token whose signature is not that of the secret, that says another
+     *     algorithm than HS256, that does not say when it expires, or that fails what else was asked.
+     *
+     * aka: validate, check, verifyHs256
+     */
+    pub static fn verifyHmac(token: str, secret: str, issuer: str? = nil, audience: str? = nil, leeway: int = 60, at: int? = nil) → Result<Jwt>
+        let t = Jwt.read(token)?
+        if t.algorithm ≠ "HS256"
+            → Err("jwt: the token is signed with '{t.algorithm}', and a secret checks HS256")
+        if ¬Secret.same(Hmac.sha256Url(secret, t.signedText), t.signature)
+            → Err("jwt: the signature of the token is not that of the secret")
+        → t.inForce(issuer, audience, leeway, at)
+
+    /**
+     * A token with these claims, signed with a secret (HS256): for what a program hands out and takes
+     * back itself. The claims are a `Map`; give it `exp`, the second it expires, or `verifyHmac` will
+     * refuse it. Whoever has the secret can make such tokens, so it stays with the program, and is
+     * long: `Secret.token()`.
+     *
+     * aka: sign, encode, create, hs256
+     */
+    pub static fn signHmac(claims: Value, secret: str) → str
+        let signedText = encoded("\{\"alg\":\"HS256\",\"typ\":\"JWT\"}") + "." + encoded(claims.toJson())
+        → signedText + "." + Hmac.sha256Url(secret, signedText)
+
+    /** What is left to check once the signature holds: the times, the issuer and the audience. */
+    fn inForce(wantedIssuer: str?, wantedAudience: str?, leeway: int, at: int?) → Result<Jwt>
+        let now = at ?? nowMs() ÷ 1000
+        let end = expires ?? → Err("jwt: the token does not say when it expires (exp)")
+        if now > end + leeway
+            → Err("jwt: the token expired {now - end} seconds ago")
+        if (notBefore ?? now) > now + leeway
+            → Err("jwt: the token is not in force yet")
+        if wantedIssuer ≠ nil ∧ wantedIssuer ≠ issuer
+            → Err("jwt: the token is from '{issuer ?? ""}', and not from '{wantedIssuer}'")
+        if wantedAudience ≠ nil ∧ wantedAudience ∉ audiences
+            → Err("jwt: the token is for {audiences}, and not for '{wantedAudience}'")
+        → Ok(self)
+
+    /** How the token says it is signed (`alg` of its header): `RS256`, `HS256`; empty if it does not say. */
+    pub fn algorithm → str
+        → header.strAt("alg") ?? ""
+
+    /**
+     * The name of the key that signed the token (`kid` of its header).
+     *
+     * nil: the token names no key.
+     */
+    pub fn keyId → str?
+        → header.strAt("kid")
+
+    /**
+     * Whom the token is about (`sub`): the provider's own name for the user, which stays the same when the user's name or address changes.
+     *
+     * nil: the token has no subject.
+     */
+    pub fn subject → str?
+        → text("sub")
+
+    /**
+     * Who made the token (`iss`): the address of the provider.
+     *
+     * nil: the token does not say.
+     */
+    pub fn issuer → str?
+        → text("iss")
+
+    /** Whom the token is for (`aud`), which a token writes as one name or as a list; empty if it does not say. */
+    pub fn audiences → [str]
+        let aud = claims.get("aud") ?? → []
+        let one = aud.asStr()
+        if one ≠ nil
+            → [one]
+        → [name! for name in (aud.asList() ?? []).map(v → v.asStr()) if name ≠ nil]
+
+    /**
+     * The second, since 1970, from which the token is no longer in force (`exp`).
+     *
+     * nil: the token does not say.
+     */
+    pub fn expires → int?
+        → seconds(claims.get("exp"))
+
+    /**
+     * The second, since 1970, before which the token is not in force (`nbf`).
+     *
+     * nil: the token does not say.
+     */
+    pub fn notBefore → int?
+        → seconds(claims.get("nbf"))
+
+    /**
+     * A claim that is text, by its name or by a path into the claims: `t.text("email")`, `t.text("address.country")`.
+     *
+     * nil: there is no such claim, or it is not text.
+     */
+    pub fn text(name: str) → str?
+        → claims.strAt(name)
+
+    /**
+     * A claim of any kind, by its name or by a path into the claims: `t.claim("realm_access.roles")`.
+     *
+     * nil: there is no such claim.
+     */
+    pub fn claim(name: str) → Value?
+        → claims.at(name)

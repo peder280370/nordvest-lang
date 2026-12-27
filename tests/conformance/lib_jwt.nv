@@ -1,0 +1,70 @@
+// std.jwt: tokens of an identity provider checked against its keys (RS256), and tokens of one's own (HS256).
+import std.jwt
+import std.value
+
+let KEYS = r"""{"keys":[{"kty":"RSA","kid":"enc-1","use":"enc","n":"9TyY4TKE5hdKyNel3O0T-c2ZfBPqNnuhwIOHJPVGWfZQQIyYFvwJXdN7R2QY5VfNZoyHtd9QLKSfRTdEIjvzjDq32zKWj9mo9mWPCepHIsizeKS6oVo2iRFLbqSBflAzO8NWrGMlFGTRSM4jz_bHXyEdzBlpaBw3sx45tzpycmd0GJaNR-PGCPGCsDLknH8-jSRjOF1e18EjKs0ZeWg_YbYPKFA5xE7na8Dmcqnw85CpQodx8lBho2Ez93uxlOgtbNllUwySlvBj8ZsOUNZlZB632RHloh20_lzHf-QksmQ5jhjT1kX2XWmm004cw27THEtUY3-S5If2bQQ-4qAZ6w","e":"AQAB"},{"kty":"RSA","kid":"sig-1","use":"sig","alg":"RS256","n":"9TyY4TKE5hdKyNel3O0T-c2ZfBPqNnuhwIOHJPVGWfZQQIyYFvwJXdN7R2QY5VfNZoyHtd9QLKSfRTdEIjvzjDq32zKWj9mo9mWPCepHIsizeKS6oVo2iRFLbqSBflAzO8NWrGMlFGTRSM4jz_bHXyEdzBlpaBw3sx45tzpycmd0GJaNR-PGCPGCsDLknH8-jSRjOF1e18EjKs0ZeWg_YbYPKFA5xE7na8Dmcqnw85CpQodx8lBho2Ez93uxlOgtbNllUwySlvBj8ZsOUNZlZB632RHloh20_lzHf-QksmQ5jhjT1kX2XWmm004cw27THEtUY3-S5If2bQQ-4qAZ6w","e":"AQAB"}]}"""
+let GOOD = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZy0xIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9kZW1vIiwic3ViIjoiM2YxYy1hbGljZSIsImF1ZCI6WyJwZGZ0ZXh0IiwiYWNjb3VudCJdLCJleHAiOjIwMDAwMDAwMDAsIm5iZiI6MTcwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJhbGljZSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJyZWFsbV9hY2Nlc3MiOnsicm9sZXMiOlsicmVhZGVyIl19fQ.MOgt-kk41wH27NhwtN-H5V7INsUj-cNMjXvCtnrazZqhy-tg7Pc-QRPWplsp0zCmu-kwXBuiy1dYudsnyB56GbC8YlWqMDjf-PFcX_Om0J4VYHlYSbyG51UJgRbawmo6WN6rD9i2mpaW1y4UAVZfX9Kjmh79YXoIBp2xtc5fChwrdOZDoGE8K9un4voSv1ZkL5XA_EZREO1TyTr1Tbl38Ug7ug6G0YjmM2LR5kxHhWmlNFC7fMMSsdgKZ0lbBausrsW1w9DPVCQcXWqRPLkbQl1lDd_LmhKvpQ3fLZhqvYMwptpM5NT4dS4fNvhJpNBYyoZDjVUTzCTk2k9cfBh0Sw"
+let NO_KEY_NAMED = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9kZW1vIiwic3ViIjoiM2YxYy1hbGljZSIsImF1ZCI6WyJwZGZ0ZXh0IiwiYWNjb3VudCJdLCJleHAiOjIwMDAwMDAwMDAsIm5iZiI6MTcwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJhbGljZSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJyZWFsbV9hY2Nlc3MiOnsicm9sZXMiOlsicmVhZGVyIl19fQ.8kgNwR8G-FwHzb01GblZy01RwBOBO0NT23b9Fj2ftJOiaTujIrliP0_1kJsDAdMXcpK0lw9zT4zrXZmLUZj5R-r56kXFxdQXjlfWlQBnLHJ2z4WocABXwWe8aVRrz8A2DaSdCekfmm5GQgKhBOOe3G1039UGIbNSCox7a0pegQaLkcLroieEnSP2r0zY8VG0eoE2hjYqN8-fWvaXCJs4Ing169opiDgMsyMZnDKHcMUPLIZDZ6UnXtrIXsxjEc6kxV3GqoDZUBMtBVx4-DKqdqJZgV1GprI6A27U2G3hpcWvU-AXxBnbwFr37Hz_iUWQFZ2o-twrSQpjR1_C2dF2nQ"
+let ANOTHER_KEY = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZy05In0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9kZW1vIiwic3ViIjoiM2YxYy1hbGljZSIsImF1ZCI6WyJwZGZ0ZXh0IiwiYWNjb3VudCJdLCJleHAiOjIwMDAwMDAwMDAsIm5iZiI6MTcwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJhbGljZSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJyZWFsbV9hY2Nlc3MiOnsicm9sZXMiOlsicmVhZGVyIl19fQ.VRO4q9Xmszzm-bF2ewxT-Xj9vs6UCDHOHel0eflhbGmKpdm8E3lMxboXL2R4IR81MCTsZd_meWSPlUtORaPkKAFG5y9ixKPVPHhRs3N91QEHo4XHIQ2F4LELqQmPShr9CXD_IaYfWj71uDz21fSS0z7CBwVK0LFXgCwgY_3_WjH7OCvPo--MqP0Ml-F50F_Z6S_YV8xZt7UlCwkwuNGp_sZqaC4W2YW3LscF-7qH3dBdYbWuMM0IDcd8DeQ0cHGoj5D0dcEvTFyavFj6ivvG5UMuUwa5yqSklOBNbZfhYAI29P3VQK-yDNw4JVYgAVNoGfUbgUxDkG05CYO-KHJtsA"
+let ONE_AUDIENCE = "eyJhbGciOiJSUzI1NiIsImtpZCI6InNpZy0xIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9kZW1vIiwic3ViIjoiM2YxYy1hbGljZSIsImF1ZCI6InBkZnRleHQiLCJleHAiOjIwMDAwMDAwMDAuNSwibmJmIjoxNzAwMDAwMDAwLCJpYXQiOjE3MDAwMDAwMDAsInByZWZlcnJlZF91c2VybmFtZSI6ImFsaWNlIiwiZW1haWwiOiJhbGljZUBleGFtcGxlLmNvbSIsInJlYWxtX2FjY2VzcyI6eyJyb2xlcyI6WyJyZWFkZXIiXX19.cxJTJ5sd5z-vtKn1mP_W2268kXpGYAdgfcXWuhA47PfkW3hVURyZsSectcRQVWf_tdzFgPrY8ln8r1kK6pyJ6F4ERgswFV1jYPZdUcc71-FDmy60ISkK7-XTUXmz-iXwy-jB4b4VTf-o7GVsMhfSgbfNnTrU8ysHjpGuLv6teVFVbvSzdUSemZqQWS7Qr6Wa9bZonurNj7Nt5K7N7wgBbbYjm-QOKHbPPVyNgBUWg112AQeFwHz-nlsKmxwxlvijjii2wKaqpwe6PNSCdsv9xYB18X2PYwlv_sbiDKgydGx_WwR_PR15m7EjN6pRiyZVLhyiwazZrU_YIUPIZc93CA"
+let NO_EXPIRY = "eyJhbGciOiJSUzI1NiIsImtpZCI6InNpZy0xIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9kZW1vIiwic3ViIjoiM2YxYy1hbGljZSIsImF1ZCI6WyJwZGZ0ZXh0IiwiYWNjb3VudCJdLCJuYmYiOjE3MDAwMDAwMDAsImlhdCI6MTcwMDAwMDAwMCwicHJlZmVycmVkX3VzZXJuYW1lIjoiYWxpY2UiLCJlbWFpbCI6ImFsaWNlQGV4YW1wbGUuY29tIiwicmVhbG1fYWNjZXNzIjp7InJvbGVzIjpbInJlYWRlciJdfX0.K-3FVpNVXpT19QbnS8pL8ZkuWF8h5IpCa5VHFpTxdiOFvC_5NbRKw4AU-viOJ34ILI4whHo9fjIQedF9o3iXLAzAanOFihf3rdlWdpA8HZ-I8OCIQuHE2cn4j7sYSdQRoBrVzwFupuZWMMj0dyBhxTtQEMOPAgWp2OO5T3TqbCKasmbGDAqazgBJNh9Yn0miISBYNxFDp7PENURxFRAUTB_bln0bI_dOEHSoshyLSxlFFPi_u_7F6wMuitTeWDNJ2fwMi4SpkkRooemb4yLZzu5qOgoQU2l455cpVHWMSZxPJ3l6VuY_4qRvbeNGoKzBWjLrVHyf0wew3PtWnU6q7A"
+let UNSIGNED = "eyJhbGciOiJub25lIn0.eyJpc3MiOiAiaHR0cHM6Ly9pZC5leGFtcGxlLmNvbS9yZWFsbXMvZGVtbyIsICJzdWIiOiAiM2YxYy1hbGljZSIsICJhdWQiOiBbInBkZnRleHQiLCAiYWNjb3VudCJdLCAiZXhwIjogMjAwMDAwMDAwMCwgIm5iZiI6IDE3MDAwMDAwMDAsICJpYXQiOiAxNzAwMDAwMDAwLCAicHJlZmVycmVkX3VzZXJuYW1lIjogImFsaWNlIiwgImVtYWlsIjogImFsaWNlQGV4YW1wbGUuY29tIiwgInJlYWxtX2FjY2VzcyI6IHsicm9sZXMiOiBbInJlYWRlciJdfX0."
+let TAMPERED = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZy0xIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9kZW1vIiwic3ViIjoiM2YxYy1hbGljZSIsImF1ZCI6InBkZnRleHQiLCJleHAiOjIwMDAwMDAwMDAuNSwibmJmIjoxNzAwMDAwMDAwLCJpYXQiOjE3MDAwMDAwMDAsInByZWZlcnJlZF91c2VybmFtZSI6ImFsaWNlIiwiZW1haWwiOiJhbGljZUBleGFtcGxlLmNvbSIsInJlYWxtX2FjY2VzcyI6eyJyb2xlcyI6WyJyZWFkZXIiXX19.MOgt-kk41wH27NhwtN-H5V7INsUj-cNMjXvCtnrazZqhy-tg7Pc-QRPWplsp0zCmu-kwXBuiy1dYudsnyB56GbC8YlWqMDjf-PFcX_Om0J4VYHlYSbyG51UJgRbawmo6WN6rD9i2mpaW1y4UAVZfX9Kjmh79YXoIBp2xtc5fChwrdOZDoGE8K9un4voSv1ZkL5XA_EZREO1TyTr1Tbl38Ug7ug6G0YjmM2LR5kxHhWmlNFC7fMMSsdgKZ0lbBausrsW1w9DPVCQcXWqRPLkbQl1lDd_LmhKvpQ3fLZhqvYMwptpM5NT4dS4fNvhJpNBYyoZDjVUTzCTk2k9cfBh0Sw"
+
+let ISSUER = "https://id.example.com/realms/demo"
+let THEN = 1800000000
+
+fn say(what: str, r: Result<Jwt>)
+    match r
+        Ok(t): println("{what}: ok, {t.subject ?? "nobody"}")
+        Err(e): println("{what}: {e}")
+
+fn main()
+    let keys = Jwks.parse(KEYS) ?? → println("no keys")
+    println(keys.length, keys.has("sig-1"), keys.has("enc-1"), keys.has("sig-9"))
+
+    // A token of the provider, and what it says.
+    let t = Jwt.verify(GOOD, keys, issuer: ISSUER, audience: "pdftext", at: THEN) ?? → println("refused")
+    println(t.algorithm, t.keyId ?? "-", t.subject ?? "-", t.issuer ?? "-")
+    println(t.audiences, t.expires ?? 0, t.notBefore ?? 0)
+    println(t.text("email") ?? "-", t.text("preferred_username") ?? "-", t.text("nothing") ?? "-")
+    println(t.claim("realm_access.roles") ?▷ _.text() ?? "-")
+
+    say("names no key", Jwt.verify(NO_KEY_NAMED, keys, issuer: ISSUER, at: THEN))
+    say("one audience, a fraction of a second", Jwt.verify(ONE_AUDIENCE, keys, audience: "pdftext", at: THEN))
+    say("nothing asked of it", Jwt.verify(GOOD, keys, at: THEN))
+
+    // What is refused.
+    say("another key", Jwt.verify(ANOTHER_KEY, keys, at: THEN))
+    say("changed", Jwt.verify(TAMPERED, keys, at: THEN))
+    say("another issuer", Jwt.verify(GOOD, keys, issuer: "https://id.example.com/realms/other", at: THEN))
+    say("another audience", Jwt.verify(GOOD, keys, audience: "tracer", at: THEN))
+    say("expired", Jwt.verify(GOOD, keys, at: 2000000100))
+    say("expired, within the leeway", Jwt.verify(GOOD, keys, at: 2000000030))
+    say("expired, no leeway", Jwt.verify(GOOD, keys, leeway: 0, at: 2000000030))
+    say("not yet", Jwt.verify(GOOD, keys, at: 1600000000))
+    say("no expiry", Jwt.verify(NO_EXPIRY, keys, at: THEN))
+    say("unsigned", Jwt.verify(UNSIGNED, keys, at: THEN))
+    say("two parts", Jwt.verify("abc.def", keys))
+    say("not Base64 of JSON", Jwt.verify("abc.def.ghi", keys))
+
+    // Reading without checking gives what was written, whoever wrote it.
+    let written = Jwt.read(TAMPERED) ?? → println("unread")
+    println(written.audiences, (Jwt.read(UNSIGNED) ?? → println("unread")).algorithm)
+
+    // Key sets that are none.
+    for text in ["not json", r"{}", r"""{"keys":[{"kty":"EC","crv":"P-256"}]}"""]
+        match Jwks.parse(text)
+            Ok(k): println("keys: {k.length}")
+            Err(e): println(e)
+
+    // A token of one's own.
+    let secret = "the-secret-of-this-program"
+    let own = Jwt.signHmac(Map(["sub": Str("7"), "exp": Int(2000), "aud": Str("me")]), secret)
+    println(own)
+    say("own", Jwt.verifyHmac(own, secret, audience: "me", at: 1000))
+    say("own, another secret", Jwt.verifyHmac(own, "another", at: 1000))
+    say("own, expired", Jwt.verifyHmac(own, secret, at: 3000))
+    say("own, as the provider's", Jwt.verify(own, keys, at: 1000))
+    say("the provider's, as own", Jwt.verifyHmac(GOOD, secret, at: THEN))
+    say("own, no expiry", Jwt.verifyHmac(Jwt.signHmac(Map(["sub": Str("7")]), secret), secret))

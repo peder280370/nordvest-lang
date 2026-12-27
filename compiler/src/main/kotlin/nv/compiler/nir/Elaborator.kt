@@ -1325,7 +1325,7 @@ class Elaborator(
             "signal", "sql", "unicode")
         val STD_MODULES = listOf(
             "core", "string", "math", "collections", "iter", "fmt", "io", "fs", "process", "time", "rand", "hash",
-            "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv", "crypto", "value", "mime", "toml", "template", "xml", "html", "net", "url", "http",
+            "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv", "crypto", "value", "mime", "toml", "template", "xml", "html", "net", "url", "http", "jwt",
         )
     }
 }

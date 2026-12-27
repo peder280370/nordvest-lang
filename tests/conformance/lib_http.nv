@@ -83,7 +83,14 @@ fn raw(port: int, text: str) → str
     let answer = c.readAllText() ?? → "no answer"
     → answer.lines().filter(line → ¬line.startsWith("Date:")).join(" / ")
 
+fn who(headers: [str: str]) → str
+    let (name, password) = Request.of("GET", "/", headers: headers).basicAuth() ?? → "nobody"
+    → "{name} / {password}"
+
 fn main()
+    // The Basic way of saying who asks: "Aladdin:open sesame" (RFC 7617), a password with a colon, and what is not that.
+    println(who(["Authorization": "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="]), "|", who(["authorization": "basic YTpiOmM="]))
+    println(who([:]), "|", who(["Authorization": "Bearer QWxhZGRpbjpvcGVuIHNlc2FtZQ=="]), "|", who(["Authorization": "Basic bm9jb2xvbg=="]), "|", who(["Authorization": "Basic %%%"]))
     let directory = "nv_lib_http_files"
     mkdir(directory)
     writeText(joinPath(directory, "site.css"), "body \{ margin: 0 }\n")

@@ -24,8 +24,8 @@ object CodePictures {
     private const val MIN_WIDTH = 830.0       // the width of a README's column on GitHub
     private const val SYMBOLS = "→∑∏∈∉∀∃∧∨¬⇒≥≤≠÷π∞⊕▷×√"
     private const val LARGE = "∑∏"
-    /** Drawn smaller: a triangle of the mathematical font fills its whole height, and would stand above the brackets. */
-    private const val SMALL = "▷"
+    /** Drawn by hand: the triangle of the mathematical font fills its whole height and is thin, and would stand above the brackets. */
+    private const val TRIANGLE = '▷'
     /** Drawn with the code font where it has them, so that `≤` is the size of the `<` beside it. */
     private const val AS_CODE = "≤≥≠"
 
@@ -64,13 +64,7 @@ object CodePictures {
         val code = codeFont.deriveFont(SIZE)
         val symbol = mathsFont.deriveFont(SIZE * 1.3f)
         val large = mathsFont.deriveFont(SIZE * 1.1f)
-        val small = mathsFont.deriveFont(SIZE * 0.8f)
         val other = mathsFont.deriveFont(SIZE)
-        /** How far down a small symbol goes to have its middle where the middle of the code font's `+` is. */
-        fun onAxis(c: Char): Double {
-            val axis = code.createGlyphVector(context, "+").visualBounds.centerY
-            return axis - small.createGlyphVector(context, c.toString()).visualBounds.centerY
-        }
         val cell = code.getStringBounds("m", context).width
 
         // Each shape is written once and used wherever its character stands.
@@ -99,6 +93,29 @@ object CodePictures {
             id
         }
 
+        /**
+         * The pipeline's triangle: as tall as a lower-case letter, its middle where the middle of `+` is,
+         * and its line as thick as the bar of `+`. An outline, so a triangle with a smaller one cut out.
+         */
+        fun triangle(): String = shapes.getOrPut("triangle") {
+            val plus = code.createGlyphVector(context, "+").visualBounds
+            val h = code.createGlyphVector(context, "x").visualBounds.height * 1.05
+            val w = h * 0.82
+            val cy = plus.centerY
+            val t = code.createGlyphVector(context, "-").visualBounds.height
+            val pts = listOf(-w / 2 to cy - h / 2, w / 2 to cy, -w / 2 to cy + h / 2)
+            // The centre of the circle inside the triangle, towards which the inner one shrinks.
+            val side = Math.hypot(w, h / 2)
+            val r = (w * h / 2) / (h / 2 + side)
+            val ix = -w / 2 + r
+            val k = (r - t) / r
+            val inner = pts.map { (x, y) -> ix + (x - ix) * k to cy + (y - cy) * k }.reversed()
+            fun path(ps: List<Pair<Double, Double>>) = "M" + ps.joinToString("L") { "${num(it.first)} ${num(it.second)}" } + "Z"
+            val id = "g${shapes.size}"
+            defs.append("<path id=\"$id\" d=\"${path(pts)}${path(inner)}\"/>\n")
+            id
+        }
+
         val lines = source.trimEnd('\n').split("\n")
         val colours = LanguageService().colours(source, path).groupBy { it.line }
         val body = StringBuilder()
@@ -124,7 +141,7 @@ object CodePictures {
                     // followed by a space, and leans into it.
                     !prose && c in LARGE -> { x += cell / 2 + 2.0; y = 1.5; shape(large, c, true) }
                     c in AS_CODE && code.canDisplay(c) -> shape(code, c, false)
-                    !prose && c in SMALL -> { x += cell / 2; y = onAxis(c); shape(small, c, true) }
+                    !prose && c == TRIANGLE -> { x += cell / 2; triangle() }
                     !prose && c in SYMBOLS -> { x += cell / 2; y = 1.0; shape(symbol, c, true) }
                     code.canDisplay(c) -> shape(code, c, false)
                     else -> { x += cell / 2; shape(other, c, true) }

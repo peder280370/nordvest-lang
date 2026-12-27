@@ -20,8 +20,8 @@
  * to a handler. In a route, `:name` stands for one piece of the path and `*name` for all the rest.
  *
  * The server speaks HTTP/1.1, each connection in a task of its own, and a handler that panics is the
- * answer 500 and not the end of the program. Nothing is encrypted: put it behind a proxy that is, and
- * the client reads `http:` addresses only.
+ * answer 500 and not the end of the program. The client reads `https:` addresses too, and a server
+ * that is given an `identity` answers over TLS (`std.net`).
  */
 module std.http
 
@@ -347,6 +347,26 @@ pub class Request(pub method: str, pub target: str, pub headers: Headers, pub bo
      */
     pub fn cookie(name: str) → str?
         → cookies[name]
+
+    /**
+     * The name and the password that came with the request the Basic way (RFC 7617): the header
+     * `Authorization: Basic …`, which a browser sends after asking the user, and a program when it is
+     * told to. They are as the sender wrote them and nothing has checked them: compare the password
+     * with `Secret.same` of `std.crypto`. They travel readable, so only over https.
+     *
+     * nil: there is no such header, or it is not Basic, not Base64, or has no colon.
+     *
+     * aka: basic, credentials, authorization, userAndPassword
+     */
+    @since("0.2.0")
+    pub fn basicAuth() → (str, str)?
+        let given = header("Authorization") ?? → nil
+        if ¬given.lower().startsWith("basic ")
+            → nil
+        let bytes = Base64.decode(given.slice(6).trim()) ?? → nil
+        let pair = Utf8.decode(bytes) ?? → nil
+        let colon = pair.indexOf(":")
+        → if colon < 0 then nil else (pair.slice(0, colon), pair.slice(colon + 1))
 
     /**
      * The media type the body is said to have.
