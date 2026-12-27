@@ -249,7 +249,7 @@ internal fun Elaborator.callMethod(recv: X, name: String, args: List<CallArg>, e
                         val idx = t.info.fieldIndex(a.name ?: err("copy takes named arguments, as in copy(x: 1)", a.span))
                         if (idx < 0) err("'${t.info.name}' has no field '${a.name}'", a.span)
                         val ft = t.info.fields[idx].ty.subst(m)
-                        stmts += SStore(c, idx + 2, copyIfStruct(coerce(expr(a.expr, ft), ft, a.span)))
+                        stmts += SStore(c, Layout.FIELDS + idx, copyIfStruct(coerce(expr(a.expr, ft), ft, a.span)))
                     }
                     return XBlock(stmts, c)
                 }
@@ -268,7 +268,7 @@ internal fun Elaborator.callMethod(recv: X, name: String, args: List<CallArg>, e
                 return callFn(f, recv, args, expected, span, m, typeArgs)
             }
             builtinMethod(recv, name, args, span)?.let { return it }
-            err("'${recv.ty.zonk().show()}' has no method '$name'" + nearest(name, builtinMemberNames(recv.ty)), span)
+            err("'${recv.ty.zonk().show()}' has no method '$name'" + nearest(name, builtins.names(recv.ty)), span)
         }
     }
 }
@@ -282,7 +282,7 @@ internal fun Elaborator.member(obj: X, name: String, span: SourceSpan?): X {
             val idx = t.info.fieldIndex(name)
             if (idx >= 0) {
                 checkVisible(name, fileOf[t.info], t.info.fields[idx].visibility, span)
-                return unword(XLoad(obj, idx + 2), t.info.fields[idx].ty.subst(m))
+                return unword(XLoad(obj, Layout.FIELDS + idx), t.info.fields[idx].ty.subst(m))
             }
             t.info.findProperty(name)?.let { p ->
                 if (isModel(p)) modelUse(span)
@@ -317,7 +317,7 @@ internal fun Elaborator.member(obj: X, name: String, span: SourceSpan?): X {
             val i = t.names.indexOf(name).takeIf { it >= 0 } ?: name.toIntOrNull()?.takeIf { it in t.items.indices }
                 ?: when (name) { "first" -> 0; "second" -> 1; "third" -> 2; "key" -> 0; "value" -> 1; else -> null }?.takeIf { it in t.items.indices }
                 ?: err("the tuple ${t.show()} has no element '$name'", span)
-            return unword(XLoad(obj, 4 + i), t.items[i])
+            return unword(XLoad(obj, Layout.TUPLE_ITEMS + i), t.items[i])
         }
         is TEnum -> return when (name) {
             "name" -> rt("nv_to_str", TStr, word(obj), XEnumDesc(t.info))
@@ -340,7 +340,7 @@ internal fun Elaborator.member(obj: X, name: String, span: SourceSpan?): X {
             val key = when (t) { TInt -> "int"; TFloat -> "float"; TStr -> "str"; TBool -> "bool"; TChar -> "char"; is TArray -> "array"; is TMap -> "map"; else -> "" }
             extProps[key]?.get(name)?.let { return callFn(it, obj, emptyList(), null, span) }
             extMethods[key]?.get(name)?.takeIf { it.params.isEmpty() }?.let { return callFn(it, obj, emptyList(), null, span) }
-            return builtinMethod(obj, name, emptyList(), span) ?: err("'${obj.ty.zonk().show()}' has no member '$name'" + nearest(name, builtinMemberNames(obj.ty)), span)
+            return builtinMethod(obj, name, emptyList(), span) ?: err("'${obj.ty.zonk().show()}' has no member '$name'" + nearest(name, builtins.names(obj.ty)), span)
         }
     }
 }
@@ -501,78 +501,11 @@ private fun Elaborator.forceUnwrapInt(s: X): X {
 
 // ── built-in methods ──────────────────────────────────────────────────────
 
-private class StrM(val sym: String, val params: List<Pair<Ty, X?>>, val ret: Ty)
-
 /**
- * Names to suggest for a misspelt member of a built-in type. Only for "did you mean": the
- * methods themselves are in [builtinMethod], and a name missing here is merely never suggested.
+ * A method of a built-in type: a row of [Builtins]. On a number an argument that the method does
+ * not take is an error: `x.round(2)` once compiled and rounded to a whole number, with the 2 never looked at.
  */
-private val ARRAY_MEMBERS = listOf("length", "isEmpty", "first", "last", "push", "pop", "insert", "removeAt", "remove", "clear",
-    "contains", "indexOf", "map", "flatMap", "filter", "forEach", "reduce", "any", "all", "find", "findIndex", "sum", "product",
-    "min", "max", "average", "sorted", "sortedBy", "reversed", "join", "slice", "take", "drop", "copy", "concat", "distinct", "zip", "enumerate",
-    "pushAll", "chunked", "groupBy", "minBy", "maxBy", "lazy")
-// The names `builtinMethod` answers to, for "did you mean". Keep them in step with it.
-private val INT_MEMBERS = listOf("toFloat", "toChar", "toString", "abs", "pow", "isEven", "isOdd", "countOnes", "leadingZeros", "trailingZeros",
-    "byteSwap", "mulHigh", "wrappingAdd", "wrappingSub", "wrappingMul", "checkedAdd", "checkedSub", "checkedMul", "toHex", "toBinary")
-private val FLOAT_MEMBERS = listOf("toInt", "toString", "abs", "sqrt", "floor", "ceil", "round", "trunc", "sin", "cos", "tan", "exp", "log", "pow",
-    "isNaN", "isInfinite", "format")
-private val CHAR_MEMBERS = listOf("toInt", "toString", "isDigit", "isLetter", "isWhitespace", "isUpper", "isLower", "toUpper", "toLower")
-private val MAP_MEMBERS = listOf("length", "isEmpty", "keys", "values", "entries", "contains", "get", "getOrDefault", "set", "remove", "forEach",
-    "setAll", "copy", "mapValues")
-
-internal fun builtinMemberNames(t: Ty): Collection<String> = when (t.head()) {
-    TStr -> STR_METHODS.keys + listOf("charAt", "first", "last", "isNotEmpty", "format")
-    is TArray -> ARRAY_MEMBERS
-    is TMap -> MAP_MEMBERS
-    TInt -> INT_MEMBERS
-    TFloat -> FLOAT_MEMBERS
-    TChar -> CHAR_MEMBERS
-    is TResult -> listOf("isOk", "isErr", "unwrap", "expect", "unwrapOr", "value", "error")
-    is TSeq -> listOf("next", "first", "map", "flatMap", "filter", "take", "drop", "takeWhile", "dropWhile", "zip", "enumerate", "chunked",
-        "toArray", "forEach", "reduce", "find", "any", "all", "count", "sum", "min", "max", "join", "sorted")
-    is TChan -> listOf("send", "receive", "tryReceive", "close", "isClosed", "length")
-    is TTask -> listOf("wait", "isDone")
-    is TBuffer -> listOf("length", "toArray")
-    else -> emptyList()
-}
-
-private val STR_METHODS: Map<String, StrM> = HashMap<String, StrM>().apply {
-    fun m(names: String, sym: String, ret: Ty, vararg ps: Pair<Ty, X?>) { for (n in names.split(",")) put(n, StrM(sym, ps.toList(), ret)) }
-    val s = TStr to null; val i = TInt to null
-    m("length,len,count,size", "nv_str_len", TInt)
-    m("byteLength", "nv_str_byte_len", TInt)
-    m("isEmpty", "nv_str_is_empty", TBool)
-    m("upper,toUpper,toUpperCase,uppercase,uppercased", "nv_str_to_upper", TStr)
-    m("lower,toLower,toLowerCase,lowercase,lowercased", "nv_str_to_lower", TStr)
-    m("trim,strip", "nv_str_trim", TStr)
-    m("trimStart,trimLeft", "nv_str_trim_start", TStr)
-    m("trimEnd,trimRight", "nv_str_trim_end", TStr)
-    m("contains,includes", "nv_str_contains", TBool, s)
-    m("startsWith,hasPrefix", "nv_str_starts_with", TBool, s)
-    m("endsWith,hasSuffix", "nv_str_ends_with", TBool, s)
-    m("indexOf", "nv_str_index_of", TInt, s)
-    m("lastIndexOf", "nv_str_last_index_of", TInt, s)
-    m("split", "nv_str_split", TArray(TStr), s)
-    m("lines", "nv_str_lines", TArray(TStr))
-    m("chars", "nv_str_chars", TArray(TChar))
-    m("bytes", "nv_str_bytes", TArray(TInt))
-    m("replace,replaceAll", "nv_str_replace", TStr, s, s)
-    m("repeat", "nv_str_repeat", TStr, i)
-    m("reversed,reverse", "nv_str_reverse", TStr)
-    m("slice,substring,substr", "nv_str_slice", TStr, i, TInt to XInt(Long.MAX_VALUE))
-    m("toInt,parseInt", "nv_str_to_int", TNullable(TInt))
-    m("toFloat,parseFloat", "nv_str_to_float", TNullable(TFloat))
-    m("padLeft,padStart", "nv_str_pad_left", TStr, i, TStr to XStr(" "))
-    m("padRight,padEnd", "nv_str_pad_right", TStr, i, TStr to XStr(" "))
-    m("capitalize,capitalized", "nv_str_capitalize", TStr)
-    m("count_of,occurrences", "nv_str_count", TInt, s)
-}
-
-/**
- * A method of a built-in type. On a number an argument that the method does not take is an error:
- * `x.round(2)` once compiled and rounded to a whole number, with the 2 never looked at.
- */
-private fun Elaborator.builtinMethod(recv: X, name: String, args: List<CallArg>, span: SourceSpan?): X? {
+internal fun Elaborator.builtinMethod(recv: X, name: String, args: List<CallArg>, span: SourceSpan?): X? {
     val taken = IntArray(1)
     val x = builtinMethodOf(recv, name, args, span, taken) ?: return null
     val head = recv.ty.head()
@@ -585,249 +518,11 @@ private fun Elaborator.builtinMethod(recv: X, name: String, args: List<CallArg>,
 }
 
 private fun Elaborator.builtinMethodOf(recv: X, name: String, args: List<CallArg>, span: SourceSpan?, taken: IntArray): X? {
-    fun arg(i: Int, ty: Ty? = null): X {
-        val a = args.getOrNull(i) ?: err("'$name' needs ${i + 1} argument(s)", span)
-        taken[0] = maxOf(taken[0], i + 1)
-        val x = expr(a.expr, ty)
-        return if (ty != null) coerce(x, ty, a.expr.span) else x
-    }
-    fun none() = args.isEmpty()
     (recv.ty.head() as? TVec)?.let { v -> return vecMethod(recv, v, name, args) }
     ptrMember(recv, name, args, span)?.let { return it }
-    if (none() && (name == "toString" || name == "str" || name == "description")) return toStr(recv)
-    if (none() && (name == "hash" || name == "hashCode")) return whenKnown(recv.ty, TInt) { env -> rt("nv_hash", TInt, word(recv), descOf(recv.ty, env)) }
-    when (val t = recv.ty.head()) {
-        TStr -> {
-            if (name == "charAt" && args.size == 1) return retype(rt("nv_str_char_at", TInt, recv, arg(0, TInt)), TChar)
-            if (name == "join" && args.size == 1) return rt("nv_array_join", TStr, arg(0), recv)
-            if ((name == "first" || name == "last") && none()) return rt(if (name == "first") "nv_str_first" else "nv_str_last", TNullable(TChar), recv)
-            if (name == "isNotEmpty" && none()) return XNot(rt("nv_str_is_empty", TBool, recv))
-            if (name == "format") return null
-            val m = STR_METHODS[name] ?: return null
-            val need = m.params.count { it.second == null }
-            if (args.size < need || args.size > m.params.size) err("'$name' takes ${if (need == m.params.size) "$need" else "$need to ${m.params.size}"} argument(s)", span)
-            val xs = m.params.mapIndexed { i, (ty, dflt) -> if (i < args.size) arg(i, ty) else dflt!! }
-            return XRt(m.sym, listOf(recv) + xs, m.ret)
-        }
-        is TArray -> {
-            val el = t.elem
-            fun fn(i: Int, ps: List<Ty>, ret: Ty) = arg(i, TFn(ps, ret))
-            return when (name) {
-                "length", "len", "count", "size" -> if (none()) rt("nv_array_len", TInt, recv)
-                    else if (name == "count") rt("nv_array_count_where", TInt, recv, fn(0, listOf(el), TBool)) else null
-                "isEmpty" -> XBin(BinaryOp.EQ, rt("nv_array_len", TInt, recv), XInt(0), TBool, null)
-                "isNotEmpty" -> XBin(BinaryOp.NEQ, rt("nv_array_len", TInt, recv), XInt(0), TBool, null)
-                "first" -> if (none()) rt("nv_array_first", TNullable(el), recv) else rt("nv_array_find", TNullable(el), recv, fn(0, listOf(el), TBool))
-                "last" -> rt("nv_array_last", TNullable(el), recv)
-                "get" -> rt("nv_array_at", TNullable(el), recv, arg(0, TInt))
-                "push", "append", "add" -> rt("nv_array_push", TUnit, recv, word(copyIfStruct(arg(0, el))))
-                "pop", "removeLast" -> unword(rt("nv_array_pop", TWord, recv), el)
-                "insert" -> rt("nv_array_insert", TUnit, recv, arg(0, TInt), word(arg(1, el)))
-                "removeAt" -> unword(rt("nv_array_remove_at", TWord, recv, arg(0, TInt)), el)
-                "remove" -> rt("nv_array_remove", TBool, recv, word(arg(0, el)))
-                "clear" -> rt("nv_array_clear", TUnit, recv)
-                "set" -> rt("nv_array_set", TUnit, recv, arg(0, TInt), word(arg(1, el)))
-                "contains", "includes" -> rt("nv_array_contains", TBool, recv, word(arg(0, el)))
-                "indexOf" -> rt("nv_array_index_of", TInt, recv, word(arg(0, el)))
-                "map" -> { val u = meta(); val f = fn(0, listOf(el), u); rt("nv_array_map", TArray(u), recv, f, descOf(u)) }
-                "flatMap" -> { val u = meta(); val f = fn(0, listOf(el), TArray(u)); rt("nv_array_flat_map", TArray(u), recv, f, descOf(u)) }
-                "filter", "where" -> rt("nv_array_filter", recv.ty, recv, fn(0, listOf(el), TBool))
-                "forEach", "each" -> rt("nv_array_each", TUnit, recv, fn(0, listOf(el), TUnit))
-                "reduce", "fold" -> {
-                    val init = arg(0)
-                    val acc: Ty = if (init.ty.head() == TInt && el.head() == TFloat) TFloat else init.ty
-                    unword(rt("nv_array_reduce", TWord, recv, word(coerce(init, acc, span)), fn(1, listOf(acc, el), acc)), acc)
-                }
-                "any" -> if (none()) rt("nv_array_any_true", TBool, recv) else rt("nv_array_any", TBool, recv, fn(0, listOf(el), TBool))
-                "all" -> if (none()) rt("nv_array_all_true", TBool, recv) else rt("nv_array_all", TBool, recv, fn(0, listOf(el), TBool))
-                "find" -> rt("nv_array_find", TNullable(el), recv, fn(0, listOf(el), TBool))
-                "findIndex", "indexWhere" -> rt("nv_array_find_index", TInt, recv, fn(0, listOf(el), TBool))
-                "sum" -> unword(rt("nv_array_sum", TWord, recv), el)
-                "product" -> unword(rt("nv_array_product", TWord, recv), el)
-                "min" -> unword(rt("nv_array_min", TWord, recv), el)
-                "max" -> unword(rt("nv_array_max", TWord, recv), el)
-                "average", "mean" -> rt("nv_array_mean", TFloat, recv)
-                "sorted", "sort" -> if (none()) (if (name == "sort") rt("nv_array_sort_in_place", TUnit, recv) else rt("nv_array_sorted", recv.ty, recv))
-                    else rt("nv_array_sorted_with", recv.ty, recv, fn(0, listOf(el, el), TBool))
-                "sortedBy", "sortBy" -> { val k = meta(); val f = fn(0, listOf(el), k); rt("nv_array_sorted_by", recv.ty, recv, f, descOf(k)) }
-                "reversed", "reverse" -> rt("nv_array_reversed", recv.ty, recv)
-                "join" -> rt("nv_array_join", TStr, recv, if (none()) XStr("") else arg(0, TStr))
-                "slice" -> rt("nv_array_slice", recv.ty, recv, arg(0, TInt), if (args.size > 1) arg(1, TInt) else XInt(Long.MAX_VALUE))
-                "take" -> rt("nv_array_slice", recv.ty, recv, XInt(0), arg(0, TInt))
-                "drop", "skip" -> rt("nv_array_slice", recv.ty, recv, arg(0, TInt), XInt(Long.MAX_VALUE))
-                "copy", "clone", "toArray" -> rt("nv_array_copy", recv.ty, recv)
-                "concat" -> rt("nv_array_concat", recv.ty, recv, arg(0, recv.ty))
-                "distinct", "unique" -> rt("nv_array_distinct", recv.ty, recv)
-                "zip" -> {
-                    val other = arg(0); val oe = (other.ty.head() as? TArray)?.elem ?: err("zip needs an array", span)
-                    rt("nv_array_zip", TArray(TTuple(listOf(el, oe))), recv, other)
-                }
-                "enumerate", "enumerated", "indexed" -> rt("nv_array_enumerate", TArray(TTuple(listOf(TInt, el))), recv)
-                "lazy", "asSequence", "stream" -> rt("nv_gen_from_array", TSeq(el), recv)
-                "pushAll", "addAll", "appendAll", "extend" -> rt("nv_array_push_all", TUnit, recv, arg(0, recv.ty))
-                "chunked", "chunks" -> rt("nv_array_chunked", TArray(recv.ty), recv, arg(0, TInt))
-                "groupBy" -> { val k = meta(); val f = fn(0, listOf(el), k); rt("nv_array_group_by", TMap(k, recv.ty), recv, f, descOf(k), descOf(recv.ty)) }
-                "minBy", "maxBy" -> { val k = meta(); val f = fn(0, listOf(el), k); rt("nv_array_extreme_by", TNullable(el), recv, f, descOf(k), XInt(if (name == "minBy") -1 else 1)) }
-                else -> null
-            }
-        }
-        is TMap -> {
-            val k = t.key; val v = t.value
-            return when (name) {
-                "length", "len", "count", "size" -> rt("nv_map_len", TInt, recv)
-                "isEmpty" -> XBin(BinaryOp.EQ, rt("nv_map_len", TInt, recv), XInt(0), TBool, null)
-                "keys" -> rt("nv_map_keys", TArray(k), recv)
-                "values" -> rt("nv_map_values", TArray(v), recv)
-                "entries", "items" -> rt("nv_map_entries", TArray(TTuple(listOf(k, v), listOf("key", "value"))), recv)
-                "contains", "containsKey", "has", "hasKey" -> rt("nv_map_has", TBool, recv, word(arg(0, k)))
-                "get" -> if (args.size == 2) unword(rt("nv_map_get_or", TWord, recv, word(arg(0, k)), word(arg(1, v))), v)
-                    else rt("nv_map_lookup", TNullable(v), recv, word(arg(0, k)))
-                "getOrDefault", "getOr" -> unword(rt("nv_map_get_or", TWord, recv, word(arg(0, k)), word(arg(1, v))), v)
-                "set", "put", "insert" -> rt("nv_map_set", TUnit, recv, word(arg(0, k)), word(copyIfStruct(arg(1, v))))
-                "remove", "delete" -> rt("nv_map_remove", TBool, recv, word(arg(0, k)))
-                "forEach", "each" -> rt("nv_map_each", TUnit, recv, arg(0, TFn(listOf(k, v), TUnit)))
-                "setAll", "putAll", "addAll", "merge", "update" -> rt("nv_map_set_all", TUnit, recv, arg(0, recv.ty))
-                "copy", "clone" -> rt("nv_map_copy", recv.ty, recv, descOf(k), descOf(v))
-                "mapValues" -> { val u = meta(); val f = arg(0, TFn(listOf(v), u)); rt("nv_map_map_values", TMap(k, u), recv, f, descOf(k), descOf(u)) }
-                else -> null
-            }
-        }
-        TInt -> return when (name) {
-            "toFloat" -> XConv(Conv.INT_TO_FLOAT, recv, TFloat)
-            "toInt" -> recv
-            "toChar" -> retype(recv, TChar)
-            "abs" -> { val (l, a) = temp(recv, "a"); XBlock(listOf(l), XIf(XBin(BinaryOp.LT, a, XInt(0), TBool, null), XNeg(a), a, TInt)) }
-            "pow" -> XBin(BinaryOp.POWER, recv, arg(0, TInt), TInt, span)
-            "isEven" -> XBin(BinaryOp.EQ, XBin(BinaryOp.BIT_AND, recv, XInt(1), TInt, null), XInt(0), TBool, null)
-            "isOdd" -> XBin(BinaryOp.NEQ, XBin(BinaryOp.BIT_AND, recv, XInt(1), TInt, null), XInt(0), TBool, null)
-            // One processor instruction each, where the processor has it.
-            "countOnes", "popCount" -> XPrim("int.ctpop", listOf(recv), TInt)
-            "leadingZeros" -> XPrim("int.ctlz", listOf(recv), TInt)
-            "trailingZeros" -> XPrim("int.cttz", listOf(recv), TInt)
-            "byteSwap" -> XPrim("int.bswap", listOf(recv), TInt)
-            "mulHigh" -> XPrim("int.mulhigh", listOf(recv, arg(0, TInt)), TInt)
-            // Arithmetic that says what it does at the edge of `int`, whatever the build: `wrapping…`
-            // keeps the low 64 bits, `checked…` gives nil when the result does not fit.
-            "wrappingAdd" -> XPrim("int.wadd", listOf(recv, arg(0, TInt)), TInt)
-            "wrappingSub" -> XPrim("int.wsub", listOf(recv, arg(0, TInt)), TInt)
-            "wrappingMul" -> XPrim("int.wmul", listOf(recv, arg(0, TInt)), TInt)
-            "checkedAdd", "checkedSub", "checkedMul" -> {
-                val op = name.removePrefix("checked").lowercase()
-                val (la, a) = temp(recv, "a"); val (lb, b) = temp(arg(0, TInt), "b")
-                val ty = TNullable(TInt)
-                XBlock(listOf(la, lb), XIf(XPrim("int.o$op", listOf(a, b), TBool), XNull(ty), retype(box(XPrim("int.w$op", listOf(a, b), TInt)), ty), ty))
-            }
-            "toHex", "hex" -> rt("nv_format", TStr, recv, XSym("nv_desc_int"), XStr("x"))
-            "toBinary" -> rt("nv_format", TStr, recv, XSym("nv_desc_int"), XStr("b"))
-            else -> null
-        }
-        TFloat -> return when (name) {
-            "toInt", "truncate" -> XConv(Conv.FLOAT_TO_INT, recv, TInt)
-            "toFloat" -> recv
-            "abs" -> rt("fabs", TFloat, recv)
-            "sqrt", "floor", "ceil", "round", "trunc", "sin", "cos", "tan", "exp", "log" -> rt(name, TFloat, recv)
-            "pow" -> rt("pow", TFloat, recv, arg(0, TFloat))
-            "isNaN", "isNan" -> XBin(BinaryOp.NEQ, recv, recv, TBool, null)
-            "isInfinite" -> XBin(BinaryOp.EQ, rt("fabs", TFloat, recv), XFloat(Double.POSITIVE_INFINITY), TBool, null)
-            "format", "toFixed" -> rt("nv_format", TStr, word(recv), XSym("nv_desc_float"),
-                if (name == "toFixed") XBin(BinaryOp.PLUS, XBin(BinaryOp.PLUS, XStr("."), toStr(arg(0, TInt)), TStr, null), XStr("f"), TStr, null) else arg(0, TStr))
-            else -> null
-        }
-        TChar -> return when (name) {
-            "toInt", "code", "codePoint" -> retype(recv, TInt)
-            "isDigit" -> rt("nv_char_is_digit", TBool, retype(recv, TInt))
-            "isLetter", "isAlpha" -> rt("nv_char_is_letter", TBool, retype(recv, TInt))
-            "isWhitespace", "isSpace" -> rt("nv_char_is_space", TBool, retype(recv, TInt))
-            "isUpper" -> rt("nv_char_is_upper", TBool, retype(recv, TInt))
-            "isLower" -> rt("nv_char_is_lower", TBool, retype(recv, TInt))
-            "toUpper", "upper" -> retype(rt("nv_char_to_upper", TInt, retype(recv, TInt)), TChar)
-            "toLower", "lower" -> retype(rt("nv_char_to_lower", TInt, retype(recv, TInt)), TChar)
-            else -> null
-        }
-        is TResult -> return when (name) {
-            "isOk" -> XNot(isErr(recv))
-            "isErr" -> isErr(recv)
-            "unwrap", "expect" -> { val (l, r) = temp(recv, "res"); XBlock(listOf(l, SIf(isErr(r), listOf(SExpr(panicX(rt("nv_error_message", TStr, unword(XLoad(r, 3), TAny))))), emptyList())), unword(XLoad(r, 3), t.ok)) }
-            "unwrapOr" -> { val (l, r) = temp(recv, "res"); XBlock(listOf(l), XIf(isErr(r), arg(0, t.ok), unword(XLoad(r, 3), t.ok), t.ok)) }
-            "value", "ok" -> { val (l, r) = temp(recv, "res"); val ty = TNullable(t.ok); XBlock(listOf(l), XIf(isErr(r), XNull(ty), retype(box(unword(XLoad(r, 3), t.ok)), ty), ty)) }
-            "error", "err" -> { val (l, r) = temp(recv, "res"); val ty = TNullable(t.err); XBlock(listOf(l), XIf(isErr(r), retype(box(fromAny(unword(XLoad(r, 3), TAny), t.err)), ty), XNull(ty), ty)) }
-            else -> null
-        }
-        TAny -> return when (name) {
-            "message", "description", "msg" -> rt("nv_error_message", TStr, recv)
-            "typeName" -> rt("nv_type_name", TStr, recv)
-            else -> null
-        }
-        is TSeq -> {
-            // The names an array has. What gives a sequence pulls nothing; what gives a value pulls only as far as it must.
-            val el = t.elem
-            fun fn(i: Int, ps: List<Ty>, ret: Ty) = arg(i, TFn(ps, ret))
-            fun all() = rt("nv_gen_take", TArray(el), recv, XInt(Long.MAX_VALUE), descOf(el))
-            return when (name) {
-                "next" -> rt("nv_gen_next", TNullable(el), recv)
-                "first" -> if (none()) rt("nv_gen_next", TNullable(el), recv) else rt("nv_gen_find", TNullable(el), recv, fn(0, listOf(el), TBool))
-                "map" -> { val u = meta(); val f = fn(0, listOf(el), u); rt("nv_gen_map", TSeq(u), recv, f, descOf(u)) }
-                "flatMap" -> { val u = meta(); val f = fn(0, listOf(el), TArray(u)); rt("nv_gen_flat_map", TSeq(u), recv, f, descOf(u)) }
-                "filter", "where" -> rt("nv_gen_filter", recv.ty, recv, fn(0, listOf(el), TBool))
-                "take", "limit" -> rt("nv_gen_limit", recv.ty, recv, arg(0, TInt))
-                "drop", "skip" -> rt("nv_gen_drop", recv.ty, recv, arg(0, TInt))
-                "takeWhile" -> rt("nv_gen_take_while", recv.ty, recv, fn(0, listOf(el), TBool))
-                "dropWhile", "skipWhile" -> rt("nv_gen_drop_while", recv.ty, recv, fn(0, listOf(el), TBool))
-                "zip" -> {
-                    val other = arg(0)
-                    val o = when (val ot = other.ty.head()) {
-                        is TSeq -> other to ot.elem
-                        is TArray -> rt("nv_gen_from_array", TSeq(ot.elem), other) to ot.elem
-                        else -> err("zip needs a sequence or an array", span)
-                    }
-                    rt("nv_gen_zip", TSeq(TTuple(listOf(el, o.second))), recv, o.first)
-                }
-                "enumerate", "enumerated", "indexed" -> rt("nv_gen_enumerate", TSeq(TTuple(listOf(TInt, el))), recv)
-                "chunked", "chunks" -> rt("nv_gen_chunked", TSeq(TArray(el)), recv, arg(0, TInt))
-                "lazy" -> recv
-                "toArray", "collect", "toList" -> all()
-                "forEach", "each" -> rt("nv_gen_each", TUnit, recv, fn(0, listOf(el), TUnit))
-                "reduce", "fold" -> {
-                    val init = arg(0)
-                    val acc: Ty = if (init.ty.head() == TInt && el.head() == TFloat) TFloat else init.ty
-                    unword(rt("nv_gen_reduce", TWord, recv, word(coerce(init, acc, span)), fn(1, listOf(acc, el), acc)), acc)
-                }
-                "find" -> rt("nv_gen_find", TNullable(el), recv, fn(0, listOf(el), TBool))
-                "any" -> if (none()) null else rt("nv_gen_any", TBool, recv, fn(0, listOf(el), TBool))
-                "all" -> if (none()) null else rt("nv_gen_all", TBool, recv, fn(0, listOf(el), TBool))
-                "count", "length", "size" -> if (none()) rt("nv_gen_count", TInt, recv) else rt("nv_gen_count", TInt, rt("nv_gen_filter", recv.ty, recv, fn(0, listOf(el), TBool)))
-                // Anything else an array can answer needs every value: sum, min, max, join, sorted, …
-                "sum", "product", "min", "max", "average", "mean", "sorted", "sortedBy", "reversed", "join", "distinct", "contains", "last", "groupBy", "minBy", "maxBy" ->
-                    builtinMethod(all(), name, args, span)
-                else -> null
-            }
-        }
-        is TChan -> return when (name) {
-            "send" -> rt("nv_chan_send", TUnit, recv, word(arg(0, t.elem)))
-            "receive", "recv" -> rt("nv_chan_recv", TNullable(t.elem), recv)
-            "tryReceive", "tryRecv" -> rt("nv_chan_try_recv", TNullable(t.elem), recv)
-            "close" -> rt("nv_chan_close", TUnit, recv)
-            "isClosed" -> rt("nv_chan_is_closed", TBool, recv)
-            "length", "count" -> rt("nv_chan_len", TInt, recv)
-            else -> null
-        }
-        is TBuffer -> return when (name) {
-            "length", "len", "count", "size" -> if (none()) rt("nv_buffer_len", TInt, recv) else null
-            "toArray" -> if (!none()) null else if (t.elem is TVec) err("a Buffer<f32x4> has no array form: read its elements, each an f64x4", span) else rt("nv_buffer_to_array", TArray(t.elem), recv)
-            else -> null
-        }
-        is TTask -> return when (name) {
-            "wait", "join", "get", "result" -> unword(rt("nv_task_wait", TWord, recv), t.elem)
-            "isDone" -> rt("nv_task_done", TBool, recv)
-            else -> null
-        }
-        TBool -> return when (name) { "toInt" -> XIf(recv, XInt(1), XInt(0), TInt); else -> null }
-        is TFn -> return when (name) {
-            "call", "invoke" -> { if (t.params.size != args.size) err("this function takes ${t.params.size} argument(s)", span); unword(XCallClosure(recv, t.params.mapIndexed { i, p -> word(arg(i, p)) }), t.ret) }
-            else -> null
-        }
-        else -> return null
-    }
+    if (args.isEmpty() && (name == "toString" || name == "str" || name == "description")) return toStr(recv)
+    if (args.isEmpty() && (name == "hash" || name == "hashCode")) return whenKnown(recv.ty, TInt) { env -> rt("nv_hash", TInt, word(recv), descOf(recv.ty, env)) }
+    return builtins.call(recv, name, args, span, taken)
 }
 
 // ── match ─────────────────────────────────────────────────────────────────
@@ -1011,14 +706,14 @@ private fun Elaborator.pattern(p: Pattern, s: X, ty: Ty, fail: String, out: Muta
                 if (args.patterns.size > fields.size) err("'${ci.name}' has ${fields.size} field(s), but the pattern lists ${args.patterns.size}", p.span)
                 args.patterns.forEachIndexed { i, sp ->
                     val ft = fields[i].ty.subst(m)
-                    pattern(sp, sub(unword(XLoad(obj, ci.fields.indexOf(fields[i]) + 2), ft), "f"), ft, fail, out)
+                    pattern(sp, sub(unword(XLoad(obj, Layout.FIELDS + ci.fields.indexOf(fields[i])), ft), "f"), ft, fail, out)
                 }
             }
             is NamedTypePatternArgs -> for (f in args.fields) {
                 val idx = ci.fieldIndex(f.name)
                 if (idx < 0) err("'${ci.name}' has no field '${f.name}'", f.span)
                 val ft = ci.fields[idx].ty.subst(m)
-                pattern(f.pattern, sub(unword(XLoad(obj, idx + 2), ft), "f"), ft, fail, out)
+                pattern(f.pattern, sub(unword(XLoad(obj, Layout.FIELDS + idx), ft), "f"), ft, fail, out)
             }
             else -> {}
         }
@@ -1057,8 +752,8 @@ private fun Elaborator.pattern(p: Pattern, s: X, ty: Ty, fail: String, out: Muta
                     failIf(if (name == "Ok") isErr(s) else XNot(isErr(s)))
                     if (subs.size > 1) err("$name takes one pattern", p.span)
                     subs.firstOrNull()?.let { sp ->
-                        if (name == "Ok") pattern(sp, sub(unword(XLoad(s, 3), h.ok), "ok"), h.ok, fail, out)
-                        else pattern(sp, sub(fromAny(unword(XLoad(s, 3), TAny), h.err), "err"), h.err, fail, out)
+                        if (name == "Ok") pattern(sp, sub(unword(XLoad(s, Layout.RESULT_VALUE), h.ok), "ok"), h.ok, fail, out)
+                        else pattern(sp, sub(fromAny(unword(XLoad(s, Layout.RESULT_VALUE), TAny), h.err), "err"), h.err, fail, out)
                     }
                 }
                 h is TNullable && name == "Some" -> { failIf(XIsNull(s)); subs.firstOrNull()?.let { pattern(it, sub(unbox(s, h.inner), "some"), h.inner, fail, out) } }
@@ -1086,7 +781,7 @@ private fun Elaborator.pattern(p: Pattern, s: X, ty: Ty, fail: String, out: Muta
         is TuplePattern -> {
             val t = h as? TTuple ?: err("a tuple pattern needs a tuple, found ${ty.zonk().show()}", p.span)
             if (t.items.size != p.elements.size) err("the tuple has ${t.items.size} elements, the pattern ${p.elements.size}", p.span)
-            p.elements.forEachIndexed { i, sp -> pattern(sp, sub(unword(XLoad(s, 4 + i), t.items[i]), "e"), t.items[i], fail, out) }
+            p.elements.forEachIndexed { i, sp -> pattern(sp, sub(unword(XLoad(s, Layout.TUPLE_ITEMS + i), t.items[i]), "e"), t.items[i], fail, out) }
         }
         is OrPattern -> {
             val ok = Var(fresh("\$or"), TBool, true)

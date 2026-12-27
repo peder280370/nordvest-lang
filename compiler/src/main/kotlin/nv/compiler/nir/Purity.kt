@@ -69,7 +69,7 @@ internal class Purity(private val elab: Elaborator) {
     }
 
     private fun effect(n: Any): String? = when (n) {
-        is XRt -> runtimeEffect(n.name)
+        is XRt -> Runtime.effect(n.name)
         is XCall -> effectOf(n.fn)
         is XClosure -> effectOf(n.fn)
         is XFnRef -> effectOf(n.fn)?.let { "uses '${n.fn.name}' as a value, and that function is not pure" }
@@ -96,63 +96,6 @@ internal class Purity(private val elab: Elaborator) {
         is TClass -> h.info.kind == ClassKind.RECORD
         else -> h.zonk().show().let { it == "char" || it == "byte" } || elab.enums.values.any { it.name == h.zonk().show() }
     }
-
-    private fun runtimeEffect(name: String): String? = when {
-        name.startsWith("nv_print") || name == "nv_eprintln" -> "prints"
-        name.startsWith("nv_read_") -> "reads input"
-        name.startsWith("nv_chan_") || name.startsWith("nv_task_") || name.startsWith("nv_scope_") || name.startsWith("nv_par_") ||
-            name == "nv_spawn" || name == "nv_select" || name.startsWith("nv_sleep") -> "uses tasks or channels"
-        name.startsWith("nv_config_") -> "reads the environment"
-        name == "nv_exit" -> "exits the program"
-        name == "nv_arbitrary" || name == "nv_claim" -> "generates test values"
-        name.startsWith("nv_cblock") -> "contains an @c block"
-        else -> null
-    }
-
-    /** Calls [visit] on every statement and expression in [stmts]. A lambda's body belongs to its own function. */
-    internal fun scan(stmts: List<S>, visit: (Any) -> Unit) {
-        fun x(e: X?) {
-            if (e == null) return
-            visit(e)
-            when (e) {
-                is XCall -> e.args.forEach(::x)
-                is XRt -> e.args.forEach(::x)
-                is XCallClosure -> { x(e.f); e.args.forEach(::x) }
-                is XCallDyn -> { x(e.recv); e.args.forEach(::x) }
-                is XLoad -> x(e.obj)
-                is XConv -> x(e.x)
-                is XBin -> { x(e.l); x(e.r) }
-                is XNeg -> x(e.x)
-                is XNot -> x(e.x)
-                is XBitNot -> x(e.x)
-                is XIf -> { x(e.c); x(e.a); x(e.b) }
-                is XBlock -> { scan(e.stmts, visit); x(e.result) }
-                is XIsNull -> x(e.x)
-                is XDescArray -> e.items.forEach(::x)
-                is XAsm -> e.inputs.forEach { x(it.second) }
-                is XPrim -> e.args.forEach(::x)
-                is XLazy -> x(e.force())
-                else -> {}
-            }
-        }
-        for (s in stmts) {
-            visit(s)
-            when (s) {
-                is SLet -> x(s.init)
-                is SBindCell -> x(s.cell)
-                is SAssign -> x(s.x)
-                is SAssignGlobal -> x(s.x)
-                is SStore -> { x(s.obj); x(s.x) }
-                is SExpr -> x(s.x)
-                is SIf -> { x(s.c); scan(s.then, visit); scan(s.els, visit) }
-                is SWhile -> { x(s.cond); scan(s.body, visit); scan(s.step, visit) }
-                is SReturn -> x(s.x)
-                is SDefer -> scan(s.body, visit)
-                is SBlock -> scan(s.body, visit)
-                else -> {}
-            }
-        }
-    }
 }
 
 /**
@@ -174,14 +117,13 @@ internal class Since(private val elab: Elaborator) {
     }
 
     fun check() {
-        val walker = Purity(elab)
         val said = HashSet<String>()
         for (fn in elab.program.fns) {
             val file = elab.fileOf[fn.info] ?: continue
             if (file.startsWith("<")) continue
             val stated = elab.statedNv(file) ?: continue
             var line = (fn.info.decl as? Node)?.span?.start?.line ?: 0
-            walker.scan(fn.body + (fn.exit?.checks ?: emptyList())) { n ->
+            scan(fn.body + (fn.exit?.checks ?: emptyList())) { n ->
                 if (n is SLine) line = n.line
                 val target = when (n) { is XCall -> n.fn; is XClosure -> n.fn; is XFnRef -> n.fn; else -> null } ?: return@scan
                 if (elab.fileOf[target]?.startsWith("<") != true) return@scan

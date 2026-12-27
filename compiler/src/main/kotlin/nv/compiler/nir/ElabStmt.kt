@@ -45,8 +45,7 @@ internal fun Elaborator.elabFn(f: FnInfo) {
         is Elaborator.Ctor -> if (f.unchecked != null && compiledFile(fileOf[f])) {
             // Of a compiled package built without checks: what the class requires of the arguments, then its constructor.
             val vars = f.params.map { p -> declare(p.name, p.ty, true).also { params += it } }
-            ctorClause = true
-            val before = try { checks("requires", classRequires(inner.cls)) } finally { ctorClause = false }
+            val before = inCtorClause { checks("requires", classRequires(inner.cls)) }
             before.also { entry = it.size } + SReturn(invoke(f.unchecked!!, null, vars.map { XLocal(it) }, f.typeParams.associateWith { TParam(it) }, f.ret, false))
         } else ctorBody(inner.cls, f, params)
         is Elaborator.LazyGetter -> lazyGetterBody(owner!!, inner)
@@ -182,7 +181,7 @@ private fun Elaborator.ensuresChecks(f: FnInfo, clauses: List<Pair<String, Contr
     when {
         !checksOn("ensures") -> null
         wrapped != null && returned != null -> {
-            val unwrap = if (value != null) listOf<S>(SLet(value, unword(XLoad(XLocal(returned), 3), valueTy))) else emptyList()
+            val unwrap = if (value != null) listOf<S>(SLet(value, unword(XLoad(XLocal(returned), Layout.RESULT_VALUE), valueTy))) else emptyList()
             FnExit(returned, listOf(SIf(XNot(isErr(XLocal(returned))), unwrap + checks, emptyList())))
         }
         else -> FnExit(returned, checks)
@@ -209,17 +208,17 @@ private fun returnsValue(rt: Ty): Boolean = when (rt) {
     else -> true
 }
 
-private fun containsYield(stmts: List<Stmt>): Boolean = stmts.any { s ->
-    when (s) {
-        is YieldStmt -> true
-        is IfStmt -> containsYield(s.thenBody) || s.elseIfClauses.any { containsYield(it.body) } || containsYield(s.elseBody ?: emptyList())
-        is ForStmt -> containsYield(s.body)
-        is WhileStmt -> containsYield(s.body)
-        is MatchStmt -> s.expr.arms.any { (it.body as? BlockMatchArmBody)?.let { b -> containsYield(b.stmts) } ?: false }
-        is UnsafeBlock -> containsYield(s.stmts)
-        is GuardLetStmt -> containsYield(s.elseBody)
-        else -> false
+/**
+ * True when the function's own statements yield. A lambda, a spawned block, a `defer` and the body of
+ * a quantifier are other functions or run at another time: a `yield` there is an error where it stands.
+ */
+private fun containsYield(stmts: List<Stmt>): Boolean {
+    var found = false
+    walk(stmts) { n ->
+        if (n is YieldStmt) found = true
+        !found && n !is LambdaExpr && n !is SpawnBlockStmt && n !is DeferStmt && n !is QuantifierExpr
     }
+    return found
 }
 
 /** A generator's body is a coroutine: it runs up to its next `yield` each time a value is asked for. */
@@ -247,7 +246,7 @@ internal fun Elaborator.makeClosure(
         vars = params.map { declare(it.first, it.second, true) }
         stmts = body()
     } finally { cur = outer }
-    val pre = ctx.captures.values.mapIndexed { i, inner -> SBindCell(inner, unword(XLoad(XLocal(env), 4 + i), TRaw)) }
+    val pre = ctx.captures.values.mapIndexed { i, inner -> SBindCell(inner, unword(XLoad(XLocal(env), Layout.CLOSURE_CAPTURES + i), TRaw)) }
     val fn = Fn(info, listOf(env) + vars, pre + stmts)
     fn.env = env
     info.body = fn
@@ -270,26 +269,25 @@ private fun Elaborator.ctorBody(ci: ClassInfo, f: FnInfo, params: MutableList<Va
     // names a parameter this constructor does not take is checked once the fields are.
     val mine = f.params.map { it.name }.toSet()
     val late = mutableListOf<Contract>()
-    ctorClause = true
-    try {
+    inCtorClause {
         for (c in generateSequence(ci.parent) { it.parent }.toList().reversed()) {
             val theirs = ctors[c]?.params?.map { it.name }.orEmpty()
             val (now, later) = classRequires(c).partition { r -> theirs.none { it !in mine && mentions(r.condition, it) } }
             out += checks("requires", now); late += later
         }
         out += checks("requires", classRequires(ci))
-    } finally { ctorClause = false }
+    }
     val self = declare("self", selfTy, false)
     out += SLet(self, rt("nv_new", selfTy, XTypeInfo(ci)))
     val me = XLocal(self)
     for (tp in ci.typeParams) {
         val idx = ci.fields.indexOfFirst { it.name == "$$tp" }
-        if (idx >= 0) out += SStore(me, idx + 2, XLocal(lookupVar("\$d.$tp")!!))
+        if (idx >= 0) out += SStore(me, Layout.FIELDS + idx, XLocal(lookupVar("\$d.$tp")!!))
     }
     val supplied = HashSet<String>()
     for ((p, v) in f.params.zip(pvars)) {
         val idx = ci.fields.indexOfFirst { it.name == p.name }
-        if (idx >= 0) { out += SStore(me, idx + 2, copyIfStruct(coerce(XLocal(v), ci.fields[idx].ty, null))); supplied += p.name }
+        if (idx >= 0) { out += SStore(me, Layout.FIELDS + idx, copyIfStruct(coerce(XLocal(v), ci.fields[idx].ty, null))); supplied += p.name }
     }
     val chain = generateSequence(ci) { it.parent }.toList().reversed()
     for (c in chain) {
@@ -299,7 +297,7 @@ private fun Elaborator.ctorBody(ci: ClassInfo, f: FnInfo, params: MutableList<Va
             val init = fi.default ?: continue
             val idx = ci.fields.indexOf(fi)
             val x = coerce(expr(init, fi.ty), fi.ty, init.span)
-            out += SStore(me, idx + 2, copyIfStruct(x))
+            out += SStore(me, Layout.FIELDS + idx, copyIfStruct(x))
         }
         delegations[c]?.forEachIndexed { i, (_, e) ->
             val name = "\$by.$i"
@@ -307,7 +305,7 @@ private fun Elaborator.ctorBody(ci: ClassInfo, f: FnInfo, params: MutableList<Va
             val x = expr(e, null)
             if (idx < 0) err("internal: delegate slot missing", e.span)
             ci.fields[idx].ty = x.ty
-            out += SStore(me, idx + 2, x)
+            out += SStore(me, Layout.FIELDS + idx, x)
         }
         initBlocks[c]?.forEach { ib -> out += SBlock(block(ib.body)) }
     }
@@ -380,7 +378,7 @@ private fun Elaborator.configLoaderBody(c: Elaborator.ConfigLoader, f: FnInfo): 
 
 private fun Elaborator.forwarderBody(ci: ClassInfo, fw: Elaborator.Forwarder, f: FnInfo, params: List<Var>): List<S> {
     val self = XLocal(params[0])
-    val target = unword(XLoad(self, ci.fields.indexOf(fw.field) + 2), fw.field.ty)
+    val target = unword(XLoad(self, Layout.FIELDS + ci.fields.indexOf(fw.field)), fw.field.ty)
     val call = XCallDyn(target, fw.selector, params.drop(1).map { word(XLocal(it)) })
     return if (f.ret.head() == TUnit) listOf(SExpr(call), SReturn(null)) else listOf(SReturn(unword(call, f.ret)))
 }
@@ -389,8 +387,7 @@ internal fun Elaborator.elabGlobals() {
     val info = FnInfo("\$init", "nv.init", emptyList(), emptyList(), TUnit, null, null)
     cur = FnCtx(info, null)
     val out = mutableListOf<S>()
-    for ((g, d, file) in globalDecls) {
-        currentFile = file
+    for ((g, d, file) in globalDecls) inFile(file) {
         guard(d.span) {
             val init = when (d) { is LetDecl -> d.initializer; is VarDecl -> d.initializer; else -> null }
             if (init == null) { if (unresolved(g.ty)) err("a global without an initialiser needs a type", d.span) }
@@ -446,7 +443,7 @@ private fun breaksOut(body: List<S>, nested: Boolean = false): Boolean = body.an
 
 internal fun Elaborator.okOf(x: X, rt: TResult): X = rt("nv_ok", rt, word(coerce(x, rt.ok, null)), descOf(rt.ok))
 internal fun Elaborator.errOf(x: X, rt: Ty): X = rt("nv_err", rt, word(toAny(x)), XSym("nv_desc_ref"))
-internal fun isErr(r: X): X = XBin(BinaryOp.NEQ, XLoad(r, 2), XInt(0, TWord), TBool, null)
+internal fun isErr(r: X): X = XBin(BinaryOp.NEQ, XLoad(r, Layout.RESULT_IS_ERR), XInt(0, TWord), TBool, null)
 
 /** Statements that raise the error object [e] (of type Error) from the current position. */
 internal fun Elaborator.raise(e: X): List<S> {
@@ -472,7 +469,13 @@ internal fun Elaborator.returnStmts(value: Expr?, span: SourceSpan?): List<S> {
 }
 
 internal fun Elaborator.stmt(s: Stmt, out: MutableList<S>, tail: Boolean = false) {
+    // A variable declared now is declared at this statement; when it is done, at the one around it again.
+    val around = declSite
     declSite = s.span
+    try { statement(s, out, tail) } finally { declSite = around }
+}
+
+private fun Elaborator.statement(s: Stmt, out: MutableList<S>, tail: Boolean) {
     if (s.span.start.line > 0) out += SLine(s.span.start.line)
     when (s) {
         is LetStmt -> bind(s.binding, s.typeAnnotation, s.initializer, false, out, s.span)
@@ -524,7 +527,7 @@ internal fun Elaborator.stmt(s: Stmt, out: MutableList<S>, tail: Boolean = false
                 }
                 is TResult -> {
                     out += SIf(isErr(tmp), els, emptyList())
-                    out += SLet(declare(s.name, t.ok, false), unword(XLoad(tmp, 3), t.ok))
+                    out += SLet(declare(s.name, t.ok, false), unword(XLoad(tmp, Layout.RESULT_VALUE), t.ok))
                 }
                 else -> err("guard let needs a nullable value or a Result, found ${v.ty.zonk().show()}", s.span)
             }
@@ -593,32 +596,22 @@ private fun Elaborator.returnValue(x0: X, span: SourceSpan?): List<S> {
     return listOf(SReturn(copyIfStruct(coerce(x, cur.retTy, span))))
 }
 
-internal fun assignedIn(stmts: List<Stmt>, name: String): Boolean = stmts.any { s ->
-    when (s) {
-        is AssignStmt -> (s.target as? IdentExpr)?.name == name || (name == "e" && s.target is ConstEExpr)
-        is IfStmt -> assignedIn(s.thenBody, name) || s.elseIfClauses.any { assignedIn(it.body, name) } || assignedIn(s.elseBody ?: emptyList(), name)
-        is ForStmt -> assignedIn(s.body, name)
-        is WhileStmt -> assignedIn(s.body, name)
-        is MatchStmt -> s.expr.arms.any { (it.body as? BlockMatchArmBody)?.let { b -> assignedIn(b.stmts, name) } ?: false }
-        is UnsafeBlock -> assignedIn(s.stmts, name)
-        else -> false
-    }
-}
+/** True when [name] is assigned somewhere in [stmts], a lambda or a spawned block there included: what was known of it no longer holds. */
+internal fun assignedIn(stmts: List<Stmt>, name: String): Boolean =
+    anyNode(stmts) { s -> s is AssignStmt && ((s.target as? IdentExpr)?.name == name || (name == "e" && s.target is ConstEExpr)) }
 
 private fun Elaborator.bind(b: Binding, ann: TypeNode?, init: Expr?, mutable: Boolean, out: MutableList<S>, span: SourceSpan) {
     val ty = ann?.let { resolveType(it, cur.typeParams + allTypeParams()) }
     if (init == null) {
         val name = (b as? IdentBinding)?.name ?: err("a destructuring binding needs a value", span)
-        declaringVar = mutable
-        try { out += SLet(declare(name, ty ?: err("'$name' needs a type or an initial value", span), mutable), null) } finally { declaringVar = false }
+        declaringVar(mutable) { out += SLet(declare(name, ty ?: err("'$name' needs a type or an initial value", span), mutable), null) }
         return
     }
     var x = expr(init, ty)
     if (ty != null) x = coerce(x, ty, init.span)
     else if (x is XNull) err("cannot infer the type of nil; add a type annotation", init.span)
     val value = copyIfStruct(x)
-    declaringVar = mutable
-    try { destructure(b, value, mutable, out) } finally { declaringVar = false }
+    declaringVar(mutable) { destructure(b, value, mutable, out) }
 }
 
 internal fun Elaborator.allTypeParams(): Set<String> {
@@ -640,13 +633,13 @@ internal fun Elaborator.destructure(b: Binding, x: X, mutable: Boolean, out: Mut
             when (val t = x.ty.head()) {
                 is TTuple -> {
                     if (t.items.size != b.names.size) err("the tuple has ${t.items.size} elements, but ${b.names.size} names are bound", b.span)
-                    b.names.forEachIndexed { i, n -> if (n != "_") out += SLet(declare(n, t.items[i], mutable), unword(XLoad(tmp, 4 + i), t.items[i])) }
+                    b.names.forEachIndexed { i, n -> if (n != "_") out += SLet(declare(n, t.items[i], mutable), unword(XLoad(tmp, Layout.TUPLE_ITEMS + i), t.items[i])) }
                 }
                 is TClass -> {
                     val fs = t.info.fields.filter { !it.hidden }
                     if (fs.size < b.names.size) err("'${t.info.name}' has ${fs.size} fields, but ${b.names.size} names are bound", b.span)
                     val m = classSubst(t)
-                    b.names.forEachIndexed { i, n -> if (n != "_") { val ft = fs[i].ty.subst(m); out += SLet(declare(n, ft, mutable), unword(XLoad(tmp, t.info.fields.indexOf(fs[i]) + 2), ft)) } }
+                    b.names.forEachIndexed { i, n -> if (n != "_") { val ft = fs[i].ty.subst(m); out += SLet(declare(n, ft, mutable), unword(XLoad(tmp, Layout.FIELDS + t.info.fields.indexOf(fs[i])), ft)) } }
                 }
                 is TArray -> b.names.forEachIndexed { i, n -> if (n != "_") out += SLet(declare(n, t.elem, mutable), unword(rt("nv_array_get", TWord, tmp, XInt(i.toLong())), t.elem)) }
                 else -> err("cannot destructure a value of type ${x.ty.zonk().show()}", b.span)
@@ -733,7 +726,7 @@ private fun Elaborator.ifStmt(
             is TResult -> {
                 val then = scoped {
                     val o = mutableListOf<S>()
-                    o += SLet(declare(let.name, t.ok, false), unword(XLoad(tmp, 3), t.ok))
+                    o += SLet(declare(let.name, t.ok, false), unword(XLoad(tmp, Layout.RESULT_VALUE), t.ok))
                     o += block(thenBody, tail)
                     o
                 }
@@ -874,7 +867,7 @@ private fun Elaborator.assignMember(obj: X, name: String, newValue: (() -> X, Ty
     }
     if (idx < 0) err("'${t.info.name}' has no field '$name'", span)
     val ft = t.info.fields[idx].ty.subst(m)
-    out += SStore(obj, idx + 2, newValue({ unword(XLoad(obj, idx + 2), ft) }, ft))
+    out += SStore(obj, Layout.FIELDS + idx, newValue({ unword(XLoad(obj, Layout.FIELDS + idx), ft) }, ft))
 }
 
 // ── loops ─────────────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 package nv.tools
 
 import nv.compiler.CompileError
+import nv.compiler.Json
 import nv.compiler.doc.OutlineEntry
 import nv.compiler.editor.Colour
 import nv.compiler.editor.CompletionKind
@@ -11,176 +12,12 @@ import nv.compiler.lexer.Symbols
 import java.io.OutputStream
 import java.io.PrintStream
 
-// ── Minimal JSON builder ───────────────────────────────────────────────────────
+// ── JSON: the compiler's (nv.compiler.Json), under the names the server and its tests use ──────
 
-class JsonBuilder {
-    private val parts = mutableListOf<String>()
+/** The text of an object written member by member. */
+fun buildJson(block: Json.Obj.() -> Unit): String = Json.write(Json.obj(block))
 
-    fun str(key: String, value: String?) {
-        if (value == null) {
-            parts += "\"${escapeJson(key)}\":null"
-        } else {
-            parts += "\"${escapeJson(key)}\":\"${escapeJson(value)}\""
-        }
-    }
-
-    fun num(key: String, value: Number?) {
-        parts += "\"${escapeJson(key)}\":${value ?: "null"}"
-    }
-
-    fun bool(key: String, value: Boolean?) {
-        parts += "\"${escapeJson(key)}\":${value ?: "null"}"
-    }
-
-    fun nil(key: String) {
-        parts += "\"${escapeJson(key)}\":null"
-    }
-
-    fun obj(key: String, block: JsonBuilder.() -> Unit) {
-        val inner = JsonBuilder()
-        inner.block()
-        parts += "\"${escapeJson(key)}\":${inner.build()}"
-    }
-
-    fun arr(key: String, items: List<String>) {
-        parts += "\"${escapeJson(key)}\":[${items.joinToString(",")}]"
-    }
-
-    @Suppress("unused") fun arrObj(key: String, items: List<JsonBuilder.() -> Unit>) {
-        val rendered = items.map { block ->
-            val b = JsonBuilder()
-            b.block()
-            b.build()
-        }
-        parts += "\"${escapeJson(key)}\":[${rendered.joinToString(",")}]"
-    }
-
-    fun raw(key: String, value: String) {
-        parts += "\"${escapeJson(key)}\":$value"
-    }
-
-    fun build(): String = "{${parts.joinToString(",")}}"
-}
-
-fun buildJson(block: JsonBuilder.() -> Unit): String {
-    val b = JsonBuilder()
-    b.block()
-    return b.build()
-}
-
-fun jsonString(value: String): String = "\"${escapeJson(value)}\""
-fun jsonNull(): String = "null"
-
-private fun escapeJson(s: String): String = buildString {
-    for (ch in s) {
-        when (ch) {
-            '"'  -> append("\\\"")
-            '\\' -> append("\\\\")
-            '\n' -> append("\\n")
-            '\r' -> append("\\r")
-            '\t' -> append("\\t")
-            else -> if (ch.code < 0x20) append("\\u${ch.code.toString(16).padStart(4, '0')}") else append(ch)
-        }
-    }
-}
-
-// ── Minimal JSON parser ────────────────────────────────────────────────────────
-
-fun parseJson(input: String): Any? {
-    val (value, _) = JsonParser(input, 0).parseValue()
-    return value
-}
-
-private class JsonParser(private val src: String, private var pos: Int) {
-    fun parseValue(): Pair<Any?, Int> {
-        skipWs()
-        if (pos >= src.length) return null to pos
-        return when (src[pos]) {
-            '{' -> parseObject()
-            '[' -> parseArray()
-            '"' -> parseString()
-            't' -> { pos += 4; true to pos }
-            'f' -> { pos += 5; false to pos }
-            'n' -> { pos += 4; null to pos }
-            else -> parseNumber()
-        }
-    }
-
-    private fun parseObject(): Pair<Map<String, Any?>, Int> {
-        pos++ // '{'
-        val map = mutableMapOf<String, Any?>()
-        skipWs()
-        while (pos < src.length && src[pos] != '}') {
-            skipWs()
-            val (key, _) = parseString()
-            skipWs()
-            if (pos < src.length && src[pos] == ':') pos++
-            skipWs()
-            val (value, _) = parseValue()
-            map[key] = value
-            skipWs()
-            if (pos < src.length && src[pos] == ',') pos++
-            skipWs()
-        }
-        if (pos < src.length) pos++ // '}'
-        return map to pos
-    }
-
-    private fun parseArray(): Pair<List<Any?>, Int> {
-        pos++ // '['
-        val list = mutableListOf<Any?>()
-        skipWs()
-        while (pos < src.length && src[pos] != ']') {
-            val (value, _) = parseValue()
-            list += value
-            skipWs()
-            if (pos < src.length && src[pos] == ',') pos++
-            skipWs()
-        }
-        if (pos < src.length) pos++ // ']'
-        return list to pos
-    }
-
-    private fun parseString(): Pair<String, Int> {
-        pos++ // '"'
-        val sb = StringBuilder()
-        while (pos < src.length && src[pos] != '"') {
-            if (src[pos] == '\\' && pos + 1 < src.length) {
-                pos++
-                when (src[pos]) {
-                    '"'  -> sb.append('"')
-                    '\\' -> sb.append('\\')
-                    'n'  -> sb.append('\n')
-                    'r'  -> sb.append('\r')
-                    't'  -> sb.append('\t')
-                    'u'  -> {
-                        val hex = src.substring(pos + 1, (pos + 5).coerceAtMost(src.length))
-                        sb.append(hex.toIntOrNull(16)?.toChar() ?: '?')
-                        pos += 4
-                    }
-                    else -> sb.append(src[pos])
-                }
-            } else {
-                sb.append(src[pos])
-            }
-            pos++
-        }
-        if (pos < src.length) pos++ // '"'
-        return sb.toString() to pos
-    }
-
-    private fun parseNumber(): Pair<Any?, Int> {
-        val start = pos
-        if (pos < src.length && src[pos] == '-') pos++
-        while (pos < src.length && (src[pos].isDigit() || src[pos] == '.' || src[pos] == 'e' || src[pos] == 'E' || src[pos] == '+' || src[pos] == '-')) pos++
-        val text = src.substring(start, pos)
-        return (text.toLongOrNull() ?: text.toDoubleOrNull()) to pos
-    }
-
-    private fun skipWs() {
-        while (pos < src.length && src[pos].isWhitespace()) pos++
-    }
-}
+fun parseJson(input: String): Any? = Json.parse(input)
 
 // ── Convenience accessors on parsed JSON ─────────────────────────────────────
 
@@ -230,31 +67,26 @@ fun CompileError.toLspDiagnostic(): LspDiagnostic {
 }
 
 /** A fix as a code action: the edits it stands for, on the document they were computed from. */
-fun nv.compiler.Fix.toCodeAction(uri: String, of: CompileError): String = buildJson {
+fun nv.compiler.Fix.toCodeAction(uri: String, of: CompileError): Map<String, Any?> = Json.obj {
     str("title", title)
     str("kind", "quickfix")
     bool("isPreferred", true)
     arr("diagnostics", listOf(of.toLspDiagnostic().toJson()))
     obj("edit") {
         obj("changes") {
-            arr(uri, edits.map { e ->
-                buildJson {
-                    obj("range") {
-                        obj("start") { num("line", e.line - 1); num("character", e.column - 1) }
-                        obj("end")   { num("line", e.endLine - 1); num("character", e.endColumn - 1) }
-                    }
-                    str("newText", e.text)
-                }
-            })
+            arr(uri, edits.map { it.toJson() })
         }
     }
 }
 
-fun nv.compiler.TextEdit.toJson(): String = buildJson {
-    obj("range") {
-        obj("start") { num("line", line - 1); num("character", column - 1) }
-        obj("end")   { num("line", endLine - 1); num("character", endColumn - 1) }
-    }
+/** A range as the protocol writes one: lines and characters from 0. */
+internal fun lspRange(line: Int, character: Int, endLine: Int, endCharacter: Int): Map<String, Any?> = Json.obj {
+    obj("start") { num("line", line); num("character", character) }
+    obj("end")   { num("line", endLine); num("character", endCharacter) }
+}
+
+fun nv.compiler.TextEdit.toJson(): Map<String, Any?> = Json.obj {
+    put("range", lspRange(line - 1, column - 1, endLine - 1, endColumn - 1))
     str("newText", text)
 }
 
@@ -262,18 +94,15 @@ fun nv.compiler.TextEdit.toJson(): String = buildJson {
 fun Spelling.toLspDiagnostic(): LspDiagnostic =
     LspDiagnostic(line - 1, column - 1, line - 1, column - 1 + length, 4, "'$ascii' can be written '$symbol'", code = "ascii-spelling")
 
-fun Spelling.toCodeAction(uri: String, path: String): String = buildJson {
+fun Spelling.toCodeAction(uri: String, path: String): Map<String, Any?> = Json.obj {
     str("title", "Write '$symbol'")
     str("kind", "quickfix")
     arr("diagnostics", listOf(toLspDiagnostic().toJson()))
     obj("edit") { obj("changes") { arr(uri, listOf(nv.compiler.TextEdit(path, line, column, line, column + length, symbol).toJson())) } }
 }
 
-fun LspDiagnostic.toJson(): String = buildJson {
-    obj("range") {
-        obj("start") { num("line", startLine); num("character", startChar) }
-        obj("end")   { num("line", endLine);   num("character", endChar)   }
-    }
+fun LspDiagnostic.toJson(): Map<String, Any?> = Json.obj {
+    put("range", lspRange(startLine, startChar, endLine, endChar))
     num("severity", severity)
     str("message", message)
     str("source", source)
@@ -433,36 +262,39 @@ class LspServer(
         return buildResponseJson(id, result)
     }
 
-    private fun errorResponse(code: Int, message: String): String =
-        buildJson {
-            obj("error") {
-                num("code", code)
-                str("message", message)
-            }
-        }
+    /** A request that failed: answered with the protocol's `error` member, where a result would have been. */
+    private class Failed(val code: Int, val message: String)
 
-    private fun buildResponseJson(id: Any?, result: Any?): String {
-        return buildJson {
-            str("jsonrpc", "2.0")
-            when (id) {
-                is String -> str("id", id)
-                is Long   -> num("id", id)
-                is Int    -> num("id", id)
-                is Double -> num("id", id.toLong())
-                null      -> nil("id")
-                else      -> str("id", id.toString())
-            }
-            when (result) {
-                null      -> nil("result")
-                is String -> if (result.startsWith("{") || result.startsWith("[") || result == "null") {
-                    raw("result", result)
-                } else {
-                    raw("result", jsonString(result))
-                }
-                else      -> raw("result", result.toString())
-            }
-        }
+    private fun errorResponse(code: Int, message: String) = Failed(code, message)
+
+    /** The answer to request [id]: its result, or the error where it failed. An id goes back as it came. */
+    private fun buildResponseJson(id: Any?, result: Any?): String = buildJson {
+        str("jsonrpc", "2.0")
+        put("id", if (id is Double) id.toLong() else id)
+        if (result is Failed) obj("error") { num("code", result.code); str("message", result.message) }
+        else put("result", result)
     }
+
+    // ── What a request is about ──────────────────────────────────────────────
+
+    /** An open document, and a position in it where the request names one: line and column count from 1, as in the service. */
+    private class At(val uri: String, val path: String, val source: String, val line: Int, val column: Int)
+
+    /** The open document that a request names, or null when it names none or one that is not open. */
+    private fun document(params: Map<String, Any?>): At? {
+        val uri = params["textDocument"].asMap()?.get("uri").asStr() ?: return null
+        return At(uri, uriToPath(uri), store.get(uri) ?: return null, 1, 1)
+    }
+
+    /** The same with the position the request gives, which the protocol counts from 0. */
+    private fun position(params: Map<String, Any?>): At? {
+        val d = document(params) ?: return null
+        val pos = params["position"].asMap() ?: return null
+        return At(d.uri, d.path, d.source, (pos["line"].asInt() ?: return null) + 1, (pos["character"].asInt() ?: return null) + 1)
+    }
+
+    /** A stretch of one line, in the protocol's numbers; [line] counts from 0 here. */
+    private fun range(line: Int, from: Int, to: Int) = lspRange(line, from, line, to)
 
     // ── initialize ───────────────────────────────────────────────────────────
 
@@ -472,7 +304,7 @@ class LspServer(
      * file, and wants buttons for them above `fn main` and `@test` functions; `spellingHints: false`
      * when it wants no hint at an ASCII spelling.
      */
-    private fun handleInitialize(params: Map<String, Any?>): String {
+    private fun handleInitialize(params: Map<String, Any?>): Any? {
         val folders = (params["workspaceFolders"] as? List<*>)?.mapNotNull { it.asMap()?.get("uri").asStr() }
         roots = (folders?.takeIf { it.isNotEmpty() } ?: listOfNotNull(params["rootUri"].asStr())).map { uriToPath(it) }
         val options = params["initializationOptions"].asMap()
@@ -481,7 +313,7 @@ class LspServer(
         return capabilities()
     }
 
-    private fun capabilities(): String = buildJson {
+    private fun capabilities() = Json.obj {
         obj("capabilities") {
             obj("textDocumentSync") {
                 bool("openClose", true)
@@ -491,11 +323,11 @@ class LspServer(
             bool("definitionProvider", true)
             bool("referencesProvider", true)
             obj("completionProvider") {
-                arr("triggerCharacters", listOf(jsonString("."), jsonString("?"), jsonString("\\")))
+                arr("triggerCharacters", listOf(".", "?", "\\"))
                 bool("resolveProvider", false)
             }
             bool("documentFormattingProvider", true)
-            obj("codeActionProvider") { arr("codeActionKinds", listOf(jsonString("quickfix"))) }
+            obj("codeActionProvider") { arr("codeActionKinds", listOf("quickfix")) }
             bool("documentSymbolProvider", true)
             bool("workspaceSymbolProvider", true)
             if (runCommands) obj("codeLensProvider") { bool("resolveProvider", false) }
@@ -503,12 +335,12 @@ class LspServer(
             obj("documentOnTypeFormattingProvider") {
                 val last = Symbols.operators.keys.map { it.last().toString() }.distinct()
                 str("firstTriggerCharacter", last.first())
-                arr("moreTriggerCharacter", last.drop(1).map { jsonString(it) })
+                arr("moreTriggerCharacter", last.drop(1))
             }
             obj("semanticTokensProvider") {
                 obj("legend") {
-                    arr("tokenTypes", SEMANTIC_TYPES.map { jsonString(it) })
-                    arr("tokenModifiers", SEMANTIC_MODIFIERS.map { jsonString(it) })
+                    arr("tokenTypes", SEMANTIC_TYPES)
+                    arr("tokenModifiers", SEMANTIC_MODIFIERS)
                 }
                 bool("full", true)
             }
@@ -533,11 +365,9 @@ class LspServer(
 
     private fun handleDidChange(params: Map<String, Any?>) {
         val uri     = params["textDocument"].asMap()?.get("uri").asStr() ?: return
-        @Suppress("UNCHECKED_CAST")
-        val changes = params["contentChanges"] as? List<Any?> ?: return
+        val changes = params["contentChanges"] as? List<*> ?: return
         // Full-text sync: take last change's text
-        val lastChange = changes.lastOrNull().asMap() ?: return
-        val text = lastChange["text"].asStr() ?: return
+        val text = changes.lastOrNull().asMap()?.get("text").asStr() ?: return
         store.change(uri, text)
         publishDiagnostics(uri, text)
     }
@@ -545,17 +375,16 @@ class LspServer(
     // ── diagnostics ──────────────────────────────────────────────────────────
 
     private fun publishDiagnostics(uri: String, text: String) {
-        val errors = collectErrors(text, uriToPath(uri))
-        val diagnosticsJson = errors.map { it.toLspDiagnostic().toJson() } + spellings(text, uriToPath(uri)).map { it.toLspDiagnostic().toJson() }
-        val notification = buildJson {
+        val path = uriToPath(uri)
+        val diagnostics = collectErrors(text, path).map { it.toLspDiagnostic().toJson() } + spellings(text, path).map { it.toLspDiagnostic().toJson() }
+        writeMessage(buildJson {
             str("jsonrpc", "2.0")
             str("method", "textDocument/publishDiagnostics")
             obj("params") {
                 str("uri", uri)
-                arr("diagnostics", diagnosticsJson)
+                arr("diagnostics", diagnostics)
             }
-        }
-        writeMessage(notification)
+        })
     }
 
     private fun collectErrors(source: String, path: String): List<CompileError> = service.errors(source, path)
@@ -564,17 +393,11 @@ class LspServer(
 
     // ── textDocument/hover ────────────────────────────────────────────────────
 
-    private fun handleHover(params: Map<String, Any?>): String {
-        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return jsonNull()
-        val pos    = params["position"].asMap() ?: return jsonNull()
-        val line   = pos["line"].asInt() ?: return jsonNull()
-        val char   = pos["character"].asInt() ?: return jsonNull()
-        val source = store.get(uri) ?: return jsonNull()
-        val path   = uriToPath(uri)
-
-        val h = service.hover(source, path, line + 1, char + 1) ?: return jsonNull()
+    private fun handleHover(params: Map<String, Any?>): Any? {
+        val at = position(params) ?: return null
+        val h = service.hover(at.source, at.path, at.line, at.column) ?: return null
         val text = (listOf("```\n${h.signature}\n```") + h.clauses.map { "`$it`" } + listOfNotNull(h.doc.takeIf { it.isNotEmpty() }?.joinToString("\n"))).joinToString("\n\n")
-        return buildJson {
+        return Json.obj {
             obj("contents") {
                 str("kind", "markdown")
                 str("value", text)
@@ -584,62 +407,42 @@ class LspServer(
 
     // ── textDocument/definition ───────────────────────────────────────────────
 
-    private fun handleDefinition(params: Map<String, Any?>): String {
-        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return jsonNull()
-        val pos    = params["position"].asMap() ?: return jsonNull()
-        val line   = pos["line"].asInt() ?: return jsonNull()
-        val char   = pos["character"].asInt() ?: return jsonNull()
-        val source = store.get(uri) ?: return jsonNull()
-        val path   = uriToPath(uri)
-
-        val defLoc = findDefinition(source, path, line, char, uri)
-        return defLoc ?: jsonNull()
+    private fun handleDefinition(params: Map<String, Any?>): Any? {
+        val at = position(params) ?: return null
+        val def = service.definition(at.source, at.path, at.line, at.column) ?: return null
+        if (def.file.startsWith("<")) return null          // inside the compiler's own library
+        return location(if (def.file == at.path) at.uri else fileUri(def.file), def.line, def.column, def.length)
     }
 
-    private fun locationJson(uri: String, line: Int, column: Int, length: Int): String = buildJson {
+    /** A place in a file: [line] and [column] count from 1. */
+    private fun location(uri: String, line: Int, column: Int, length: Int) = Json.obj {
         str("uri", uri)
-        obj("range") {
-            obj("start") { num("line", line - 1); num("character", column - 1) }
-            obj("end")   { num("line", line - 1); num("character", column - 1 + length) }
-        }
+        put("range", range(line - 1, column - 1, column - 1 + length))
     }
-
-    private fun pathToUri(path: String, sameAs: String, sameUri: String): String =
-        if (path == sameAs) sameUri else fileUri(path)
 
     /** The `file:///…` URI of a path, with what a URI cannot hold as it is escaped. */
     private fun fileUri(path: String): String = "file://" + java.io.File(path).absoluteFile.toURI().rawPath
 
-    private fun findDefinition(source: String, path: String, line: Int, char: Int, uri: String): String? {
-        val def = service.definition(source, path, line + 1, char + 1) ?: return null
-        if (def.file.startsWith("<")) return null          // inside the compiler's own library
-        return locationJson(pathToUri(def.file, path, uri), def.line, def.column, def.length)
-    }
-
     // ── textDocument/references ───────────────────────────────────────────────
 
     /** Every use, in this file, of the thing named at the position, and its declaration when that is in this file. */
-    private fun handleReferences(params: Map<String, Any?>): String {
-        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
-        val pos    = params["position"].asMap() ?: return "[]"
-        val line   = (pos["line"].asInt() ?: return "[]") + 1
-        val char   = (pos["character"].asInt() ?: return "[]") + 1
-        val source = store.get(uri) ?: return "[]"
-        val out = service.references(source, uriToPath(uri), line, char).map { locationJson(uri, it.line, it.column, it.length) }
-        return "[${out.joinToString(",")}]"
+    private fun handleReferences(params: Map<String, Any?>): Any? {
+        val at = position(params) ?: return NONE
+        return service.references(at.source, at.path, at.line, at.column).map { location(at.uri, it.line, it.column, it.length) }
     }
 
     // ── textDocument/completion ───────────────────────────────────────────────
 
-    private fun handleCompletion(params: Map<String, Any?>): String {
+    private fun handleCompletion(params: Map<String, Any?>): Any? {
+        // A document that is not open is an empty one: the words of the language are still offered.
         val uri    = params["textDocument"].asMap()?.get("uri").asStr()
         val pos    = params["position"].asMap()
         val line   = pos?.get("line").asInt() ?: 0
         val char   = pos?.get("character").asInt() ?: 0
         val source = uri?.let { store.get(it) } ?: ""
 
-        val items = service.completions(source, uri?.let { uriToPath(it) } ?: "", line + 1, char + 1).map { c ->
-            buildJson {
+        return service.completions(source, uri?.let { uriToPath(it) } ?: "", line + 1, char + 1).map { c ->
+            Json.obj {
                 str("label", c.label)
                 num("kind", when (c.kind) { CompletionKind.METHOD -> 2; CompletionKind.FIELD -> 5; CompletionKind.NAME -> 6; else -> 14 })
                 if (c.detail != null) str("detail", c.detail)
@@ -649,111 +452,83 @@ class LspServer(
                     // The name typed so far is what the label is matched against, and what the symbol replaces.
                     str("filterText", c.label)
                     obj("textEdit") {
-                        obj("range") {
-                            obj("start") { num("line", line); num("character", char - c.replaces) }
-                            obj("end")   { num("line", line); num("character", char) }
-                        }
+                        put("range", range(line, char - c.replaces, char))
                         str("newText", insert)
                     }
                     // A space takes the symbol, as it ends a word.
-                    arr("commitCharacters", listOf(jsonString(" ")))
+                    arr("commitCharacters", listOf(" "))
                 }
             }
         }
-        return "[${items.joinToString(",")}]"
     }
 
     // ── textDocument/onTypeFormatting ─────────────────────────────────────────
 
     /** The symbol for the ASCII operator whose last character was just typed, as one edit; else nothing. */
-    private fun handleOnTypeFormatting(params: Map<String, Any?>): String {
-        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
-        val pos    = params["position"].asMap() ?: return "[]"
-        val line   = pos["line"].asInt() ?: return "[]"
-        val char   = pos["character"].asInt() ?: return "[]"
-        val source = store.get(uri) ?: return "[]"
-        val e = service.typed(source, uriToPath(uri), line + 1, char + 1) ?: return "[]"
-        return "[${e.toJson()}]"
+    private fun handleOnTypeFormatting(params: Map<String, Any?>): Any? {
+        val at = position(params) ?: return NONE
+        return listOfNotNull(service.typed(at.source, at.path, at.line, at.column)?.toJson())
     }
 
     // ── textDocument/codeLens ─────────────────────────────────────────────────
 
     /** Run and Debug above `fn main`, Run tests above a `@test` function: commands of the editor's, on the file. */
-    private fun handleCodeLens(params: Map<String, Any?>): String {
-        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
-        val source = store.get(uri) ?: return "[]"
-        fun lens(line: Int, title: String, command: String) = buildJson {
-            obj("range") {
-                obj("start") { num("line", line - 1); num("character", 0) }
-                obj("end")   { num("line", line - 1); num("character", 0) }
-            }
-            obj("command") { str("title", title); str("command", command); arr("arguments", listOf(jsonString(uri))) }
+    private fun handleCodeLens(params: Map<String, Any?>): Any? {
+        val at = document(params) ?: return NONE
+        fun lens(line: Int, title: String, command: String) = Json.obj {
+            put("range", range(line - 1, 0, 0))
+            obj("command") { str("title", title); str("command", command); arr("arguments", listOf(at.uri)) }
         }
-        val out = service.runnables(source, uriToPath(uri)).flatMap { r ->
+        return service.runnables(at.source, at.path).flatMap { r ->
             when (r.kind) {
                 RunKind.MAIN -> listOf(lens(r.line, "Run", "nordvest.run"), lens(r.line, "Debug", "nordvest.debug"))
                 RunKind.TEST -> listOf(lens(r.line, "Run tests", "nordvest.test"))
             }
         }
-        return "[${out.joinToString(",")}]"
     }
 
     // ── workspace/symbol ──────────────────────────────────────────────────────
 
     /** The declarations of the workspace's files whose name matches the query, the open files as they are in the editor. */
-    private fun handleWorkspaceSymbol(params: Map<String, Any?>): String {
+    private fun handleWorkspaceSymbol(params: Map<String, Any?>): Any? {
         val query = params["query"].asStr() ?: ""
         val open = store.documents.mapKeys { uriToPath(it.key) }
-        val out = service.symbols(roots, query, open).map { f ->
-            buildJson {
+        return service.symbols(roots, query, open).map { f ->
+            Json.obj {
                 str("name", f.name)
                 num("kind", symbolKind(f.kind))
                 if (f.container.isNotEmpty()) str("containerName", f.container)
-                raw("location", locationJson(fileUri(f.file), f.line, f.column, f.name.length))
+                put("location", location(fileUri(f.file), f.line, f.column, f.name.length))
             }
         }
-        return "[${out.joinToString(",")}]"
     }
-
-    // ── textDocument/formatting ───────────────────────────────────────────────
 
     // ── textDocument/codeAction ───────────────────────────────────────────────
 
     /** The fixes of the errors on the lines asked about. A fix is offered only when it needs no judgement. */
-    private fun handleCodeAction(params: Map<String, Any?>): String {
-        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
-        val source = store.get(uri) ?: return "[]"
+    private fun handleCodeAction(params: Map<String, Any?>): Any? {
+        val at = document(params) ?: return NONE
         val range  = params["range"].asMap()
-        val from   = (range?.get("start").asMap()?.get("line") as? Number)?.toInt() ?: 0
-        val to     = (range?.get("end").asMap()?.get("line") as? Number)?.toInt() ?: Int.MAX_VALUE
-        val path   = uriToPath(uri)
-        val actions = collectErrors(source, path)
+        val from   = range?.get("start").asMap()?.get("line").asInt() ?: 0
+        val to     = range?.get("end").asMap()?.get("line").asInt() ?: Int.MAX_VALUE
+        val actions = collectErrors(at.source, at.path)
             .filter { it.line - 1 <= to && maxOf(it.endLine, it.line) - 1 >= from }
-            .flatMap { e -> e.fixes.filter { f -> f.edits.all { it.file == path } }.map { it.toCodeAction(uri, e) } }
-        val symbols = spellings(source, path).filter { it.line - 1 in from..to }.map { it.toCodeAction(uri, path) }
-        return "[${(actions + symbols).joinToString(",")}]"
+            .flatMap { e -> e.fixes.filter { f -> f.edits.all { it.file == at.path } }.map { it.toCodeAction(at.uri, e) } }
+        val symbols = spellings(at.source, at.path).filter { it.line - 1 in from..to }.map { it.toCodeAction(at.uri, at.path) }
+        return actions + symbols
     }
 
-    private fun handleFormatting(params: Map<String, Any?>): String {
-        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
-        val source = store.get(uri) ?: return "[]"
-        val path   = uriToPath(uri)
+    // ── textDocument/formatting ───────────────────────────────────────────────
 
-        val formatted = service.format(source, path) ?: return "[]"
-        if (formatted == source) return "[]"
-
-        // Return a single full-text replacement edit
-        val lineCount = source.count { it == '\n' }
-        val lastLineLen = source.substringAfterLast('\n').length
-
-        val edit = buildJson {
-            obj("range") {
-                obj("start") { num("line", 0); num("character", 0) }
-                obj("end")   { num("line", lineCount); num("character", lastLineLen) }
-            }
+    private fun handleFormatting(params: Map<String, Any?>): Any? {
+        val at = document(params) ?: return NONE
+        val formatted = service.format(at.source, at.path) ?: return NONE
+        if (formatted == at.source) return NONE
+        // One edit that replaces the whole text.
+        return listOf(Json.obj {
+            put("range", lspRange(0, 0, at.source.count { it == '\n' }, at.source.substringAfterLast('\n').length))
             str("newText", formatted)
-        }
-        return "[$edit]"
+        })
     }
 
     // ── Internal helpers ──────────────────────────────────────────────────────
@@ -772,29 +547,22 @@ class LspServer(
     // ── textDocument/documentSymbol ───────────────────────────────────────────
 
     /** The outline of the file as a tree of symbols. */
-    private fun handleDocumentSymbol(params: Map<String, Any?>): String {
-        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return "[]"
-        val source = store.get(uri) ?: return "[]"
-        val lines  = source.split('\n')
-        fun symbol(e: OutlineEntry): String = buildJson {
+    private fun handleDocumentSymbol(params: Map<String, Any?>): Any? {
+        val doc = document(params) ?: return NONE
+        val lines  = doc.source.split('\n')
+        fun symbol(e: OutlineEntry): Map<String, Any?> = Json.obj {
             val text = lines.getOrElse(e.line - 1) { "" }
             val at = Regex("(?<![\\p{L}\\p{N}_])" + Regex.escape(e.name) + "(?![\\p{L}\\p{N}_])").find(text)?.range?.first ?: 0
             val length = if (e.name.isEmpty() || !text.startsWith(e.name, at)) 0 else e.name.length
             str("name", e.name.ifEmpty { e.kind })
             str("detail", e.signature)
             num("kind", symbolKind(e.kind))
-            obj("range") {
-                obj("start") { num("line", e.line - 1); num("character", 0) }
-                obj("end")   { num("line", e.line - 1); num("character", text.length) }
-            }
-            obj("selectionRange") {
-                obj("start") { num("line", e.line - 1); num("character", at) }
-                obj("end")   { num("line", e.line - 1); num("character", at + length) }
-            }
+            put("range", range(e.line - 1, 0, text.length))
+            put("selectionRange", range(e.line - 1, at, at + length))
             arr("children", e.members.map { symbol(it) })
         }
-        val outline = service.outline(source, uriToPath(uri)) ?: return "[]"
-        return "[${outline.entries.joinToString(",") { symbol(it) }}]"
+        val outline = service.outline(doc.source, doc.path) ?: return NONE
+        return outline.entries.map { symbol(it) }
     }
 
     // ── textDocument/semanticTokens/full ──────────────────────────────────────
@@ -803,22 +571,23 @@ class LspServer(
      * Every stretch of the file that has a colour, from the compiler's own lexer, with the names
      * coloured by what they mean: an editor needs no description of the syntax of its own.
      */
-    private fun handleSemanticTokens(params: Map<String, Any?>): String {
-        val uri    = params["textDocument"].asMap()?.get("uri").asStr() ?: return jsonNull()
-        val source = store.get(uri) ?: return jsonNull()
+    private fun handleSemanticTokens(params: Map<String, Any?>): Any? {
+        val at = document(params) ?: return null
         val data = ArrayList<Int>()
         var line = 0; var char = 0
-        for (t in service.colours(source, uriToPath(uri))) {
+        for (t in service.colours(at.source, at.path)) {
             val l = t.line - 1; val c = t.column - 1
             data += l - line; data += if (l == line) c - char else c; data += t.length
             data += SEMANTIC_TYPES.indexOf(semanticType(t.colour))
             data += semanticModifier(t.colour)?.let { 1 shl SEMANTIC_MODIFIERS.indexOf(it) } ?: 0
             line = l; char = c
         }
-        return buildJson { raw("data", "[${data.joinToString(",")}]") }
+        return mapOf("data" to data)
     }
 
     private companion object {
+        /** The answer to a request for a list when there is nothing to list. */
+        val NONE = emptyList<Any?>()
         /**
          * The name the protocol has for each colour. `escapeSequence` and `interpolation` are not
          * among its standard names: a client that knows them colours them, and any other leaves them plain.

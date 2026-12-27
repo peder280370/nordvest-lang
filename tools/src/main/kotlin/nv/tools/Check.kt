@@ -67,19 +67,7 @@ class CheckReport(val files: List<String>, val errors: List<CompileError>, val h
         fun holeMessage(h: nv.compiler.Hole): String =
             "not implemented in '${h.function}': " + (if (h.expected != null) "this must be a `${h.expected}`" else "nothing here says what type this must be")
 
-        private fun str(s: String): String {
-            val sb = StringBuilder("\"")
-            for (c in s) when {
-                c == '"' -> sb.append("\\\"")
-                c == '\\' -> sb.append("\\\\")
-                c == '\n' -> sb.append("\\n")
-                c == '\r' -> sb.append("\\r")
-                c == '\t' -> sb.append("\\t")
-                c < ' ' -> sb.append("\\u%04x".format(c.code))
-                else -> sb.append(c)
-            }
-            return sb.append('"').toString()
-        }
+        private fun str(s: String): String = nv.compiler.Json.string(s)
 
         /** `file:line:column: error[code]: message`, the source line, and a mark under the span. */
         fun describe(e: CompileError, sourceLines: List<String>): String {

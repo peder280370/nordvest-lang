@@ -33,7 +33,7 @@ Green is implemented, yellow is implemented in part, grey is not started. The ar
 |---|---|---|
 | **M1 Honest baseline** | The conformance suite in CI, with the pass count as the measure of progress. The compiler rejects what it cannot compile. | |
 | **M2 Core correctness** | NIR, a typed tree between the front end and LLVM. The core language runs correctly. | |
-| **M3 Runtime in C** | A portable C runtime behind one platform header, its own regular expression engine, and a garbage collector. | Linking and running on Windows. Weak references. A less simple collector. |
+| **M3 Runtime in C** | A portable C runtime behind one platform header, its own regular expression engine, and a garbage collector. | Weak references. A less simple collector. (Windows is deferred: `PLAN.txt` D30.) |
 | **M4 Functions and generics** | Lambdas, closures, generic functions and classes, iterators, collections, `yield`. | Monomorphisation (generics are erased). `yield` as a state machine (it uses a thread). |
 | **M5 Modules and library** | Imports across files, visibility, `static fn`, and the library as Nordvest classes: `File`, `Path`, `Instant`, `Duration`, `Regex`, `Json` and others. | Per-module caching and linking. The second tier of the library is M11. |
 | **M6 Below the language** | `@asm` with named operands, SIMD vector types, `unsafe` and `ptr<T>`, inline C and C++, debug information and `nv debug`. | Bindings generated from a C header. |
@@ -70,7 +70,7 @@ Open:
 |---|---|
 | Nothing new: written in Nordvest | `mime`, `toml`, `template`, `html`, `xml` |
 | Runtime C | `bignum`, `unicode`, `archive` |
-| The platform layer, on POSIX and Windows | `net`, `signal` |
+| The platform layer (POSIX; Windows is deferred) | `net`, `signal` |
 | A decision first | `sql` (which database, linked how), `debug` (most of it now exists elsewhere) |
 
 Each is designed afresh as classes in the style of the existing library, with doc comments, contracts and a conformance program. `PLAN.txt` says what each covers.

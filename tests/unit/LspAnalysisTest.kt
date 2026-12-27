@@ -59,7 +59,7 @@ class LspAnalysisTest {
             str("jsonrpc", "2.0"); str("method", "textDocument/didChange")
             obj("params") {
                 obj("textDocument") { str("uri", uri) }
-                arr("contentChanges", listOf(buildJson { str("text", change) }))
+                arr("contentChanges", listOf(mapOf("text" to change)))
             }
         }
         messages += requests

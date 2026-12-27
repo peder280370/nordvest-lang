@@ -213,8 +213,7 @@ internal fun elsewhere(name: String): String? = when (name) {
 internal fun Elaborator.autoload(name: String): Boolean {
     val mod = Elaborator.LIBRARY_NAMES[name] ?: Elaborator.LIBRARY_TYPES[name] ?: return false
     if (mod in loadedModules) return false
-    val saved = currentFile
-    try { return loadLibrary(mod) } finally { currentFile = saved }
+    return loadLibrary(mod)
 }
 
 // ── lambdas ───────────────────────────────────────────────────────────────
@@ -535,8 +534,8 @@ private fun Elaborator.coalesce(e: BinaryExpr, expected: Ty?): X {
         }
         is TResult -> {
             val r = expr(e.right, lt.ok)
-            if (r.ty.head() == TNever) XBlock(listOf(let, SIf(isErr(t), listOf(SExpr(r)), emptyList())), unword(XLoad(t, 3), lt.ok))
-            else XBlock(listOf(let), XIf(isErr(t), coerce(r, lt.ok, e.right.span), unword(XLoad(t, 3), lt.ok), lt.ok))
+            if (r.ty.head() == TNever) XBlock(listOf(let, SIf(isErr(t), listOf(SExpr(r)), emptyList())), unword(XLoad(t, Layout.RESULT_VALUE), lt.ok))
+            else XBlock(listOf(let), XIf(isErr(t), coerce(r, lt.ok, e.right.span), unword(XLoad(t, Layout.RESULT_VALUE), lt.ok), lt.ok))
         }
         else -> err("the left side of ?? must be nullable, found ${l.ty.zonk().show()}", e.left.span)
     }
@@ -562,7 +561,7 @@ private fun Elaborator.forceUnwrap(x: X, span: SourceSpan?): X {
     val (let, t) = temp(x, "opt")
     return when (val ty = x.ty.head()) {
         is TNullable -> XBlock(listOf(let, SIf(XIsNull(t), listOf(SExpr(panicX(XStr("unwrapped a nil value")))), emptyList())), unbox(t, ty.inner))
-        is TResult -> XBlock(listOf(let, SIf(isErr(t), listOf(SExpr(panicX(rt("nv_error_message", TStr, unword(XLoad(t, 3), TAny))))), emptyList())), unword(XLoad(t, 3), ty.ok))
+        is TResult -> XBlock(listOf(let, SIf(isErr(t), listOf(SExpr(panicX(rt("nv_error_message", TStr, unword(XLoad(t, Layout.RESULT_VALUE), TAny))))), emptyList())), unword(XLoad(t, Layout.RESULT_VALUE), ty.ok))
         is TInt, is TFloat, is TBool, is TStr, is TChar, is TArray, is TMap, is TClass, is TEnum, is TTuple, is TUnit ->
             err("'!' unwraps a nullable or a Result, but this is '${x.ty.zonk().show()}', which is never nil", span)
         else -> x
@@ -575,8 +574,8 @@ internal fun Elaborator.propagate(x: X, span: SourceSpan?): X {
         is TResult -> {
             val rt = cur.retTy.head()
             val fail: List<S> = if (rt is TResult) listOf(SReturn(retype(t, cur.retTy)))
-            else raise(unword(XLoad(t, 3), TAny))
-            XBlock(listOf(let, SIf(isErr(t), fail, emptyList())), unword(XLoad(t, 3), ty.ok))
+            else raise(unword(XLoad(t, Layout.RESULT_VALUE), TAny))
+            XBlock(listOf(let, SIf(isErr(t), fail, emptyList())), unword(XLoad(t, Layout.RESULT_VALUE), ty.ok))
         }
         is TNullable -> {
             val rt = cur.retTy.head()
@@ -698,7 +697,7 @@ internal fun Elaborator.tupleOf(items: List<X>, names: List<String?>? = null): X
         descs.forEachIndexed { i, x -> stmts += SStore(XLocal(d), i, x) }
         stmts += SLet(t, rt("nv_tuple_new", ty, XInt(items.size.toLong()), XLocal(d)))
     }
-    items.forEachIndexed { i, x -> stmts += SStore(XLocal(t), 4 + i, copyIfStruct(x)) }
+    items.forEachIndexed { i, x -> stmts += SStore(XLocal(t), Layout.TUPLE_ITEMS + i, copyIfStruct(x)) }
     return XBlock(stmts, XLocal(t))
 }
 
@@ -755,7 +754,7 @@ private fun Elaborator.index(e: IndexExpr): X {
         is TTuple -> {
             val i = (only as? IntLitExpr)?.text?.toIntOrNull() ?: err("a tuple index must be an integer literal", e.span)
             if (i !in t.items.indices) err("tuple index $i is out of range", e.span)
-            unword(XLoad(r, 4 + i), t.items[i])
+            unword(XLoad(r, Layout.TUPLE_ITEMS + i), t.items[i])
         }
         is TClass -> callMethod(r, "[]", idx.map { CallArg(null, it, it.span) }, null, e.span, null)
         else -> err("a value of type ${r.ty.zonk().show()} cannot be indexed", e.span)

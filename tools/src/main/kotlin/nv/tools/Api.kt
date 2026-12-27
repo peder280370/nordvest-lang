@@ -6,17 +6,17 @@ import nv.compiler.doc.Outline
 import nv.compiler.doc.OutlineEntry
 import nv.compiler.nir.Elaborator
 import java.io.File
-import kotlin.system.exitProcess
 
 // ── nv outline ────────────────────────────────────────────────────────────────
 
 /** `nv outline <path>… [--pub] [--json]`: the declarations of each file without their bodies. */
-internal fun cmdOutline(args: List<String>) {
-    val json = "--json" in args
-    val pubOnly = "--pub" in args
-    val paths = args.filter { !it.startsWith("--") }
-    if (paths.isEmpty()) { System.err.println("nv outline: expected a file or a directory"); exitProcess(2) }
-    paths.firstOrNull { !File(it).exists() }?.let { System.err.println("nv outline: not found: $it"); exitProcess(2) }
+internal fun cmdOutline(given: List<String>): Int {
+    val args = Args("outline", given, flags = setOf("--json", "--pub"))
+    val json = args.has("--json")
+    val pubOnly = args.has("--pub")
+    val paths = args.rest
+    if (paths.isEmpty()) stop("nv outline: expected a file or a directory", 2)
+    paths.firstOrNull { !File(it).exists() }?.let { stop("nv outline: not found: $it", 2) }
     val files = paths.flatMap { p -> File(p).let { f -> if (f.isDirectory) f.walkTopDown().filter { it.isFile && it.extension == "nv" && ".nv-packages" !in it.path }.sortedBy { it.path }.toList() else listOf(f) } }
     val outlines = ArrayList<FileOutline>()
     var unread = 0
@@ -27,7 +27,7 @@ internal fun cmdOutline(args: List<String>) {
     }
     if (json) println("{\"version\":1,\"files\":[${outlines.joinToString(",") { "\n" + Outline.json(it) }}\n]}")
     else print(outlines.joinToString("\n") { Outline.text(it) })
-    if (unread > 0) exitProcess(1)
+    return if (unread > 0) 1 else 0
 }
 
 // ── nv api ────────────────────────────────────────────────────────────────────
@@ -44,10 +44,11 @@ private fun everything(lib: List<Pair<String, FileOutline>>): List<Found> =
  * `nv api`: the modules. `nv api <module>`: a line for each public declaration. `nv api <symbol>`: its doc
  * comment, clauses and members. `nv api --search <word>`: the declarations whose name, summary or `aka:` has the word.
  */
-internal fun cmdApi(args: List<String>) {
-    val json = "--json" in args
-    val search = args.indexOf("--search").let { if (it >= 0) args.getOrNull(it + 1) ?: run { System.err.println("nv api: --search needs a word"); exitProcess(2) } else null }
-    val what = args.firstOrNull { !it.startsWith("--") && it != search }
+internal fun cmdApi(given: List<String>): Int {
+    val args = Args("api", given, flags = setOf("--json"), options = setOf("--search"))
+    val json = args.has("--json")
+    val search = args.value("--search")
+    val what = args.rest.firstOrNull()
     val lib = library()
 
     if (search != null) {
@@ -61,20 +62,20 @@ internal fun cmdApi(args: List<String>) {
             hits.forEach { println(("std." + it.module + "." + it.qualified).padEnd(width + 2) + Outline.oneLine(it.entry)) }
             if (hits.isEmpty()) println("nv api: nothing in the library matches '$search'")
         }
-        return
+        return 0
     }
 
     if (what == null) {
         val width = lib.maxOf { it.first.length } + 4
         for ((m, o) in lib) println(("std.$m").padEnd(width + 2) + o.doc?.summary.orEmpty())
         println("\nnv api <module> lists a module, nv api <symbol> describes one declaration, nv api --search <word> looks through all of them.")
-        return
+        return 0
     }
 
     val name = what.removePrefix("std.")
     lib.firstOrNull { it.first == name }?.let { (m, o) ->
         if (json) println("{\"version\":1,\"module\":${Outline.str("std.$m")},\"outline\":${Outline.json(o)}}") else print(Outline.listing(m, o))
-        return
+        return 0
     }
     // `fs.Path.readText`, `Path.readText`, `readText`
     val all = everything(lib)
@@ -84,18 +85,18 @@ internal fun cmdApi(args: List<String>) {
         .ifEmpty { all.filter { it.entry.name == name } }
         .filter { it.entry.kind != "invariant" && it.entry.kind != "requires" }
     if (hits.isEmpty()) {
-        System.err.println("nv api: the library has no module or public declaration named '$what'; try `nv api --search ${what.substringAfterLast('.')}`")
-        exitProcess(1)
+        stop("nv api: the library has no module or public declaration named '$what'; try `nv api --search ${what.substringAfterLast('.')}`")
     }
     if (json) println("{\"version\":1,\"matches\":[${hits.joinToString(",") { "\n  {\"module\":${Outline.str("std." + it.module)},\"symbol\":${Outline.str(it.qualified)},\"entry\":${Outline.json(it.entry)}}" }}\n]}")
     else print(hits.joinToString("\n") { Outline.full(it.module, it.qualified, it.entry) })
+    return 0
 }
 
 // ── nv example ────────────────────────────────────────────────────────────────
 
 /** `nv example`: the features that have a program. `nv example <program | words>`: the program and what it prints. */
-internal fun cmdExample(args: List<String>) {
-    val words = args.filter { !it.startsWith("--") }.joinToString(" ")
+internal fun cmdExample(given: List<String>): Int {
+    val words = Args("example", given).rest.joinToString(" ")
     if (words.isEmpty()) {
         var section = ""
         val width = Examples.rows.maxOf { it.programs.joinToString(", ").length }.coerceAtMost(40)
@@ -104,12 +105,12 @@ internal fun cmdExample(args: List<String>) {
             println("  " + r.programs.joinToString(", ").padEnd(width + 2) + r.feature + (if (r.status == "ok") "" else "  [${r.status}]"))
         }
         println("\nnv example <program> prints a program and its output; nv example <words> finds the features that mention them.")
-        return
+        return 0
     }
     val rows = Examples.find(words)
     val programs = rows.flatMap { it.programs }.distinct()
     when {
-        programs.isEmpty() -> { System.err.println("nv example: no feature mentions '$words'; `nv example` lists them"); exitProcess(1) }
+        programs.isEmpty() -> stop("nv example: no feature mentions '$words'; `nv example` lists them", 1)
         programs.size > 3 -> {
             for (r in rows) println("  " + r.programs.joinToString(", ").padEnd(34) + r.feature)
             println("\n${programs.size} programs; name one to see it.")
@@ -123,6 +124,7 @@ internal fun cmdExample(args: List<String>) {
             Examples.expected(p)?.let { println("\n// prints:\n" + it.trimEnd().lines().joinToString("\n") { l -> "//   $l" }) }
         }
     }
+    return 0
 }
 
 // ── nv doc --check ────────────────────────────────────────────────────────────
@@ -131,17 +133,18 @@ internal fun cmdExample(args: List<String>) {
  * `nv doc --check <path>…`, or `--std [module…]` for the library: what the doc comments of the public
  * declarations lack. Prints one line for each and ends with 1 when there are any.
  */
-internal fun cmdDocCheck(args: List<String>) {
-    val std = "--std" in args
-    val names = args.filter { !it.startsWith("--") }
+internal fun cmdDocCheck(given: List<String>): Int {
+    val args = Args("doc --check", given, flags = setOf("--std"))
+    val std = args.has("--std")
+    val names = args.rest
     val lib = library()
     val inLibrary = everything(lib).flatMap { listOf(it.qualified, it.entry.name) }.toSet()
     val outlines: List<FileOutline> = if (std) {
-        names.firstOrNull { n -> lib.none { it.first == n.removePrefix("std.") } }?.let { System.err.println("nv doc: the library has no module '$it'"); exitProcess(2) }
+        names.firstOrNull { n -> lib.none { it.first == n.removePrefix("std.") } }?.let { stop("nv doc: the library has no module '$it'", 2) }
         Elaborator.STD_MODULES.filter { names.isEmpty() || it in names.map { n -> n.removePrefix("std.") } }.mapNotNull { Outline.ofModule(it) }
     } else {
-        if (names.isEmpty()) { System.err.println("nv doc --check: expected a file or a directory, or --std for the library"); exitProcess(2) }
-        names.firstOrNull { !File(it).exists() }?.let { System.err.println("nv doc: not found: $it"); exitProcess(2) }
+        if (names.isEmpty()) stop("nv doc --check: expected a file or a directory, or --std for the library", 2)
+        names.firstOrNull { !File(it).exists() }?.let { stop("nv doc: not found: $it", 2) }
         names.flatMap { p -> File(p).let { f -> if (f.isDirectory) f.walkTopDown().filter { it.isFile && it.extension == "nv" && ".nv-packages" !in it.path }.sortedBy { it.path }.toList() else listOf(f) } }
             .mapNotNull { f -> Outline.of(f.readText(), f.path) }
     }
@@ -149,5 +152,5 @@ internal fun cmdDocCheck(args: List<String>) {
     findings.forEach { println(it) }
     val n = outlines.size
     println("nv doc: $n file${if (n == 1) "" else "s"}, " + if (findings.isEmpty()) "every public declaration is documented" else "${findings.size} to fix")
-    if (findings.isNotEmpty()) exitProcess(1)
+    return if (findings.isNotEmpty()) 1 else 0
 }

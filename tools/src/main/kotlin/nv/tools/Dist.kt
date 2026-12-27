@@ -116,16 +116,13 @@ object Dist {
     }
 
     private fun manifest(p: Package, graph: Package.Graph, contracts: String, target: String, hash: String): String = buildString {
-        fun q(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        fun q(s: String) = nv.compiler.Packages.quoted(s)
         // What the package says of itself, as it says it; a compiled package is a library, so it has no entry.
         p.file.readLines().takeWhile { !it.trim().startsWith("[") }.filter { it.isNotBlank() && !it.trim().startsWith("#") && !it.trim().startsWith("entry") }.forEach { appendLine(it.trim()) }
         if (p.dependencies.isNotEmpty()) {
             appendLine().appendLine("[dependencies]")
-            for (d in p.dependencies) {
-                if (d.path != null) appendLine("${d.name} = { path = ${q("../" + (graph.packages[d.name]?.let { dirOf(it) } ?: d.name))} }")
-                else appendLine("${d.name} = { " + listOfNotNull(d.git?.let { "${if (d.url) "url" else "git"} = ${q(it)}" }, d.version?.let { "version = ${q(it)}" }, d.dir?.let { "dir = ${q(it)}" },
-                    d.key?.let { "key = ${q(it)}" }, d.sig?.let { "sig = ${q(it)}" }).joinToString(", ") + " }")
-            }
+            // A dependency by path is beside this package in what is written, under the name of its directory there.
+            for (d in p.dependencies) appendLine(nv.compiler.Packages.line(if (d.path != null) d.copy(path = "../" + (graph.packages[d.name]?.let { dirOf(it) } ?: d.name)) else d))
         }
         appendLine().appendLine("# Written by `nv pkg dist`: the package without its source.")
         appendLine("[compiled]")

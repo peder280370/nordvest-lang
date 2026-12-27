@@ -6,7 +6,7 @@ What runs today, measured. The roadmap is in PLAN.txt.
 Last measured: 2026-12-26, macOS arm64, Apple Clang 21.
 
   Conformance programs    148 of 148 pass     tests/conformance/run.sh
-  Unit tests              1290 pass     ./gradlew build
+  Unit tests              1333 pass     ./gradlew build
   Examples                29 of 29 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -404,7 +404,10 @@ On a graphics processor (ADR-007)
          variable.
          A @c block takes int, float, bool, char, str, ptr<T>, [int] and
          [float] variables; other types are a compile error at the block.
-  -      @extern(cxx:), @CLayout
+  ERROR  @extern(cxx:), @CLayout                      unit test only
+         Not to be built (PLAN.txt D29). The errors no-cxx-extern and
+         no-c-layout say to use a @cpp block, and to pass fields to an @c
+         block.
 
 Modules
   ok     import of a file next to the program         mod_import_file
@@ -760,8 +763,8 @@ TOOLS
          that compile, and std.collections, are proved by Lean in the
          build when it is installed.
   ok     nv explain [code]                            unit test only
-         58 codes, short names such as type-mismatch. Each has a paragraph;
-         42 have a program with the error and the program put right, and
+         71 codes, short names such as type-mismatch. Each has a paragraph;
+         54 have a program with the error and the program put right, and
          both are compiled by ErrorCodeTest. An error raised with a message
          alone gets its code from the message (ErrorCodes.of); one that
          matches no pattern is `other`.
@@ -892,10 +895,12 @@ PLATFORMS
                            NV_GC=stress with several tasks. The examples were
                            last run there on 2026-12-16 (25 of 25).
   ok     Linux x86_64      the same, emulated; also in CI
-  -      Windows           The runtime, nv_platform_win32.c included, compiles
-                           for x86_64 with the MinGW headers. No program has
-                           been linked or run there, and the collector's way
-                           of suspending threads there has never executed.
+  -      Windows           Deferred: a later addition, not pending work
+                           (PLAN.txt D30 lists what it takes). The runtime,
+                           nv_platform_win32.c included, compiles for x86_64
+                           with the MinGW headers. No program has been
+                           linked or run there, and the collector's way of
+                           suspending threads there has never executed.
 
 
 UPDATING THIS FILE

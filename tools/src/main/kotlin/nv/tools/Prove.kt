@@ -6,7 +6,6 @@ import nv.compiler.backend.Toolchain
 import nv.compiler.lean.LeanItem
 import nv.compiler.lean.LeanModule
 import java.io.File
-import kotlin.system.exitProcess
 
 /**
  * `nv prove`: writes the pure functions of a file as Lean, with their contracts, and has Lean
@@ -64,14 +63,7 @@ class ProveReport(
 
     /** The report in the shape of `nv check --json`: what is unproved or skipped is a diagnostic. */
     fun toJson(): String {
-        fun str(s: String): String {
-            val sb = StringBuilder("\"")
-            for (c in s) when {
-                c == '"' -> sb.append("\\\""); c == '\\' -> sb.append("\\\\"); c == '\n' -> sb.append("\\n"); c == '\r' -> sb.append("\\r")
-                c == '\t' -> sb.append("\\t"); c < ' ' -> sb.append("\\u%04x".format(c.code)); else -> sb.append(c)
-            }
-            return sb.append('"').toString()
-        }
+        fun str(s: String): String = nv.compiler.Json.string(s)
         val ds = ArrayList<String>()
         for (item in unproved) ds += "{\"code\":\"unproved\",\"severity\":\"error\",\"message\":${str("the contract of '${item.name}' is not proved: " + item.clauses.joinToString("; "))}," +
             "\"file\":${str(item.file)},\"line\":${item.proves?.start?.line ?: item.line},\"column\":${item.proves?.start?.col ?: 1}," +
@@ -167,24 +159,24 @@ object Prover {
     }
 }
 
-internal fun cmdProve(args: List<String>) {
-    val emit = "--emit" in args; val json = "--json" in args; val assumptions = "--assumptions" in args
-    val paths = args.filter { !it.startsWith("--") }
-    if (paths.size > 1) { System.err.println("nv prove: expected one file, or none in a package"); exitProcess(2) }
+internal fun cmdProve(given: List<String>): Int {
+    val args = Args("prove", given, flags = setOf("--emit", "--json", "--assumptions"))
+    val emit = args.has("--emit"); val json = args.has("--json"); val assumptions = args.has("--assumptions")
+    val paths = args.rest
+    if (paths.size > 1) stop("nv prove: expected one file, or none in a package", 2)
     // With no file, every file of the package of the working directory.
     val files = if (paths.size == 1) listOf(File(paths[0])) else {
         val p = nv.compiler.Packages.of(File(".").absoluteFile)
-            ?: run { System.err.println("nv prove: expected a file, or a package to work in: there is no nv.pkg here or in a directory above"); exitProcess(2) }
+            ?: stop("nv prove: expected a file, or a package to work in: there is no nv.pkg here or in a directory above", 2)
         val here = File(".").canonicalFile
         p.sources.walkTopDown().filter { it.isFile && it.extension == "nv" }.sortedBy { it.path }
             .map { f -> runCatching { f.canonicalFile.relativeTo(here) }.getOrDefault(f) }.toList()
-            .ifEmpty { System.err.println("nv prove: the package '${p.name}' has no source files in ${p.sources.path}"); exitProcess(2) }
+            .ifEmpty { stop("nv prove: the package '${p.name}' has no source files in ${p.sources.path}", 2) }
     }
-    val status = files.maxOf { file ->
+    return files.maxOf { file ->
         if (files.size > 1 && !json && !emit) println("── ${file.path}")
         proveFile(file, emit, json, assumptions)
     }
-    if (status != 0) exitProcess(status)
 }
 
 /** Proves one file and prints what came of it: 0, 1 where something is unproved or does not compile, 2 where nothing could be checked. */

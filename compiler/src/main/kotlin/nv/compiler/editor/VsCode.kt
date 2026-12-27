@@ -195,12 +195,5 @@ object VsCode {
         } + if (depth == 0) "\n" else ""
     }
 
-    private fun string(s: String) = buildString {
-        append('"')
-        for (c in s) when (c) {
-            '"' -> append("\\\""); '\\' -> append("\\\\"); '\n' -> append("\\n"); '\t' -> append("\\t")
-            else -> append(c)
-        }
-        append('"')
-    }
+    private fun string(s: String) = nv.compiler.Json.string(s)
 }

@@ -328,6 +328,15 @@ object Compiler {
     }
 
     /**
+     * The program as the emitter is given it, or null where it has errors: what a test of a pass
+     * over the NIR (`Hoist`, `Purity`) starts from, without reading the text of the IR.
+     */
+    fun nir(source: String, sourcePath: String, release: Boolean = false): nv.compiler.nir.Program? {
+        val f = front(source, sourcePath, detectHostArch(), testMode = false, debugInfo = false, analysis = null, release = release)
+        return f.program.takeIf { f.errors.isEmpty() }
+    }
+
+    /**
      * The pure functions of a file as Lean 4, with their contracts as what Lean is to prove
      * (`nv prove`). [hints] is Lean the user wrote for this file; it goes in front of the definitions.
      */

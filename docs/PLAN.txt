@@ -28,8 +28,9 @@ product. It should be:
   Fast           Native code, value types, no garbage-collection pauses.
   Open below     Inline assembly, SIMD, GPU kernels and C interop are part of
                  the language, used only where needed.
-  Portable       One compiler and one runtime source for macOS, Linux and
-                 Windows on x86_64 and arm64. See section 4.
+  Portable       One compiler and one runtime source for macOS and Linux
+                 on x86_64 and arm64, written so that Windows can follow
+                 (deferred, D30). See section 4.
   One tool       `nv` compiles, runs, tests, formats and documents.
 
 Not goals: garbage collection, a borrow checker, dynamic typing, self-hosting,
@@ -99,8 +100,11 @@ Where the implementation departs from the decisions on record:
 4. PORTABILITY
 --------------------------------------------------------------------------------
 
-Targets: macOS, Linux, Windows; x86_64 and arm64. macOS arm64 and Linux
-x86_64 are built in CI; Linux arm64 has been measured in a container. The others are kept possible by these rules:
+Targets: macOS and Linux; x86_64 and arm64. macOS arm64 and Linux
+x86_64 are built in CI; Linux arm64 has been measured in a container.
+Windows is a later addition, not pending work (D30, which lists what it
+takes). The rules below hold all the same: they are what keeps it, and any
+other system, possible.
 
   1. The compiler is a JVM program with no native dependencies.
   2. Code generation is LLVM IR plus a target triple. No instruction selection
@@ -124,8 +128,9 @@ x86_64 are built in CI; Linux arm64 has been measured in a container. The others
      the C. No program depends on a graphics processor (ADR-007, which
      replaced "GPU code targets SPIR-V").
 
-A Windows port is then: write nv_platform_win32.c, teach `nv` the triple and
-the .exe suffix, and run the conformance suite.
+nv_platform_win32.c is written and compiles with the MinGW headers; none of
+it has run. Until D30 is taken up it is kept in step (a new nv_plat_…
+function is written in both files) and claimed to do nothing.
 
 
 5. ROADMAP
@@ -155,7 +160,7 @@ M3  Runtime in C. DONE.
     and scans arrays of numbers like any other block. Weak references that
     become nil are not implemented: `weak` and `unowned` are ordinary
     references.
-    Open: link and run on Windows. The runtime compiles for x86_64 Windows
+    Deferred: Windows (D30). The runtime compiles for x86_64 Windows
     with the MinGW headers; no program has been linked or run there.
 
 M4  Functions and generics. DONE, with erased generics. `yield` is a
@@ -178,8 +183,8 @@ M6  Below the language. DONE, except generated bindings.
     - @c and @cpp blocks, and @include, compiled by Clang into a C file
       that travels with the program's LLVM module; @extern(lib:).
     Open: bindings generated from a C header (each function is still
-    declared with @extern); @extern(cxx:) and @CLayout; debug information
-    for lambdas and lexical scopes.
+    declared with @extern); debug information for lambdas and lexical
+    scopes. Not to be built: @extern(cxx:) and @CLayout (D29).
 
 M7  Concurrency. DONE on platform threads.
     - par, spawn and Task<T>, parallel scopes, channels, select.
@@ -318,7 +323,7 @@ M11 Library, second tier
                  the Unicode tables (ADR-002 sets the policy)
       archive    zip and tar, with gzip; needs an inflate and deflate
 
-    Need the platform layer, on POSIX and on Windows:
+    Need the platform layer (POSIX; the Windows half as D30 says):
       net        TCP connect, listen, read, write; URLs. HTTP over it is
                  Nordvest code. TLS is an open question.
       signal     register, wait for and send signals; Windows has only a
@@ -488,7 +493,7 @@ M13 Compiled packages
        layouts of the other package are in its code. One built by a
        later nv than the one at hand is refused too.
     Not done, and why:
-    - Not linked or run on Windows (M12 has the same gap, F11). On
+    - Not linked or run on Windows (deferred, D30; M12 likewise). On
       Linux tests/packages/run.sh passes in CI (2026-12-21). The code
       files for all six targets are written, and each is compiled
       for its machine by the tests (not linked, not run).
@@ -1093,7 +1098,70 @@ D28 Sequences and values that may be missing. DECIDED and implemented
     bytes as before, and the largest takes 0.14 s where it took
     0.13 s.
 
+D29 @extern(cxx:) and @CLayout. DECIDED 2026-12-27: not to be built,
+    and not to be taken up again without a program that needs one. Both
+    were in EXAMPLE.txt from the first sketch and were accepted in
+    silence, doing nothing; they are now the errors `no-cxx-extern` and
+    `no-c-layout`, which say what to write.
+    - @extern(cxx:) would need the name mangling of two ABIs (Itanium and
+      Microsoft), and a name alone still says nothing of overloads,
+      templates, inline functions or `this`. A `@cpp` block has all of
+      it, since the C++ compiler reads the call.
+    - @CLayout would be a second representation of a struct (today each
+      type has one: every object has a header and fields of one word),
+      through the emitter, the collector, generics and the
+      package ABI. What it buys is passing a struct to C without naming
+      its fields in an `@c` block. No example, package, project or
+      performance program passes a struct to C; the libraries planned
+      (SQLite in M11) hand out opaque pointers.
+    The one thing that would bring @CLayout back is bindings generated
+    from C headers (M6, open) for a library that takes structs by value.
 
+D30 Windows. DEFERRED 2026-12-27. Windows is a later addition, not
+    pending work: no milestone waits for it, and "not run on Windows"
+    is no longer listed as a gap of each feature. Why: there is no
+    Windows machine here, the ways to stand one in on a Mac (MinGW with
+    Wine, a virtual machine) are installations not wanted on it, and
+    the one honest measure, a `windows-latest` job, would need many
+    runs to get through its first failures, on a free tier. It was F11.
+    What stays: the rules of section 4, nv_platform_win32.c kept in
+    step with the POSIX file, `nv.cmd` in the archive, the `windows`
+    value of `@if(platform == …)`, and the Windows code files that
+    `nv pkg dist` writes. None of it is claimed to work.
+    What it takes, in the order it would be done:
+    1. Somewhere to run it: a Windows machine or virtual machine for
+       the first weeks, since each failure is a round trip, and then a
+       `windows-latest` job started by hand (`workflow_dispatch`), not
+       by every push. The measure is Clang's default target there
+       (MSVC's linker and C library), not MinGW.
+    2. Toolchain.kt: the triple, the `.exe` suffix, finding Clang, the
+       system libraries to link, the per-user cache under
+       %LOCALAPPDATA%, and compiling the C companion of `@c` blocks.
+    3. nv_platform_win32.c run for the first time: files, clocks,
+       processes, threads, thread-local storage. The collector there
+       suspends threads and reads their registers and stacks, and that
+       has never executed: run everything under NV_GC=stress with
+       several tasks before believing it.
+    4. What the IR assumes: coroutines (`yield`), the thread-local
+       `nv_trace_top`, `-flto` for compiled packages, CodeView debug
+       information for `-g`, and `@asm` under the Windows calling
+       convention.
+    5. Text: `\r\n` in what programs print and read, the console in
+       UTF-8, arguments and file names that arrive as UTF-16, path
+       separators in every test that compares a path.
+    6. The scripts: tests/conformance/run.sh, examples/run.sh,
+       tests/install/run.sh and tests/packages/run.sh are shell. Either
+       they run under the Git Bash of the runner, or they become tasks
+       of the build. Then `nv.cmd`, which has never been run.
+    7. Packages: `git` and the zip fetch (`~/.netrc` has another place
+       there), and linking the Windows code files of a compiled package,
+       which today are compiled and no more.
+    8. The debugger (lldb-dap and nv_lldb.py) and the two editor
+       extensions on Windows.
+    9. Only then IMPL.txt gets its Windows row, and README its line.
+    `gpu` needs nothing: the kernels run on the cores there (F29).
+    Open, to decide when std.net comes: whether its Winsock half is
+    written unrun like the rest, or left as a function that fails.
 
 7. OPEN FINDINGS
 --------------------------------------------------------------------------------
@@ -1126,8 +1194,6 @@ F6  `then` is reserved, so a method cannot be called `then`
 F7  `xs.pop()` on an empty array panics and there is no form that
     gives `T?`; `xs.pop() ?? d` is refused, rightly. Proposed: say so
     in the doc comment's `panics:` and add a form that gives nil.
-F11 nv.cmd has never been run: no part of M12 has been tried on
-    Windows.
 F13 `nv fmt` changes more of a hand-written file than it should. It
     removes the empty line between a class's first line and its first
     member and between members' groups; it puts a wrapped array literal
@@ -1252,6 +1318,33 @@ F43 A kernel pays for `÷` and `%` on `int` (64 bits, F36): taking a
 F44 Structs in kernels (F34) have no vector fields, because no struct
     has: "the point, and which shape" is still two values. A struct may
     not come into a kernel from outside, nor be a Buffer's element.
+
+Found 2026-12-27, parking @extern(cxx:) and @CLayout (D29):
+
+F45 An annotation the compiler does not know is accepted in silence, on
+    a declaration (`@Wibble struct P(…)`) and as an argument
+    (`@extern(wibble: "x")`): that is how the two of D29 went unnoticed.
+    A misspelt `@derive` or `@test` does nothing and says nothing. It
+    should be an error that names the nearest annotation.
+
+F46 In an `@c` block a variable of the program is a macro, so a C
+    struct with a field of the same name (`struct { double x; } c = { x }`
+    beside `let x`) fails in Clang with nine errors about `(*nv_p_x)`,
+    none of which says what is wrong. Written so in the explanation of
+    no-c-layout at first; `nv explain no-c-layout` now says to choose
+    other names. The compiler could refuse `.name` and a declaration of
+    `name` in the block's text itself.
+
+F47 78 of the messages the elaborator raises have no error code: no
+    pattern of `ErrorCodes.byMessage` knows them, so they are `other`,
+    which `nv explain` says nothing about and a tool cannot match on
+    (a `yield` outside a sequence, a pattern with the wrong number of
+    fields, `old(…)` in a lambda, the `@asm` and `par` refusals, …).
+    `ErrorCodeCoverageTest` lists them and holds the number, so that it
+    only goes down. Each needs a name and an explanation, and the name
+    is then best given where the error is raised (`code =`) and not by
+    a pattern over its wording: a choice of some thirty names, which is
+    the language's vocabulary and so the user's to approve.
 
 Fixed on 2026-12-26 and listed in IMPL.txt: F2 (`pushAll`), F3 (a value and
 `nil` as arms join to `T?`), F15 (a quantifier in an interpolation), F19

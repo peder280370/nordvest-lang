@@ -281,17 +281,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                 else -> {
                     // A panic, an assertion or a contract that failed: the kernel says so and gives up on this element.
                     if (e.noreturn || e.name == "nv_panic" || e.name == "nv_panic_c") { fail(); return "" }
-                    no(when {
-                        e.name.startsWith("nv_print") || e.name == "nv_eprintln" -> "prints"
-                        e.name.startsWith("nv_str") || e.name == "nv_to_str" || e.name == "nv_float_to_str" -> "uses a string"
-                        e.name.startsWith("nv_array") -> "uses an array; a kernel reads a Buffer (Buffer.from(xs) makes one)"
-                        e.name.startsWith("nv_map") -> "uses a map"
-                        e.name.startsWith("nv_buffer_set") || e.name == "nv_buffer_new" || e.name == "nv_buffer_from" -> "changes or makes a Buffer; a kernel only reads them, and what it computes is its element"
-                        e.name.startsWith("nv_gpu") -> "holds another gpu expression"
-                        e.name.startsWith("nv_par") || e.name == "nv_spawn" || e.name.startsWith("nv_chan") || e.name.startsWith("nv_task") -> "uses tasks or channels"
-                        e.name == "nv_new" || e.name.startsWith("nv_alloc") || e.name == "nv_box" || e.name.startsWith("nv_tuple") || e.name == "nv_clone" -> "makes an object; a kernel computes with numbers"
-                        else -> "calls the runtime's ${e.name}, which a kernel has no form for"
-                    })
+                    no(Runtime.notInKernel(e.name))
                 }
             }
         }
@@ -546,48 +536,6 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             }
             visit(listOf(SExpr(k.body)), true)
             return found.toList()
-        }
-
-        /** Calls [visit] on every statement and expression, a declaration before what follows it. */
-        private fun scan(stmts: List<S>, visit: (Any) -> Unit) {
-            fun x(e: X?) {
-                if (e == null) return
-                visit(e)
-                when (e) {
-                    is XCall -> e.args.forEach(::x)
-                    is XRt -> e.args.forEach(::x)
-                    is XCallClosure -> { x(e.f); e.args.forEach(::x) }
-                    is XCallDyn -> { x(e.recv); e.args.forEach(::x) }
-                    is XLoad -> x(e.obj)
-                    is XConv -> x(e.x)
-                    is XBin -> { x(e.l); x(e.r) }
-                    is XNeg -> x(e.x)
-                    is XNot -> x(e.x)
-                    is XBitNot -> x(e.x)
-                    is XIf -> { x(e.c); x(e.a); x(e.b) }
-                    is XBlock -> { scan(e.stmts, visit); x(e.result) }
-                    is XIsNull -> x(e.x)
-                    is XPrim -> e.args.forEach(::x)
-                    is XLazy -> x(e.force())
-                    else -> {}
-                }
-            }
-            for (s in stmts) {
-                visit(s)
-                when (s) {
-                    is SLet -> x(s.init)
-                    is SAssign -> x(s.x)
-                    is SAssignGlobal -> x(s.x)
-                    is SStore -> { x(s.obj); x(s.x) }
-                    is SExpr -> x(s.x)
-                    is SIf -> { x(s.c); scan(s.then, visit); scan(s.els, visit) }
-                    is SWhile -> { x(s.cond); scan(s.body, visit); scan(s.step, visit) }
-                    is SReturn -> x(s.x)
-                    is SDefer -> scan(s.body, visit)
-                    is SBlock -> scan(s.body, visit)
-                    else -> {}
-                }
-            }
         }
 
         /** In front of the twins: C's names for what the shared text uses. */

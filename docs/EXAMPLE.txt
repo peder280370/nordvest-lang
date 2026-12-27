@@ -1199,19 +1199,9 @@ fn main()
     let angle = π / 4.0
     print("sin(π/4) ≈ {sin(angle):.6f}")   // sin(π/4) ≈ 0.707107
 
-// C++ symbols — use cxx: to reference a C++ class method.
-// Nordvest handles name demangling automatically.
-@extern(cxx: "MyLib::dot", lib: "mylib")
-fn vec3Dot(a: Vec3, b: Vec3) → float32
-
-// @CLayout — ensures fields are ordered and padded exactly as a C compiler
-// would. Use struct (value type) for by-value C structs passed on the stack
-// or by pointer; use class (reference type) for C++ objects behind a pointer.
-@CLayout
-struct Vec3(x: float32, y: float32, z: float32)  // value type — copies like a C struct
-
-@CLayout
-class Vec3Obj(x: float32, y: float32, z: float32)  // reference type — pointer semantics
+// C++ is called from a @cpp block (below), not declared by name: there is no
+// @extern(cxx:). Nor is there a @CLayout: a struct of the program is never
+// the bytes of a C struct, and its fields go to an @c block one by one.
 
 // unsafe block — required whenever ptr<T> is dereferenced or used in raw
 // pointer arithmetic in pure Nordvest code. @c and @cpp blocks implicitly
@@ -2512,9 +2502,6 @@ GRAPHICS PROCESSOR
 ANNOTATIONS  (C / C++ interop)
     @extern("lib")                        C function; Nordvest name == C symbol
     @extern(fn: "c_symbol", lib: "lib")   C function with a different symbol name
-    @extern(cxx: "Ns::fn", lib: "lib")    C++ symbol with automatic demangling
-    @CLayout            C-compatible field layout; valid on struct (value type)
-                        and class (reference / pointer type)
     @c                  inline C code block
     @cpp                inline C++ code block
     @include("hdr.h")   import a C/C++ header

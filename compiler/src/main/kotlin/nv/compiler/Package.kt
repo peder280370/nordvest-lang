@@ -328,6 +328,41 @@ object Packages {
     }
     private val NAME = Regex("[a-z][a-z0-9_]*")
 
+    // ── writing an nv.pkg: the same format as [parse] reads, stated here and nowhere else ──
+
+    /** A value between its quotes. */
+    fun quoted(s: String): String = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    /** The nv.pkg of a new package: a program when it has an [entry], else a library. [nv] is the compiler it is written with. */
+    fun manifest(name: String, nv: String, entry: String? = null): String =
+        "name = ${quoted(name)}\nversion = \"0.1.0\"\ndescription = \"\"\nnv = ${quoted(nv)}\n" +
+            (entry?.let { "entry = ${quoted(it)}\n" } ?: "") + "\n[dependencies]\n"
+
+    /** The line of `[dependencies]` that says [d]. */
+    fun line(d: Dependency): String =
+        if (d.path != null) "${d.name} = { path = ${quoted(d.path)} }"
+        else "${d.name} = { " + listOfNotNull(d.git?.let { "${if (d.url) "url" else "git"} = ${quoted(it)}" }, d.version?.let { "version = ${quoted(it)}" },
+            d.dir?.let { "dir = ${quoted(it)}" }, d.key?.let { "key = ${quoted(it)}" }, d.sig?.let { "sig = ${quoted(it)}" }).joinToString(", ") + " }"
+
+    /**
+     * The [text] of an nv.pkg with [d] among its dependencies: in place of the line that names it
+     * now, whatever its form (a line that could not be read is replaced too), or else as the last
+     * of `[dependencies]`, a section that is added if the file has none.
+     */
+    fun withDependency(text: String, d: Dependency): String {
+        val lines = text.lines().dropLastWhile { it.isEmpty() }.toMutableList()
+        val entry = line(d)
+        val section = lines.indexOfFirst { it.trim() == "[dependencies]" }
+        val old = if (section < 0) -1 else (section + 1 until lines.size).takeWhile { !lines[it].trim().startsWith("[") }
+            .firstOrNull { Regex("^\\s*" + Regex.escape(d.name) + "\\s*=").containsMatchIn(lines[it]) } ?: -1
+        when {
+            old >= 0 -> lines[old] = entry
+            section < 0 -> { if (lines.lastOrNull()?.isNotBlank() == true) lines += ""; lines += "[dependencies]"; lines += entry }
+            else -> lines.add(section + 1 + lines.drop(section + 1).takeWhile { it.isNotBlank() && !it.trim().startsWith("[") }.size, entry)
+        }
+        return lines.joinToString("\n") + "\n"
+    }
+
     /** Reads the text of an nv.pkg. Never fails: what is wrong is in [Package.problems]. */
     fun parse(root: File, text: String): Package {
         val path = File(root, Package.FILE).path

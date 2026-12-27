@@ -144,6 +144,6 @@ flowchart LR
 | `compiler/src/main/resources/nv/runtime/` | The C runtime ([Runtime](runtime.md)) |
 | `stdlib/std/` | The library, in Nordvest |
 | `compiler/…/editor/` | `LanguageService` and `PieceScanner`: what the language server and the IntelliJ plugin ask |
-| `tools/…/Main.kt`, `LspServer.kt`, `Prove.kt` | The `nv` commands, the language server, the Lean driver |
+| `tools/…/Main.kt` and a file for each command, `LspServer.kt`, `Prove.kt` | The `nv` commands, the language server, the Lean driver |
 
 `compiler/…` stands for `compiler/src/main/kotlin/nv/compiler/`, and `tools/…` for `tools/src/main/kotlin/nv/tools/`.

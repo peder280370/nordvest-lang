@@ -104,6 +104,7 @@ class Elaborator(
     internal var oldSink: MutableList<S>? = null
     /** True while the `requires` of a class is elaborated: the object does not exist yet. */
     internal var ctorClause = false
+    internal inline fun <T> inCtorClause(block: () -> T): T { val saved = ctorClause; ctorClause = true; try { return block() } finally { ctorClause = saved } }
     /** The setters of `pub` properties: a class invariant is checked when one returns. */
     internal val publicSetters: MutableSet<SetterBlock> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
     /** The kind of clause being elaborated (`requires`, `ensures`, `invariant`, …), or null in ordinary code. */
@@ -126,85 +127,34 @@ class Elaborator(
     val errors = mutableListOf<Diagnostic>()
     val program = Program()
 
-    internal val classes = Names(ClassInfo::class.java)
-    internal val enums = Names(EnumInfo::class.java)
+    /** The top-level names, as the file being elaborated sees them. */
+    internal val scope = Scope(
+        home = { fileOf[it] },
+        visibility = { x ->
+            when (x) {
+                is FnInfo -> (x.decl as? FunctionDecl)?.visibility ?: (x.decl as? FunctionSignatureDecl)?.visibility
+                is ClassInfo -> visibilityOf(x)
+                else -> null
+            }
+        },
+        module = { scopeOf(it) },
+    )
+    internal val classes = scope.Names(ClassInfo::class.java)
+    internal val enums = scope.Names(EnumInfo::class.java)
     internal val aliases = HashMap<String, TypeAliasDecl>()
-    internal val fns = Names(FnInfo::class.java)
-    internal val globals = Names(Global::class.java)
-    /** What each file declares at its top level, by name. */
-    internal val fileTables = HashMap<String, HashMap<String, Any>>()
-    /** The files that each file imports, the library's left out: those are found by name wherever they are. */
-    internal val importsOf = HashMap<String, LinkedHashSet<String>>()
+    internal val fns = scope.Names(FnInfo::class.java)
+    internal val globals = scope.Names(Global::class.java)
+    internal val fileTables get() = scope.tables
+    internal val importsOf get() = scope.imports
 
-    /**
-     * The declarations of one kind, by name, as the file being elaborated sees them (PLAN.txt F20):
-     * its own first, then those of the files it imports, then the library's. A name that two
-     * imported files both give is an error where it is used, as in Swift, Kotlin and Haskell.
-     * What a file neither declares nor imports it does not see, whatever else the program holds.
-     */
-    internal inner class Names<T : Any>(private val kind: Class<T>) {
-        private val last = LinkedHashMap<String, T>()         // the one declared last, whatever file it is in
-        private val library = HashMap<String, T>()
-        private val all = LinkedHashSet<T>()
+    /** The file being elaborated: names are looked up from it. Set for a stretch of work with [inFile]. */
+    internal var currentFile: String
+        get() = scope.file
+        set(value) { scope.file = value }
 
-        operator fun get(name: String): T? {
-            scoped(name)?.let { if (kind.isInstance(it)) return kind.cast(it) }
-            // The library's own code means the library's declaration, whatever a program has named the same.
-            if (currentFile.startsWith("<std>")) library[name]?.let { return it }
-            last[name]?.let { if (reachable(it)) return it }
-            return library[name]
-        }
-        operator fun set(name: String, value: T) {
-            last[name] = value; all += value
-            if (currentFile.startsWith("<")) library[name] = value
-        }
-        /** For a declaration of the library that a program's own of the same name stands in front of. */
-        fun behind(name: String, value: T) { library[name] = value; all += value }
-        fun getValue(name: String): T = get(name) ?: throw NoSuchElementException(name)
-        fun putIfAbsent(name: String, value: T) { if (name !in last) set(name, value) }
-        operator fun contains(name: String) = get(name) != null
-        val keys: Set<String> get() = last.keys
-        val values: Collection<T> get() = all
-        /** Of the whole program, whoever sees it: `main`. */
-        fun anywhere(name: String): T? = last[name]
+    /** Runs [block] as part of [file]: the names it uses are that file's, and afterwards the file is the one it was. */
+    internal inline fun <T> inFile(file: String, block: () -> T): T = scope.seenFrom(file, block)
 
-        private fun reachable(x: Any): Boolean {
-            val home = fileOf[x] ?: return true
-            return home.startsWith("<") || home == currentFile || currentFile.isEmpty() || currentFile.startsWith("<") ||
-                importsOf[currentFile]?.contains(home) == true || fileTables[currentFile] == null
-        }
-    }
-
-    /** What [name] is in the file being elaborated: its own declaration, or the one that a file it imports gives. */
-    internal fun scoped(name: String): Any? {
-        fileTables[currentFile]?.get(name)?.let { return it }
-        val imported = importsOf[currentFile] ?: return null
-        val found = LinkedHashSet<Any>()
-        for (p in imported) fileTables[p]?.get(name)?.let { found += it }
-        if (found.size < 2) return found.firstOrNull()
-        val seen = found.filter { x -> visibleHere(x) }
-        if (seen.size > 1) {
-            val homes = seen.map { x -> fileOf[x]?.let { scopeOf(it) } ?: "?" }
-            err("'$name' is declared in ${homes.dropLast(1).joinToString(", ")} and ${homes.last()}, and this file imports them all; say which: `${homes[0].substringAfterLast('.')}.$name`", null)
-        }
-        return seen.firstOrNull() ?: found.first()
-    }
-
-    /** Whether the file being elaborated may use a top-level declaration of another file. */
-    private fun visibleHere(x: Any): Boolean {
-        val vis = when (x) {
-            is FnInfo -> (x.decl as? FunctionDecl)?.visibility ?: (x.decl as? FunctionSignatureDecl)?.visibility
-            is ClassInfo -> visibilityOf(x)
-            else -> null
-        } ?: return true
-        val home = fileOf[x] ?: return true
-        return when (vis) {
-            Visibility.PUBLIC -> true
-            Visibility.PACKAGE -> nv.compiler.Packages.rootOf(home).let { it != null && it == nv.compiler.Packages.rootOf(currentFile) } ||
-                java.io.File(home).absoluteFile.parent == java.io.File(currentFile).absoluteFile.parent
-            else -> false
-        }
-    }
     internal val globalDecls = mutableListOf<Triple<Global, Decl, String>>()
     internal val ctors = HashMap<ClassInfo, FnInfo>()
     internal val extMethods = HashMap<String, HashMap<String, FnInfo>>()
@@ -221,9 +171,11 @@ class Elaborator(
     internal lateinit var cur: FnCtx
     internal var metaCount = 0
     internal var uniq = 0
-    internal var currentFile = ""
 
     internal fun meta() = TMeta(metaCount++)
+
+    /** The members of the built-in types. */
+    internal val builtins by lazy { Builtins(this) }
     internal fun fresh(base: String) = "$base${uniq++}"
 
     /**
@@ -441,34 +393,7 @@ class Elaborator(
         else -> null
     }
 
-    /**
-     * Reports a use, from the file being checked, of something that another file keeps to itself
-     * (no `pub`) or to its package (`pub(pkg)`: the files under one nv.pkg, or of one directory). The library's own
-     * files are not checked: their helpers are reached only through the public names that use them.
-     */
-    internal fun checkVisible(name: String, home: String?, vis: Visibility?, span: SourceSpan?) {
-        if (home == null || vis == null || vis == Visibility.PUBLIC || home == currentFile) return
-        // The program's own file, reached again through an import that names it by another path, is still that file.
-        if (!home.startsWith("<") && !currentFile.startsWith("<") && sameFile(home, currentFile)) return
-        if (home.startsWith("<") || currentFile.startsWith("<") || home.isEmpty() || currentFile.isEmpty()) return
-        if (vis == Visibility.PACKAGE) {
-            // A package is the files under an nv.pkg; where there is none, the files of one directory.
-            val there = nv.compiler.Packages.rootOf(home); val here = nv.compiler.Packages.rootOf(currentFile)
-            if (there != null || here != null) {
-                if (there == here) return
-                err("'$name' is visible only inside its package${there?.let { ", " + java.io.File(it).name } ?: ""}; declare it `pub` to use it from here", span)
-            }
-            if (java.io.File(home).absoluteFile.parent == java.io.File(currentFile).absoluteFile.parent) return
-            err("'$name' is visible only inside its package, the directory of ${java.io.File(home).name}; declare it `pub` to use it from here", span)
-        }
-        err("'$name' is private to ${java.io.File(home).name}; declare it `pub` to use it from another file", span)
-    }
-
-    private val canonicalPaths = HashMap<String, String>()
-    private fun sameFile(a: String, b: String): Boolean {
-        fun canonical(p: String) = canonicalPaths.getOrPut(p) { runCatching { java.io.File(p).canonicalPath }.getOrDefault(p) }
-        return canonical(a) == canonical(b)
-    }
+    internal fun checkVisible(name: String, home: String?, vis: Visibility?, span: SourceSpan?) = scope.checkVisible(name, home, vis, span)
 
     internal inline fun guard(span: SourceSpan?, block: () -> Unit) {
         try { block() } catch (e: ElabError) { errors += Diagnostic(e.message ?: "error", e.span ?: span, currentFile, e) }
@@ -480,14 +405,13 @@ class Elaborator(
         if (compiledFile(fileOf[f]) && !clausesOfInterfaces && !atBoundary(f)) { f.external = true; f.elaborated = true; return }
         f.inProgress = true
         val savedCtx = if (::cur.isInitialized) cur else null
-        val savedFile = currentFile
-        currentFile = fileOf[f] ?: currentFile
-        try { elabFn(f) } catch (e: ElabError) {
-            errors += Diagnostic(e.message ?: "error", e.span, currentFile, e)
-        } finally {
-            f.inProgress = false; f.elaborated = true
-            if (savedCtx != null) cur = savedCtx
-            currentFile = savedFile
+        inFile(fileOf[f] ?: currentFile) {
+            try { elabFn(f) } catch (e: ElabError) {
+                errors += Diagnostic(e.message ?: "error", e.span, currentFile, e)
+            } finally {
+                f.inProgress = false; f.elaborated = true
+                if (savedCtx != null) cur = savedCtx
+            }
         }
     }
 
@@ -517,9 +441,8 @@ class Elaborator(
     internal fun loadLibrary(name: String): Boolean {
         if (!loadedModules.add(name)) return true
         val file = loadModule(name) ?: return false
-        val saved = currentFile
-        declareFile(file, library = true, moduleName = name)
-        currentFile = saved
+        // Declaring a file makes it the current one; the file that asked for the module is current again afterwards.
+        inFile(currentFile) { declareFile(file, library = true, moduleName = name) }
         return true
     }
 
@@ -569,14 +492,11 @@ class Elaborator(
             }
             if (n.startsWith("std.") || loadModule(short) != null) {
                 if (!loadLibrary(short)) loadLibrary(n)
-                currentFile = file.sourcePath
                 (modules[short] ?: modules[n])?.let { t -> modules[imp.alias ?: n.substringAfterLast('.')] = t; modules[n] = t }
             } else if (!loadLibrary(n)) {
-                currentFile = file.sourcePath
                 // Also for a file that was imported: its author could not have seen the error otherwise.
                 if (!library || !file.sourcePath.startsWith("<")) errors += Diagnostic("cannot find module '$n'" + (whyMissing(n, currentFile)?.let { ": $it" } ?: ""), imp.span, currentFile)
             } else {
-                currentFile = file.sourcePath
                 modules[n]?.let { t -> modules[imp.alias ?: n.substringAfterLast('.')] = t }
             }
         }
@@ -586,6 +506,11 @@ class Elaborator(
             if (!library && classes[name]?.let { fileOf[it] == currentFile } == true) err("type '$name' is declared twice", d.span)
             val ci = ClassInfo(name, kind, tps.map { it.name }, d).also { it.home = scopeOf(currentFile); it.external = compiledFile(currentFile) }
             ci.annotations = anns
+            // Parked for good (PLAN.txt D29): every object has a header, and nothing in the program is laid out as C would lay it out.
+            anns.firstOrNull { it.name == "CLayout" }?.let {
+                throw ElabError("there is no @CLayout: '$name' is not laid out as C lays out a struct. Pass its fields to an `@c` block as separate variables and build the C struct there",
+                    it.span, code = "no-c-layout")
+            }
             for (a in anns) if (a.name == "derive") for (arg in a.args) {
                 val n = (arg.value as? AnnotationIdentValue)?.name?.text ?: (arg.value as? AnnotationStrValue)?.value ?: continue
                 if (n == "All") ci.derives += listOf("Show", "Eq", "Compare", "Hash", "Copy") else ci.derives += n
@@ -709,6 +634,11 @@ class Elaborator(
         f.isSequence = rt.head() is TSeq
         for (a in anns) when (a.name) {
             "extern" -> {
+                // Parked for good (PLAN.txt D29): a mangled name says nothing of overloads, templates or `this`, and a @cpp block has them all.
+                a.args.firstOrNull { it.name == "cxx" }?.let {
+                    throw ElabError("there is no @extern(cxx: …): a C++ function is not declared by its name. Give '$name' a body with a `@cpp` block that calls it, and the C++ compiler finds the name, the overload and the template",
+                        a.span, code = "no-cxx-extern")
+                }
                 val sym = annStr(a, "fn") ?: annStr(a, null) ?: name
                 f.cSymbol = sym
                 f.foreignAbi = !sym.startsWith("nv_")
@@ -1024,9 +954,7 @@ class Elaborator(
     private fun libraryType(name: String): Boolean {
         val mod = LIBRARY_TYPES[name] ?: return false
         if (mod in loadedModules) return false
-        val saved = currentFile
         val ok = loadLibrary(mod)
-        currentFile = saved
         return ok && (classes[name] != null || enums[name] != null || aliases[name] != null)
     }
 
@@ -1066,7 +994,7 @@ class Elaborator(
         if (sc != null) {
             val idx = sc.fields.indexOfFirst { it.name == "$$name" }
             val self = lookupVar("self")
-            if (idx >= 0 && self != null) return unword(XLoad(XLocal(self), idx + 2), TRaw)
+            if (idx >= 0 && self != null) return unword(XLoad(XLocal(self), Layout.FIELDS + idx), TRaw)
         }
         return XSym("nv_desc_int")
     }
@@ -1123,7 +1051,7 @@ class Elaborator(
         when (optKind(ty)) {
             Opt.BARE -> retype(x, ty)
             Opt.BY_DESC -> unword(rt("nv_opt_value", TWord, x, descOf(ty, env)), ty)
-            Opt.BOXED -> unword(XLoad(x, 2), ty)
+            Opt.BOXED -> unword(XLoad(x, Layout.BOX_VALUE), ty)
         }
     }
 
@@ -1150,7 +1078,7 @@ class Elaborator(
         }
         val call = x as? XRt ?: return null
         val inner = (call.ty.head() as? TNullable)?.inner ?: return null
-        if (call.name !in INTO || unresolved(inner) || optKind(inner) != Opt.BOXED || inner.head() is TNullable) return null
+        if (call.name !in Runtime.INTO || unresolved(inner) || optKind(inner) != Opt.BOXED || inner.head() is TNullable) return null
         val slot = Var(fresh("\$slot"), TWord, true)
         val has = Var(fresh("\$has"), TBool, false)
         val pre = listOf<S>(SLet(slot, XInt(0, TWord)), SLet(has, XRt(call.name + "_into", call.args + XAddr(slot), TBool)))
@@ -1161,7 +1089,7 @@ class Elaborator(
     internal fun toAny(x: X): X = whenKnown(x.ty, TAny) { env ->
         if (x.ty.repr() == "ptr") retype(x, TAny) else rt("nv_box", TAny, word(x), descOf(x.ty, env))
     }
-    internal fun fromAny(x: X, ty: Ty): X = whenKnown(ty, ty) { _ -> if (ty.repr() == "ptr") retype(x, ty) else unword(XLoad(x, 2), ty) }
+    internal fun fromAny(x: X, ty: Ty): X = whenKnown(ty, ty) { _ -> if (ty.repr() == "ptr") retype(x, ty) else unword(XLoad(x, Layout.BOX_VALUE), ty) }
 
     internal fun toStr(x: X): X = whenKnown(x.ty, TStr) { env ->
         when (x.ty.head()) {
@@ -1284,7 +1212,9 @@ class Elaborator(
 
     /** Variables declared with `var`, as opposed to parameters, loop variables and `let`. */
     internal val userVars = HashSet<Var>()
-    internal var declaringVar = false
+    private var declaringVar = false
+    /** Runs [block], in which a variable declared mutable is one the program wrote with `var`. */
+    internal fun <T> declaringVar(mutable: Boolean, block: () -> T): T { val saved = declaringVar; declaringVar = mutable; try { return block() } finally { declaringVar = saved } }
 
     internal fun declare(name: String, ty: Ty, mutable: Boolean): Var {
         val v = Var(name, ty, mutable)
@@ -1314,8 +1244,6 @@ class Elaborator(
         /** Library modules that are planned (PLAN.txt, M11) and do not exist yet: importing one says so. */
         val PLANNED_MODULES = setOf("archive", "bignum", "debug", "html", "mime", "net",
             "signal", "sql", "template", "toml", "unicode", "xml")
-        /** Runtime functions that return a `T?` and have a twin `<name>_into(…, nv_word *out) → bool`. */
-        val INTO = setOf("nv_map_lookup", "nv_chan_recv", "nv_chan_try_recv", "nv_gen_next")
         val STD_MODULES = listOf(
             "core", "string", "math", "collections", "iter", "fmt", "io", "fs", "process", "time", "rand", "hash",
             "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv", "crypto",

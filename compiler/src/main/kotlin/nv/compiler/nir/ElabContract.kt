@@ -13,8 +13,7 @@ internal class Checked(val span: SourceSpan, val of: String, val example: Exampl
 private fun text(e: Expr) = nv.compiler.format.Formatter().expression(e)
 
 /** True when [name] is written in [e] as a name on its own (not as a member of something). */
-internal fun mentions(e: Expr, name: String): Boolean =
-    Regex("(?<![\\w.$])" + Regex.escape(name) + "(?!\\w)").containsMatchIn(text(e))
+internal fun mentions(e: Expr, name: String): Boolean = anyNode(e) { it is IdentExpr && it.name == name }
 
 /** The function a clause is written in, for the message: a lambda's clauses belong to the function around it. */
 private fun Elaborator.written(): FnInfo { var c = cur; while (c.parent != null) c = c.parent; return c.info }

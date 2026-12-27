@@ -36,7 +36,7 @@ class JsonBuilderTest {
 
     @Test fun `JSON builder handles arrays`() {
         val json = buildJson {
-            arr("items", listOf("\"a\"", "\"b\"", "\"c\""))
+            arr("items", listOf("a", "b", "c"))
         }
         assertTrue(json.contains("\"items\":[\"a\",\"b\",\"c\"]"))
     }
@@ -75,5 +75,36 @@ class JsonBuilderTest {
         assertTrue(json.contains("\\n"))
         assertTrue(json.contains("\\t"))
         assertTrue(json.contains("\\\""))
+    }
+}
+
+/** `nv.compiler.Json`: the one writer and reader, and the one statement of how a string is escaped. */
+class JsonTest {
+    private val json = nv.compiler.Json
+
+    @Test fun `a value is written and read back as itself`() {
+        val value = mapOf("s" to "a \"quoted\" \\ line\nnext\ttab \u0001 ∀ 🙂", "n" to 42L, "f" to 1.5, "t" to true, "z" to null,
+            "list" to listOf(1L, "two", listOf<Any?>(), mapOf<String, Any?>()), "o" to mapOf("k" to "v"))
+        assertEquals(value, json.parse(json.write(value)))
+    }
+
+    @Test fun `a string that looks like JSON is still a string`() {
+        // The language server once passed a result on as it was when it began with a bracket.
+        assertEquals("{\"result\":\"[not a list]\"}", json.write(mapOf("result" to "[not a list]")))
+        assertEquals("[not a list]", json.parse(json.write(mapOf("result" to "[not a list]"))).asMap()!!["result"])
+    }
+
+    @Test fun `control characters are escaped and a number JSON cannot write is null`() {
+        assertEquals("\"\\u0001\\n\"", json.string("\u0001\n"))
+        assertEquals("[null,1.5,3]", json.write(listOf(Double.NaN, 1.5, 3)))
+    }
+
+    @Test fun `text that is JSON already stands as it is`() {
+        assertEquals("{\"a\":{\"x\":1}}", buildJson { raw("a", "{\"x\":1}") })
+    }
+
+    @Test fun `text that is not JSON ends the reader instead of holding it`() {
+        assertEquals(listOf<Any?>(null, null), json.parse("[?, #"))
+        assertNull(json.parse(""))
     }
 }

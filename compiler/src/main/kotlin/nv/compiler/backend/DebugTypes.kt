@@ -73,7 +73,7 @@ internal class DebugTypes(private val node: (String) -> Int, private val fill: (
         fill(body, when (t) {
             TStr -> struct("nv.str", 3, listOf(member("len", int, 2),
                 node("!DIDerivedType(tag: DW_TAG_member, name: \"data\", baseType: !${node("!DICompositeType(tag: DW_TAG_array_type, baseType: !${basic("nv.byte", 8, "DW_ATE_unsigned_char")}, " +
-                    "elements: !${node("!{${"!" + node("!DISubrange(count: -1)")}}")})")}, offset: 192)")))
+                    "elements: !${node("!{${"!" + node("!DISubrange(count: -1)")}}")})")}, offset: ${Layout.STR_DATA * 64})")))
             is TArray -> struct("nv.$name", 6, listOf(member("len", int, 2), member("cap", int, 3), member("data", pointer(type(t.elem)), 4)))
             is TTuple -> struct("nv.$name", 4 + t.items.size, t.items.mapIndexed { i, item -> member(t.names.getOrNull(i) ?: "$i", type(item), 4 + i) })
             is TClass -> {

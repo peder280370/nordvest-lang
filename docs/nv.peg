@@ -664,7 +664,7 @@ ExprStmt      <- <Expr> <_> <Newline>
 Annotation    <- '@' <AnnotationName> (<_> '(' <_> <AnnotationArgs>? <_> ')')?
 
 AnnotationName <- 'derive' / 'builder' / 'newtype' / 'lazy' / 'config' / 'env'
-               / 'extern' / 'CLayout' / 'c' / 'cpp' / 'asm' / 'bytes'
+               / 'extern' / 'c' / 'cpp' / 'asm' / 'bytes'
                / 'include' / 'if' / 'else'
                / <Ident>
 

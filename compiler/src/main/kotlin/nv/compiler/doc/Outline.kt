@@ -387,14 +387,7 @@ object Outline {
 
     // ── JSON ──────────────────────────────────────────────────────────────
 
-    fun str(s: String): String {
-        val sb = StringBuilder("\"")
-        for (c in s) when {
-            c == '"' -> sb.append("\\\""); c == '\\' -> sb.append("\\\\"); c == '\n' -> sb.append("\\n"); c == '\r' -> sb.append("\\r")
-            c == '\t' -> sb.append("\\t"); c < ' ' -> sb.append("\\u%04x".format(c.code)); else -> sb.append(c)
-        }
-        return sb.append('"').toString()
-    }
+    fun str(s: String): String = nv.compiler.Json.string(s)
 
     fun json(e: OutlineEntry): String {
         val parts = ArrayList<String>()

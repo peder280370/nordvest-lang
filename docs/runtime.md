@@ -91,7 +91,7 @@ One part is simpler than it could be: there is no thread pool, so starting a tas
 
 ## Portability
 
-The targets are macOS, Linux and Windows on x86_64 and arm64. These rules keep that possible ([`PLAN.txt`](PLAN.txt), section 4):
+The targets are macOS and Linux on x86_64 and arm64; Windows is deferred, a later addition whose steps are listed in `PLAN.txt` D30. These rules keep it and other systems possible ([`PLAN.txt`](PLAN.txt), section 4):
 
 1. The compiler is a JVM program with no native dependencies.
 2. Code generation is LLVM IR and a target triple.
@@ -105,6 +105,6 @@ The targets are macOS, Linux and Windows on x86_64 and arm64. These rules keep t
 |---|---|
 | macOS arm64 | Developed and measured here |
 | Linux arm64 and x86_64 | The conformance programs pass; x86_64 is in CI |
-| Windows | The runtime compiles for x86_64 with the MinGW headers. No program has been linked or run. |
+| Windows | Deferred (`PLAN.txt` D30). The runtime compiles for x86_64 with the MinGW headers. No program has been linked or run. |
 
 [`IMPL.txt`](IMPL.txt) has the dates and counts of each measurement.

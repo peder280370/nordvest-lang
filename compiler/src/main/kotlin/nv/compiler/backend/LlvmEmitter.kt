@@ -23,17 +23,73 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     private val thunksDone = HashSet<FnInfo>()
     private var uid = 0
 
-    // per-function state
-    private lateinit var body: StringBuilder
-    private lateinit var allocas: StringBuilder
-    private var tmp = 0
-    private var lbl = 0
-    private var terminated = false
-    private val slots = HashMap<Var, String>()
-    private var retRepr = "void"
     private class Loop(val label: String?, val contLabel: String, val endLabel: String, val depth: Int)
-    private val loops = ArrayDeque<Loop>()
-    private val deferScopes = ArrayDeque<MutableList<List<S>>>()
+
+    /**
+     * What is known of the function being emitted and of nothing else. A function starts with a new
+     * one (`emitFn`, `emitThunk`), so what one function left behind is never what the next one
+     * finds, and a field added here needs no line anywhere to be reset.
+     */
+    private class PerFn {
+        var body = StringBuilder()
+        var allocas = StringBuilder()
+        var tmp = 0
+        var lbl = 0
+        var terminated = false
+        val slots = HashMap<Var, String>()
+        var retRepr = "void"
+        val loops = ArrayDeque<Loop>()
+        val deferScopes = ArrayDeque<MutableList<List<S>>>()
+        /** The DISubprogram of the function, or -1. */
+        var diScope = -1
+        /** `, !dbg !n` for the line being emitted, or nothing. */
+        var dbg = ""
+        var curLine = 0
+        var curFile: String? = null
+        /** While the unchecked copy of a loop is emitted: the indexing nodes checked in front of it, and their storage. */
+        var hoisted: Map<XRt, String> = emptyMap()
+        /** The postconditions of the function; cleared while they are themselves emitted. */
+        var exit: FnExit? = null
+        /**
+         * True while the function has a frame in the record of calls in progress.
+         * The frame is { the caller's frame, the function's name and file, the line reached }: it is
+         * linked in on entry, unlinked before every `ret`, and read by `nv_panic` in the runtime.
+         */
+        var traced = false
+        /**
+         * True while the body of a generator function is being emitted. It is an LLVM coroutine: Clang
+         * turns it into a function that allocates a frame for its variables (on the collected heap) and
+         * returns it, and one that the runtime calls to run the body up to its next `yield`
+         * (`gen_pull` in nv_conc.c). The value yielded is left in `%coro.promise`.
+         */
+        var coroutine = false
+        var traceWhere = ""
+        /**
+         * True while a function that returns a boxed `T?` is emitted in its second form, `<name>$into`: it
+         * returns whether there is a value and writes the value through its last parameter, `%into.out`.
+         */
+        var intoForm = false
+    }
+    private var now = PerFn()
+    private var body: StringBuilder get() = now.body; set(v) { now.body = v }
+    private var allocas: StringBuilder get() = now.allocas; set(v) { now.allocas = v }
+    private var tmp: Int get() = now.tmp; set(v) { now.tmp = v }
+    private var lbl: Int get() = now.lbl; set(v) { now.lbl = v }
+    private var terminated: Boolean get() = now.terminated; set(v) { now.terminated = v }
+    private var retRepr: String get() = now.retRepr; set(v) { now.retRepr = v }
+    private var diScope: Int get() = now.diScope; set(v) { now.diScope = v }
+    private var dbg: String get() = now.dbg; set(v) { now.dbg = v }
+    private var curLine: Int get() = now.curLine; set(v) { now.curLine = v }
+    private var curFile: String? get() = now.curFile; set(v) { now.curFile = v }
+    private var hoisted: Map<XRt, String> get() = now.hoisted; set(v) { now.hoisted = v }
+    private var exit: FnExit? get() = now.exit; set(v) { now.exit = v }
+    private var traced: Boolean get() = now.traced; set(v) { now.traced = v }
+    private var coroutine: Boolean get() = now.coroutine; set(v) { now.coroutine = v }
+    private var traceWhere: String get() = now.traceWhere; set(v) { now.traceWhere = v }
+    private var intoForm: Boolean get() = now.intoForm; set(v) { now.intoForm = v }
+    private val slots get() = now.slots
+    private val loops get() = now.loops
+    private val deferScopes get() = now.deferScopes
 
     private val defined = HashSet<String>()
 
@@ -45,7 +101,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         emitGlobalInit()
         if (program.packageInit == null) emitMain()
         program.enums.forEach { if (it.external) globals.appendLine("@${q(it.llvmName)} = external constant { i64, ptr, i64 }") else emitEnumDesc(it) }
-        program.classes.forEach { if (it.external) globals.appendLine("@${q(it.llvmName)} = external constant { ptr, ptr, i64, i64, ptr, ptr, ptr, i64, ptr }") else emitTypeInfo(it) }
+        program.classes.forEach { if (it.external) globals.appendLine("@${q(it.llvmName)} = external constant ${Layout.TYPE}") else emitTypeInfo(it) }
         // Method tables, closures and function references have asked for word-ABI entry points by now.
         while (true) {
             val next = thunksNeeded.firstOrNull { it !in thunksDone } ?: break
@@ -146,10 +202,6 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     private val metadata = mutableListOf<String>()
     private val diFiles = HashMap<String, Int>()
     private val diLines = HashMap<Pair<Int, Int>, Int>()
-    /** Metadata id of the function being emitted, or -1. */
-    private var diScope = -1
-    /** Suffix for instructions: `, !dbg !N`, or empty. */
-    private var dbg = ""
 
     private fun md(text: String): Int { metadata += text; return metadata.size - 1 }
     private val diTypes = DebugTypes(::md) { id, text -> metadata[id] = text }
@@ -202,9 +254,6 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         md("!DIFile(filename: \"${mdStr(f.name)}\", directory: \"${mdStr(dir)}\")")
     }
 
-    /** The source line being translated, and its file: where an error found here is reported. */
-    private var curLine = 0
-    private var curFile: String? = null
 
     private fun setLine(line: Int) {
         curLine = line
@@ -269,7 +318,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
      * An NvArray is { header (2 words), len, cap, data, elem }.
      */
     private fun arrayElement(a: String, i: String): String {
-        val len = t(); ins("$len = load i64, ptr ${wordPtr(a, 2)}${word(2)}")
+        val len = t(); ins("$len = load i64, ptr ${wordPtr(a, Layout.ARRAY_LEN)}${word(Layout.ARRAY_LEN)}")
         val ok = t(); ins("$ok = icmp ult i64 $i, $len")
         val inside = label("inb"); val outside = label("oob")
         condBr(ok, inside, outside)
@@ -277,7 +326,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         call("nv_array_bounds", "void", listOf("i64" to i, "i64" to len), noreturn = true)
         br(inside)
         startBlock(inside)
-        val data = t(); ins("$data = load ptr, ptr ${wordPtr(a, 4)}${word(4)}")
+        val data = t(); ins("$data = load ptr, ptr ${wordPtr(a, Layout.ARRAY_DATA)}${word(Layout.ARRAY_DATA)}")
         return t().also { ins("$it = getelementptr i64, ptr $data, i64 $i") }
     }
 
@@ -299,128 +348,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         br(lc); startBlock(le)
     }
 
-    // ── bounds checks moved in front of a loop ────────────────────────────
-    //
-    // `for j in [lo, hi[` over `xs[base + j]` checks the index on every pass, and a loop with a way out to
-    // a panic in its body is one Clang does not vectorise. Where a counted loop calls nothing, it is emitted
-    // twice. In front goes one test per array: are the first and the last index it will use inside the
-    // array? If so the copy without checks runs, reading each array's storage through an address loaded
-    // once. If not the original runs and panics where it always did.
-
-    /** An array indexed by the loop counter plus or minus something the loop does not change. */
-    private class Span(val array: X, val base: X?, val minus: Boolean)
-    private class HoistPlan(val counter: Var, val bound: X, val closed: Boolean, val spans: List<Span>, val sites: List<Pair<XRt, Int>>)
-
-    /** While the unchecked copy of a loop is emitted: the indexing nodes checked in front of it, and their storage. */
-    private var hoisted: Map<XRt, String> = emptyMap()
-
-    private fun hoistPlan(s: SWhile): HoistPlan? {
-        val cond = s.cond as? XBin ?: return null
-        if (cond.op != BinaryOp.LT && cond.op != BinaryOp.LEQ) return null
-        val counter = (cond.l as? XLocal)?.v ?: return null
-        if (counter.boxed || counter.ty.zonk().head() != TInt) return null
-        val step = s.step.singleOrNull() as? SAssign ?: return null
-        val inc = step.x as? XBin ?: return null
-        if (step.v !== counter || inc.op != BinaryOp.PLUS || (inc.l as? XLocal)?.v !== counter || (inc.r as? XInt)?.v != 1L) return null
-
-        // Anything that might call into code that shortens or replaces an array rules the loop out.
-        val assigned = HashSet<Var>(); val declared = HashSet<Var>(); val assignedGlobals = HashSet<Global>()
-        /** Variables the body gives one value and never changes: the temporaries of `xs[i] += v`, and `j` itself. */
-        val defined = HashMap<Var, X>(); val redeclared = HashSet<Var>()
-        val indexings = ArrayList<XRt>()
-        var plain = true
-        lateinit var stmt: (S) -> Unit
-        fun walk(e: X) {
-            when (e) {
-                is XInt, is XFloat, is XBool, is XStr, is XNull, XUnit, is XLocal, is XGlobal, is XSym, is XSel, is XTypeInfo, is XEnumDesc -> {}
-                is XLoad -> walk(e.obj)
-                is XConv -> walk(e.x)
-                is XBin -> { walk(e.l); walk(e.r) }
-                is XNeg -> walk(e.x)
-                is XNot -> walk(e.x)
-                is XBitNot -> walk(e.x)
-                is XIsNull -> walk(e.x)
-                is XIf -> { walk(e.c); walk(e.a); walk(e.b) }
-                is XBlock -> { e.stmts.forEach { stmt(it) }; walk(e.result) }
-                is XLazy -> walk(e.force())
-                is XRt -> when (e.name) {
-                    "nv_array_get", "nv_array_set" -> { indexings += e; e.args.forEach { walk(it) } }
-                    "nv_array_len" -> e.args.forEach { walk(it) }
-                    else -> plain = false
-                }
-                is XPrim -> if (e.op in setOf("int.wadd", "int.wsub", "int.wmul")) e.args.forEach { walk(it) } else plain = false
-                else -> plain = false
-            }
-        }
-        stmt = { q ->
-            when (q) {
-                is SLet -> {
-                    if (!declared.add(q.v)) redeclared += q.v
-                    q.init?.let { defined[q.v] = it; walk(it) }
-                }
-                is SAssign -> { assigned += q.v; walk(q.x) }
-                is SAssignGlobal -> { assignedGlobals += q.g; walk(q.x) }
-                is SStore -> { walk(q.obj); walk(q.x) }
-                is SExpr -> walk(q.x)
-                is SIf -> { walk(q.c); q.then.forEach { stmt(it) }; q.els.forEach { stmt(it) } }
-                is SBlock -> q.body.forEach { stmt(it) }
-                is SReturn -> q.x?.let { walk(it) }
-                is SLine, is SBreak, is SContinue, SUnreachable -> {}
-                else -> plain = false           // an inner loop, a defer, a C block
-            }
-        }
-        s.body.forEach { stmt(it) }
-        if (!plain || indexings.isEmpty() || counter in assigned || counter in declared) return null
-
-        fun isInt(t: Ty) = t.zonk().head() == TInt
-        fun fixed(e: X): Boolean = when (e) {
-            is XInt -> true
-            is XLocal -> !e.v.boxed && e.v !in assigned && e.v !in declared && isInt(e.v.ty)
-            is XGlobal -> e.g !in assignedGlobals && isInt(e.g.ty)
-            is XBin -> (e.op == BinaryOp.PLUS || e.op == BinaryOp.MINUS || e.op == BinaryOp.STAR) && isInt(e.ty) && fixed(e.l) && fixed(e.r)
-            is XLazy -> fixed(e.force())
-            else -> false
-        }
-        fun key(e: X?): String = when (e) {
-            null -> ""
-            is XInt -> e.v.toString()
-            is XLocal -> "v${e.v.id}"
-            is XGlobal -> "g${e.g.name}"
-            is XBin -> "(${key(e.l)} ${e.op} ${key(e.r)})"
-            is XLazy -> key(e.force())
-            else -> "?"
-        }
-        fun peel(e: X): X = when {
-            e is XLazy -> peel(e.force())
-            e is XLocal && !e.v.boxed && e.v !in assigned && e.v !in redeclared -> defined[e.v]?.let { peel(it) } ?: e
-            else -> e
-        }
-        fun isCounter(e: X) = peel(e).let { it is XLocal && it.v === counter }
-        if (!fixed(cond.r)) return null
-
-        val spans = ArrayList<Span>(); val index = HashMap<String, Int>(); val sites = ArrayList<Pair<XRt, Int>>()
-        for (site in indexings) {
-            val array = peel(site.args[0])
-            val arrayFixed = when (array) {
-                is XLocal -> !array.v.boxed && array.v !in assigned && array.v !in declared
-                is XGlobal -> array.g !in assignedGlobals
-                else -> false
-            }
-            if (!arrayFixed) continue
-            val i = peel(site.args[1])
-            val span = when {
-                isCounter(i) -> Span(array, null, false)
-                i is XBin && i.op == BinaryOp.PLUS && isCounter(i.l) && fixed(i.r) -> Span(array, i.r, false)
-                i is XBin && i.op == BinaryOp.PLUS && isCounter(i.r) && fixed(i.l) -> Span(array, i.l, false)
-                i is XBin && i.op == BinaryOp.MINUS && isCounter(i.l) && fixed(i.r) -> Span(array, i.r, true)
-                else -> continue
-            }
-            val k = (if (array is XLocal) "v${array.v.id}" else "g${(array as XGlobal).g.name}") + (if (span.minus) "-" else "+") + key(span.base)
-            sites += site to index.getOrPut(k) { spans += span; spans.size - 1 }
-        }
-        if (spans.isEmpty() || spans.size > 8) return null
-        return HoistPlan(counter, cond.r, cond.op == BinaryOp.LEQ, spans, sites)
-    }
+    // ── bounds checks moved in front of a loop: Hoist.kt says which loops ──
 
     private fun emitHoisted(s: SWhile, plan: HoistPlan) {
         if (!zeroWord) { zeroWord = true; globals.appendLine("@nv.zero = internal constant i64 0") }
@@ -434,9 +362,9 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         val storage = plan.spans.map { span ->
             val a = emitX(span.array)
             val absent = t(); ins("$absent = icmp eq ptr $a, null")
-            val lenAt = t(); ins("$lenAt = select i1 $absent, ptr @nv.zero, ptr ${wordPtr(a, 2)}")
+            val lenAt = t(); ins("$lenAt = select i1 $absent, ptr @nv.zero, ptr ${wordPtr(a, Layout.ARRAY_LEN)}")
             val len = t(); ins("$len = load i64, ptr $lenAt${word(2)}")
-            val dataAt = t(); ins("$dataAt = select i1 $absent, ptr @nv.zero, ptr ${wordPtr(a, 4)}")
+            val dataAt = t(); ins("$dataAt = select i1 $absent, ptr @nv.zero, ptr ${wordPtr(a, Layout.ARRAY_DATA)}")
             val data = t(); ins("$data = load ptr, ptr $dataAt${word(4)}")
             val base = span.base?.let { emitX(it) }
             val op = if (span.minus) "sub" else "add"
@@ -471,7 +399,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     private fun arrayLength(a: String): String {
         if (!zeroWord) { zeroWord = true; globals.appendLine("@nv.zero = internal constant i64 0") }
         val absent = t(); ins("$absent = icmp eq ptr $a, null")
-        val at = t(); ins("$at = select i1 $absent, ptr @nv.zero, ptr ${wordPtr(a, 2)}")
+        val at = t(); ins("$at = select i1 $absent, ptr @nv.zero, ptr ${wordPtr(a, Layout.ARRAY_LEN)}")
         return t().also { ins("$it = load i64, ptr $at${word(2)}") }
     }
     private var zeroWord = false
@@ -507,15 +435,6 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
 
     private fun sig(fn: Fn) = fn.params.filter { it.ty.repr() != "void" }
 
-    /** The postconditions of the function being emitted; cleared while they are themselves emitted. */
-    private var exit: FnExit? = null
-
-    /**
-     * True while the function being emitted has a frame in the record of calls in progress.
-     * The frame is { the caller's frame, the function's name and file, the line reached }: it is
-     * linked in on entry, unlinked before every `ret`, and read by `nv_panic` in the runtime.
-     */
-    private var traced = false
 
     private fun beginTrace(fn: Fn) {
         traced = program.trace
@@ -524,16 +443,16 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         val where = "@.t.${traceInfos++}"
         val line = if (fn.line > 0) fn.line else fn.writtenAt
         globals.appendLine("$where = private unnamed_addr constant { ptr, ptr } { ptr ${cstr(shown)}, ptr ${cstr(fn.file ?: fn.writtenIn ?: "")} }")
-        allocas.appendLine("  %trace = alloca { ptr, ptr, i32 }")
+        allocas.appendLine("  %trace = alloca ${Layout.FRAME}")
         if (coroutine) {
             // The frame is in the coroutine and is linked in only while the body runs: see suspend().
             traceWhere = where; return
         }
         allocas.appendLine("  %trace.up = load ptr, ptr @nv_trace_top")
         allocas.appendLine("  store ptr %trace.up, ptr %trace")
-        allocas.appendLine("  %trace.where = getelementptr { ptr, ptr, i32 }, ptr %trace, i32 0, i32 1")
+        allocas.appendLine("  %trace.where = getelementptr ${Layout.FRAME}, ptr %trace, i32 0, i32 1")
         allocas.appendLine("  store ptr $where, ptr %trace.where")
-        allocas.appendLine("  %trace.line = getelementptr { ptr, ptr, i32 }, ptr %trace, i32 0, i32 2")
+        allocas.appendLine("  %trace.line = getelementptr ${Layout.FRAME}, ptr %trace, i32 0, i32 2")
         allocas.appendLine("  store i32 $line, ptr %trace.line")
         allocas.appendLine("  store ptr %trace, ptr @nv_trace_top")
     }
@@ -546,14 +465,6 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         else ins("store ptr %trace.up, ptr @nv_trace_top")
     }
 
-    /**
-     * True while the body of a generator function is being emitted. It is an LLVM coroutine: Clang
-     * turns it into a function that allocates a frame for its variables (on the collected heap) and
-     * returns it, and one that the runtime calls to run the body up to its next `yield`
-     * (`gen_pull` in nv_conc.c). The value yielded is left in `%coro.promise`.
-     */
-    private var coroutine = false
-    private var traceWhere = ""
 
     private fun coroutineIntrinsics() {
         declares.getOrPut("llvm.coro.id") { "declare token @llvm.coro.id(i32, ptr, ptr, ptr)" }
@@ -577,11 +488,6 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         if (traced) { declare("nv_trace_enter", "void", listOf("ptr")); ins("call void @nv_trace_enter(ptr %trace)") }
     }
 
-    /**
-     * True while a function that returns a boxed `T?` is emitted in its second form, `<name>$into`: it
-     * returns whether there is a value and writes the value through its last parameter, `%into.out`.
-     */
-    private var intoForm = false
 
     /** What `return x` is in that form: the value stored, and whether there was one. */
     private fun emitInto(x: X?): String = when {
@@ -609,7 +515,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         val some = label("some"); val done = label("taken")
         condBr(isNil, done, some)
         startBlock(some)
-        val v = t(); ins("$v = load i64, ptr ${wordPtr(p, 2)}${word(2)}")
+        val v = t(); ins("$v = load i64, ptr ${wordPtr(p, Layout.BOX_VALUE)}${word(Layout.BOX_VALUE)}")
         ins("store i64 $v, ptr $out")
         br(done)
         startBlock(done)
@@ -617,13 +523,12 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     }
 
     private fun emitFn(fn: Fn, into: Boolean = false) {
-        body = StringBuilder(); allocas = StringBuilder(); tmp = 0; lbl = 0; terminated = false
+        now = PerFn()
         curLine = fn.line; curFile = fn.file
         intoForm = into
         val dbgDefine = if (into) "".also { diScope = -1; dbg = "" } else beginDebug(fn)
         coroutine = fn.coroutine
         beginTrace(fn)
-        slots.clear(); loops.clear(); deferScopes.clear()
         retRepr = fn.info.ret.zonk().repr()
         exit = fn.exit
         val ps = sig(fn)
@@ -652,9 +557,9 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             suspend()
             traced = wasTraced
             if (traced) {
-                ins("%trace.where = getelementptr { ptr, ptr, i32 }, ptr %trace, i32 0, i32 1")
+                ins("%trace.where = getelementptr ${Layout.FRAME}, ptr %trace, i32 0, i32 1")
                 ins("store ptr $traceWhere, ptr %trace.where")
-                ins("%trace.line = getelementptr { ptr, ptr, i32 }, ptr %trace, i32 0, i32 2")
+                ins("%trace.line = getelementptr ${Layout.FRAME}, ptr %trace, i32 0, i32 2")
                 ins("store i32 ${if (fn.line > 0) fn.line else fn.writtenAt}, ptr %trace.line")
                 declare("nv_trace_enter", "void", listOf("ptr")); ins("call void @nv_trace_enter(ptr %trace)")
             }
@@ -683,10 +588,9 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             retRepr = "ptr"
         }
         val attrs = if (coroutine) " presplitcoroutine" else ""
-        traced = false; coroutine = false
         out.appendLine("define ${if (fn.info.hidden) "internal " else ""}${rz(retRepr)} @${q(fn.info.llvmName + if (into) "\$into" else "")}($header)$attrs$dbgDefine {")
         out.appendLine("entry:").append(allocas).append(body).appendLine("}").appendLine()
-        diScope = -1; dbg = ""
+        now = PerFn()
     }
 
     private fun slotOf(v: Var, arg: Int = 0): String = slots.getOrPut(v) {
@@ -724,7 +628,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             declare(info.cSymbol ?: info.llvmName, info.ret.repr(), real)
         }
         val rest = if (firstIsCtx) real.drop(1) else real
-        body = StringBuilder(); tmp = 0; terminated = false
+        now = PerFn()
         val args = mutableListOf<String>()
         if (firstIsCtx) args += "ptr %ctx"
         rest.forEachIndexed { i, r -> args += "${pz(r)} ${fromWord("%w$i", r)}" }
@@ -850,7 +754,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         }
         val kind = when (c.kind) { ClassKind.STRUCT -> 1; ClassKind.RECORD -> 2; ClassKind.VARIANT -> 3; else -> if ("Eq" in c.derives) 2 else 0 }
         val parent = c.parent?.let { "@${q(it.llvmName)}" } ?: "null"
-        globals.appendLine("$base = ${linkage(c.shared, c.hidden)}constant { ptr, ptr, i64, i64, ptr, ptr, ptr, i64, ptr } { ptr ${cstr(c.name)}, ptr $parent, i64 $kind, i64 $n, ptr $fnames, ptr $fdescs, ptr $methods, i64 ${table.size}, ptr $ifaces }")
+        globals.appendLine("$base = ${linkage(c.shared, c.hidden)}constant ${Layout.TYPE} { ptr ${cstr(c.name)}, ptr $parent, i64 $kind, i64 $n, ptr $fnames, ptr $fdescs, ptr $methods, i64 ${table.size}, ptr $ifaces }")
     }
 
     // ── statements ────────────────────────────────────────────────────────
@@ -885,7 +789,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
                 ins("store ptr $c, ptr ${slotOf(v)}")
             } else {
                 val c = t(); ins("$c = load ptr, ptr ${slotOf(v)}")
-                ins("store i64 $w, ptr ${wordPtr(c, 2)}${word(2)}")
+                ins("store i64 $w, ptr ${wordPtr(c, Layout.CELL_VALUE)}${word(Layout.CELL_VALUE)}")
             }
         } else if (r != "void") ins("store $r $value, ptr ${slotOf(v)}")
     }
@@ -916,7 +820,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
                 startBlock(e)
             }
             is SWhile -> {
-                val plan = if (hoisted.isEmpty() && !program.debugInfo) hoistPlan(s) else null
+                val plan = if (hoisted.isEmpty() && !program.debugInfo) Hoist.plan(s) else null
                 if (plan == null) emitLoop(s, null) else emitHoisted(s, plan)
             }
             is SBreak, is SContinue -> {
@@ -976,7 +880,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             val v = x.v; val r = v.ty.zonk().repr()
             if (v.boxed) {
                 val c = t(); ins("$c = load ptr, ptr ${slotOf(v)}")
-                val w = t(); ins("$w = load i64, ptr ${wordPtr(c, 2)}${word(2)}")
+                val w = t(); ins("$w = load i64, ptr ${wordPtr(c, Layout.CELL_VALUE)}${word(Layout.CELL_VALUE)}")
                 fromWord(w, r)
             } else if (r == "void") "" else t().also { ins("$it = load $r, ptr ${slotOf(v)}") }
         }
@@ -1017,7 +921,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
                 "nv_array_check_span" -> {
                     // The runtime function is called only to report a span that is out of range.
                     val (a, from, n) = args.map { it.second }
-                    val len = t(); ins("$len = load i64, ptr ${wordPtr(a, 2)}${word(2)}")
+                    val len = t(); ins("$len = load i64, ptr ${wordPtr(a, Layout.ARRAY_LEN)}${word(Layout.ARRAY_LEN)}")
                     val end = t(); ins("$end = add i64 $from, $n")
                     val low = t(); ins("$low = icmp sge i64 $from, 0")
                     val high = t(); ins("$high = icmp sle i64 $end, $len")
@@ -1036,7 +940,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         is XCallClosure -> {
             val f = emitX(x.f)
             val args = x.args.map { toWord(emitX(it), it.ty.zonk().repr()) }
-            val fp = t(); ins("$fp = load ptr, ptr ${wordPtr(f, 2)}${word(2)}")
+            val fp = t(); ins("$fp = load ptr, ptr ${wordPtr(f, Layout.CLOSURE_FN)}${word(Layout.CLOSURE_FN)}")
             t().also { ins("$it = call i64 $fp(${(listOf("ptr $f") + args.map { a -> "i64 $a" }).joinToString(", ")})") }
         }
         is XCallDyn -> {
@@ -1070,7 +974,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             x.captures.forEachIndexed { i, v ->
                 val cell = t(); ins("$cell = load ptr, ptr ${slotOf(v)}")
                 val w = t(); ins("$w = ptrtoint ptr $cell to i64")
-                ins("store i64 $w, ptr ${wordPtr(c, 4 + i)}${word(4 + i)}")
+                ins("store i64 $w, ptr ${wordPtr(c, Layout.CLOSURE_CAPTURES + i)}${word(Layout.CLOSURE_CAPTURES + i)}")
             }
             c
         }
@@ -1195,7 +1099,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         val a = x.args.map { emitX(it) }
         fun elemLl(code: String) = TPtr(code).llvm
         /** Pointer to the first element of an array object: the `data` field. */
-        fun arrayData(arr: String) = t().also { ins("$it = load ptr, ptr ${wordPtr(arr, 4)}${word(4)}") }
+        fun arrayData(arr: String) = t().also { ins("$it = load ptr, ptr ${wordPtr(arr, Layout.ARRAY_DATA)}${word(Layout.ARRAY_DATA)}") }
         return when (x.op) {
             // The wrapping and the overflow-testing forms: what they do does not depend on `--checked`.
             "int.wadd" -> t().also { ins("$it = add i64 ${a[0]}, ${a[1]}") }
@@ -1246,7 +1150,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             }
             "ptr.offset" -> t().also { ins("$it = getelementptr ${elemLl(x.extra)}, ptr ${a[0]}, i64 ${a[1]}") }
             "array.data" -> arrayData(a[0])
-            "str.data" -> wordPtr(a[0], 3)
+            "str.data" -> wordPtr(a[0], Layout.STR_DATA)
             "vec.make" -> {
                 val v = x.ty as TVec
                 var acc = "poison"

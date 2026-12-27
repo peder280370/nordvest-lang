@@ -2035,12 +2035,7 @@ let picture = [escape(3.0 * x / w - 2.2, 2.4 * y / h - 1.2) for y ∈ [0, h[ for
 let inside  = ∑ i ∈ [0, w * h[ gpu: if picture[i] == LIMIT then 1 else 0
 ```
 
-`@CLayout` — forces C-compatible struct layout (field order + padding) for interop:
-
-```
-@CLayout
-struct Vec3(x: float32, y: float32, z: float32)
-```
+There is no `@CLayout` and no `@extern(cxx: …)` (errors `no-c-layout` and `no-cxx-extern`): a struct of the program is never the bytes of a C struct, so its fields go to an `@c` block as separate variables, and C++ is called from a `@cpp` block.
 
 ### 17.7 Conditional Compilation Annotations
 

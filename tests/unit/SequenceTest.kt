@@ -66,6 +66,19 @@ class SequenceTest {
             """.trimIndent())
         }
 
+        @Test fun `a yield inside a parallel block or the arm of a select makes the function a sequence`() {
+            noErrors("""
+                fn both(n: int, ch: Channel<int>) → Sequence<int>
+                    parallel
+                        yield n
+                    select
+                        v from ch:
+                            yield v
+                        default:
+                            yield 0
+            """.trimIndent())
+        }
+
         @Test fun `yield in non-sequence function produces YieldOutsideSequence error`() {
             assertTrue(
                 hasError("""

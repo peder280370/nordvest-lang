@@ -53,7 +53,7 @@ class LspTest {
         @Test
         fun `builds array`() {
             val json = buildJson {
-                arr("items", listOf("\"a\"", "\"b\"", "\"c\""))
+                arr("items", listOf("a", "b", "c"))
             }
             assertTrue(json.contains("\"items\":[\"a\",\"b\",\"c\"]"), "should have array")
         }
@@ -208,7 +208,7 @@ class LspTest {
         fun `the range is the span of the error and the code travels with it`() {
             val diag = CompileError("type mismatch", "test.nv", 5, 10, endLine = 5, endColumn = 14, code = "type-mismatch").toLspDiagnostic()
             assertEquals(listOf(4, 9, 4, 13), listOf(diag.startLine, diag.startChar, diag.endLine, diag.endChar))
-            assertTrue(diag.toJson().contains("\"code\":\"type-mismatch\""), diag.toJson())
+            assertEquals("type-mismatch", diag.toJson()["code"])
         }
 
         /** A session: open a file with `a and a`, read its diagnostics, ask for the actions on that line. */
@@ -260,7 +260,7 @@ class LspTest {
         fun `diagnostic to json contains range and message`() {
             val err = CompileError("undefined variable 'x'", "test.nv", 3, 5)
             val diag = err.toLspDiagnostic()
-            val json = diag.toJson()
+            val json = nv.compiler.Json.write(diag.toJson())
             assertTrue(json.contains("\"range\""), "should have range")
             assertTrue(json.contains("\"severity\":1"), "should be error severity")
             assertTrue(json.contains("undefined variable"), "should contain message")
@@ -359,6 +359,22 @@ class LspTest {
             val serverInfo = result?.get("serverInfo").asMap()
             assertNotNull(serverInfo, "serverInfo should be present")
             assertEquals("nv-lsp", serverInfo!!["name"].asStr())
+        }
+
+        @Test
+        fun `a method the server does not have is answered with an error and no result`() {
+            val response = sendRequest(buildJson {
+                str("jsonrpc", "2.0")
+                num("id", 7)
+                str("method", "textDocument/noSuchThing")
+                obj("params") {}
+            })
+            assertEquals(7L, response["id"].asLong())
+            assertFalse(response.containsKey("result"), "an error has no result: $response")
+            val error = response["error"].asMap()
+            assertNotNull(error, "the error is a member of the response itself: $response")
+            assertEquals(-32601L, error!!["code"].asLong())
+            assertTrue(error["message"].asStr()!!.contains("noSuchThing"))
         }
     }
 

@@ -85,18 +85,57 @@ internal class LeanEmitter(
 
     // ── Per function state ────────────────────────────────────────────────────────────────────
 
-    private var file = main.sourcePath
-    private var self: Decl? = null
-    private var current: FunctionDecl? = null
-    private var inDo = false
-    private var inSpec = 0
-    private var names = HashMap<String, String>()
-    private var mutable = HashSet<String>()
-    private var locals = HashSet<String>()
-    private var calledPlain = LinkedHashSet<String>()
-    private var callsSelf = false
-    /** Names whose type is nullable: where the program has narrowed one to its value, Lean takes the value out. */
-    private var optional = HashSet<String>()
+    /**
+     * What is known while one function is written. Writing a function stops to write the ones it
+     * calls, each with a state of its own: `saveState` keeps this one, `resetState` starts another
+     * and `restoreState` comes back. A field added here is saved, reset and restored with the rest.
+     */
+    private class State(var file: String, val self: Decl?) {
+        var current: FunctionDecl? = null
+        var inDo = false
+        var inSpec = 0
+        var names = HashMap<String, String>()
+        val mutable = HashSet<String>()
+        val locals = HashSet<String>()
+        var calledPlain = LinkedHashSet<String>()
+        var callsSelf = false
+        /** Names whose type is nullable: where the program has narrowed one to its value, Lean takes the value out. */
+        val optional = HashSet<String>()
+        /** The fields of the class whose method is written from its body, and which of them it changes. */
+        var impl: Impl? = null
+        /** The `ensures` clauses of the function being written, when a proof of them is being asked for. */
+        var post: List<Contract>? = null
+        var retType = "Unit"
+        var proving = false
+        /** Inside a loop whose `return`s have become `ret := some …; break`. */
+        var viaRet = false
+        var loopDepth = 0
+        /** Writing the value of a `return`: an object may leave the function that made it. */
+        var returning = false
+    }
+    private var st = State(main.sourcePath, null)
+    private fun saveState() = st
+    private fun restoreState(s: State) { st = s }
+    private fun resetState(path: String, owner: Decl?) { st = State(path, owner) }
+
+    private var file: String get() = st.file; set(v) { st.file = v }
+    private val self get() = st.self
+    private var current: FunctionDecl? get() = st.current; set(v) { st.current = v }
+    private var inDo: Boolean get() = st.inDo; set(v) { st.inDo = v }
+    private var inSpec: Int get() = st.inSpec; set(v) { st.inSpec = v }
+    private var names: HashMap<String, String> get() = st.names; set(v) { st.names = v }
+    private val mutable get() = st.mutable
+    private val locals get() = st.locals
+    private var calledPlain: LinkedHashSet<String> get() = st.calledPlain; set(v) { st.calledPlain = v }
+    private var callsSelf: Boolean get() = st.callsSelf; set(v) { st.callsSelf = v }
+    private val optional get() = st.optional
+    private var impl: Impl? get() = st.impl; set(v) { st.impl = v }
+    private var post: List<Contract>? get() = st.post; set(v) { st.post = v }
+    private var retType: String get() = st.retType; set(v) { st.retType = v }
+    private var proving: Boolean get() = st.proving; set(v) { st.proving = v }
+    private var viaRet: Boolean get() = st.viaRet; set(v) { st.viaRet = v }
+    private var loopDepth: Int get() = st.loopDepth; set(v) { st.loopDepth = v }
+    private var returning: Boolean get() = st.returning; set(v) { st.returning = v }
 
     fun emit(): LeanModule {
         collect(main.declarations, main.sourcePath)
@@ -169,7 +208,7 @@ internal class LeanEmitter(
                 "float" -> no("float has no model in Lean yet", t.span)
                 else -> {
                     typeArgs[n]?.let { return it }
-                    elab.currentFile = file; val info = elab.classes[n]
+                    val info = elab.inFile(file) { elab.classes[n] }
                     val m = info?.let { modelled(TClass(it)) }
                     if (m != null) return modelType(m, t.typeArgs.map { leanType(it) }) ?: no("this type has no model in Lean", t.span)
                     if (info != null && info.kind == ClassKind.CLASS) no("the class '$n' states no `model`, so there is nothing to reason about it with", t.span)
@@ -604,36 +643,40 @@ internal class LeanEmitter(
             rt is TClass && (rt.info.kind == ClassKind.STRUCT || rt.info.kind == ClassKind.RECORD) && rt.info.fieldIndex(e.member) >= 0 ->
                 Out("${atom(ex(e.receiver))}.${id(e.member)}", ATOM)
             rt is TArray -> arrayMethod(e.receiver, e.member, emptyList(), e.span)
-            rt is TStr && (e.member == "len" || e.member == "length") -> Out("(${atom(ex(e.receiver))}.length : Int)", ATOM)
+            rt is TStr && known(e.receiver, e.member) == "length" -> Out("(${atom(ex(e.receiver))}.length : Int)", ATOM)
             e.receiver is IdentExpr && dataDecls[e.receiver.name] is EnumDecl -> { needType(e.receiver.name); Out("${id(e.receiver.name)}.${id(e.member)}", ATOM) }
             else -> no("'.${e.member}' on ${rt?.show() ?: "this value"} has no model in Lean yet", e.span)
         }
     }
 
+    /** The name the built-in member [name] of [recv] is known by: its first name in [Builtins]. */
+    private fun known(recv: Expr, name: String): String = ty(recv)?.let { elab.builtins.canonical(it, name) } ?: name
+
     private fun arrayMethod(recv: Expr, name: String, args: List<Expr>, span: SourceSpan): Out {
         val xs = atom(value(recv))
         fun a(i: Int) = args.getOrNull(i) ?: no("'$name' needs ${i + 1} argument${if (i > 0) "s" else ""}", span)
-        return when (name) {
-            "len", "size", "length", "count" -> if (args.isEmpty()) app("len", value(recv)) else no("'$name' with an argument has no model in Lean yet", span)
+        // By the name the member has, whichever of its names the program wrote: `unique` is `distinct`, `fold` is `reduce`.
+        return when (known(recv, name)) {
+            "length" -> if (args.isEmpty()) app("len", value(recv)) else no("'$name' with an argument has no model in Lean yet", span)
             "map" -> Out("$xs.map ${atom(ex(a(0)))}", APP)
-            "filter", "where" -> Out("$xs.filter ${atom(ex(a(0)))}", APP)
-            "fold" -> Out("$xs.foldl ${atom(ex(a(1)))} ${atom(value(a(0)))}", APP)
+            "filter" -> Out("$xs.filter ${atom(ex(a(0)))}", APP)
+            "reduce" -> Out("$xs.foldl ${atom(ex(a(1)))} ${atom(value(a(0)))}", APP)
             "sum" -> Out("$xs.sum", APP)
-            "reversed", "reverse" -> Out("$xs.reverse", APP)
-            "contains", "includes", "has" -> Out("${at(value(a(0)), CMP + 1)} ∈ ${at(value(recv), CMP + 1)}", CMP, prop = true)
+            "reversed" -> Out("$xs.reverse", APP)
+            "contains" -> Out("${at(value(a(0)), CMP + 1)} ∈ ${at(value(recv), CMP + 1)}", CMP, prop = true)
             "isEmpty" -> Out("${at(value(recv), CMP + 1)} = []", CMP, prop = true)
             "isNotEmpty" -> Out("${at(value(recv), CMP + 1)} ≠ []", CMP, prop = true)
             "take" -> Out("$xs.take ${toNat(ex(a(0)))}", APP)
-            "drop", "skip" -> Out("$xs.drop ${toNat(ex(a(0)))}", APP)
+            "drop" -> Out("$xs.drop ${toNat(ex(a(0)))}", APP)
             "concat" -> bin("++", ADD, value(recv), value(a(0)))
-            "copy", "toArray" -> value(recv)
+            "copy" -> value(recv)
             "first" -> Out("$xs.head?", APP)
             "last" -> Out("$xs.getLast?", APP)
             "any" -> Out("$xs.any ${atom(ex(a(0)))}", APP)
             "all" -> Out("$xs.all ${atom(ex(a(0)))}", APP)
             "flatMap" -> Out("$xs.flatMap ${atom(ex(a(0)))}", APP)
             "zip" -> Out("$xs.zip ${atom(value(a(0)))}", APP)
-            "unique" -> Out("$xs.eraseDups", APP)
+            "distinct" -> Out("$xs.eraseDups", APP)
             "indexOf" -> app("firstIndexOf", value(recv), value(a(0)))
             "sorted", "sort" -> no("'$name' has no model in Lean yet", span)
             else -> no("the array method '$name' has no model in Lean yet", span)
@@ -652,11 +695,11 @@ internal class LeanEmitter(
                 return (result ?: no("'${m.decl.name}.${callee.member}' does not say what it returns (`ensures result == …`)", e.span)) to Form.PLAIN
             }
             if (rt is TArray) return arrayMethod(callee.receiver, callee.member, args, e.span) to Form.PLAIN
-            if (rt is TMap) return when (callee.member) {
+            if (rt is TMap) return when (known(callee.receiver, callee.member)) {
                 "keys" -> Out("${atom(value(callee.receiver))}.map Prod.fst", APP)
                 "values" -> Out("${atom(value(callee.receiver))}.map Prod.snd", APP)
-                "size", "len", "length" -> app("len", value(callee.receiver))
-                "has", "contains", "containsKey", "hasKey" -> Out("${at(value(args.singleOrNull() ?: no("'${callee.member}' takes a key", e.span)), CMP + 1)} ∈ ${atom(value(callee.receiver))}.map Prod.fst", CMP, prop = true)
+                "length" -> app("len", value(callee.receiver))
+                "contains" -> Out("${at(value(args.singleOrNull() ?: no("'${callee.member}' takes a key", e.span)), CMP + 1)} ∈ ${atom(value(callee.receiver))}.map Prod.fst", CMP, prop = true)
                 "isEmpty" -> Out("${at(value(callee.receiver), CMP + 1)} = []", CMP, prop = true)
                 else -> no("the map method '${callee.member}' has no model in Lean yet", e.span)
             } to Form.PLAIN
@@ -669,7 +712,7 @@ internal class LeanEmitter(
                 val form = need(src)
                 return app("${id(rt.info.name)}.${id(callee.member)}", *(listOf(value(callee.receiver)) + args.map { value(it) }).toTypedArray()) to form
             }
-            if (rt == TInt) return when (callee.member) {
+            if (rt == TInt) return when (known(callee.receiver, callee.member)) {
                 "abs" -> Out("(${atom(ex(callee.receiver))}.natAbs : Int)", ATOM)
                 "isEven" -> Out("${at(ex(callee.receiver), MUL)} % 2 = 0", CMP, prop = true)
                 "isOdd" -> Out("${at(ex(callee.receiver), MUL)} % 2 = 1", CMP, prop = true)
@@ -681,7 +724,7 @@ internal class LeanEmitter(
                 "isNone" -> Out("${atom(ex(callee.receiver))}.isNone", APP)
                 else -> no("'.${callee.member}' on a nullable has no model in Lean yet", e.span)
             } to Form.PLAIN
-            if (rt is TStr && (callee.member == "len" || callee.member == "length")) return Out("(${atom(ex(callee.receiver))}.length : Int)", ATOM) to Form.PLAIN
+            if (rt is TStr && known(callee.receiver, callee.member) == "length") return Out("(${atom(ex(callee.receiver))}.length : Int)", ATOM) to Form.PLAIN
             no("'.${callee.member}(…)' on ${rt?.show() ?: "this value"} has no model in Lean yet", e.span)
         }
         val name = (callee as? IdentExpr)?.name ?: return app(atom(ex(callee)), *args.map { value(it) }.toTypedArray()) to Form.PLAIN
@@ -722,7 +765,7 @@ internal class LeanEmitter(
                 return app("${id(nameOf(owner))}.${id(name)}", *(listOf(Out("self", ATOM)) + args.map { value(it) }).toTypedArray()) to form
             }
         }
-        elab.currentFile = file; elab.fns[name]?.let { info -> return app(library(info, e.span), *args.map { value(it) }.toTypedArray()) to Form.PLAIN }
+        elab.inFile(file) { elab.fns[name] }?.let { info -> return app(library(info, e.span), *args.map { value(it) }.toTypedArray()) to Form.PLAIN }
         no("'$name' has no model in Lean yet", e.span)
     }
 
@@ -966,7 +1009,6 @@ internal class LeanEmitter(
         fun now(): String = "⟨" + fields.joinToString(", ") { if (it in changed) ident(it) else "self.${ident(it)}" } + "⟩"
     }
 
-    private var impl: Impl? = null
 
     /** What has to hold of [v], the value a function returns: its `ensures` clauses, and for a method the class invariant. */
     private fun postOf(v: String): String? {
@@ -994,50 +1036,13 @@ internal class LeanEmitter(
         return id(r.name)
     }
 
-    private fun eachExpr(stmts: List<Stmt>, f: (Expr) -> Unit) {
-        fun walk(e: Expr?) {
-            if (e == null) return
-            f(e)
-            when (e) {
-                is CallExpr -> { walk(e.callee); e.args.forEach { walk(it.expr) }; walk(e.trailingLambda) }
-                is BinaryExpr -> { walk(e.left); walk(e.right) }
-                is UnaryExpr -> walk(e.operand)
-                is ParenExpr -> walk(e.inner)
-                is MemberAccessExpr -> walk(e.receiver)
-                is IndexExpr -> { walk(e.receiver); e.indices.forEach { walk(it.expr) } }
-                is InlineIfExpr -> { walk(e.condition); walk(e.thenExpr); e.elseIfClauses.forEach { walk(it.condition); walk(it.thenExpr) }; walk(e.elseExpr) }
-                is ArrayLiteralExpr -> e.elements.forEach { walk(it) }
-                is TupleLiteralExpr -> e.elements.forEach { walk(it) }
-                is LambdaExpr -> when (val b = e.body) { is ExprLambdaBody -> walk(b.expr); is BlockLambdaBody -> eachExpr(b.stmts, f) }
-                is MatchExpr -> { walk(e.subject); e.arms.forEach { a -> when (val b = a.body) { is ExprMatchArmBody -> walk(b.expr); is BlockMatchArmBody -> eachExpr(b.stmts, f) } } }
-                is QuantifierExpr -> { walk(e.iterable); (e.body as? InlineQuantifierBody)?.let { walk(it.expr) } }
-                is ResultPropagateExpr -> walk(e.operand)
-                is ForceUnwrapExpr -> walk(e.operand)
-                else -> {}
-            }
-        }
-        anyStmt(stmts) { s ->
-            when (s) {
-                is LetStmt -> walk(s.initializer)
-                is VarStmt -> walk(s.initializer)
-                is ReturnStmt -> walk(s.value)
-                is ExprStmt -> walk(s.expr)
-                is AssignStmt -> { walk(s.target); walk(s.value) }
-                is IfStmt -> { walk(s.condition); s.elseIfClauses.forEach { walk(it.condition) } }
-                is WhileStmt -> walk(s.condition)
-                is ForStmt -> walk(s.iterable)
-                is MatchStmt -> walk(s.expr)
-                is GuardLetStmt -> walk(s.value)
-                is ThrowStmt -> walk(s.expr)
-                else -> {}
-            }
-            false
-        }
-    }
+    private fun eachExpr(stmts: List<Stmt>, f: (Expr) -> Unit) = walk(stmts) { n -> if (n is Expr) f(n); true }
 
-    private val readsOnly = setOf("len", "size", "length", "count", "map", "filter", "where", "fold", "sum", "reversed", "contains", "includes", "has", "hasKey",
-        "containsKey", "isEmpty", "isNotEmpty", "take", "drop", "skip", "concat", "copy", "toArray", "first", "last", "any", "all", "flatMap", "zip", "unique",
-        "indexOf", "keys", "values", "entries", "get", "getOrDefault")
+    /** The members of an array or a map that leave it as it was, under every name each answers to. */
+    private val readsOnly: Set<String> by lazy {
+        elab.builtins.spellings(setOf("length", "map", "filter", "reduce", "sum", "reversed", "contains", "isEmpty", "isNotEmpty", "take", "drop", "concat",
+            "copy", "first", "last", "any", "all", "flatMap", "zip", "distinct", "indexOf", "keys", "values", "entries", "get", "getOrDefault"))
+    }
 
     /** The fields that the statements may change: assigned to, or the receiver of a call that is not known only to read. */
     private fun changedFields(stmts: List<Stmt>, fields: List<String>): Set<String> {
@@ -1117,7 +1122,7 @@ internal class LeanEmitter(
         val needs = d.members.filterIsInstance<RequiresDecl>()
         val invariants = d.members.filterIsInstance<InvariantDecl>()
         fun toProve(m: FunctionDecl) = m.ensures.isNotEmpty() || (invariants.isNotEmpty() && m.visibility == Visibility.PUBLIC)
-        elab.currentFile = file; val info = elab.classes[d.name]
+        val info = elab.inFile(file) { elab.classes[d.name] }
         val m = info?.let { modelled(TClass(it)) }
         if (m == null) {
             // Said out loud, so that a contract on a class is not mistaken for a proved one.
@@ -1254,57 +1259,17 @@ internal class LeanEmitter(
 
     // ── State ─────────────────────────────────────────────────────────────────────────────────
 
-    private class State(val file: String, val self: Decl?, val current: FunctionDecl?, val inDo: Boolean, val inSpec: Int, val names: HashMap<String, String>,
-        val mutable: HashSet<String>, val locals: HashSet<String>, val calledPlain: LinkedHashSet<String>, val callsSelf: Boolean, val optional: HashSet<String>,
-        val impl: Impl?, val post: List<Contract>?, val retType: String, val proving: Boolean, val viaRet: Boolean, val loopDepth: Int, val returning: Boolean)
-
-    private fun saveState() = State(file, self, current, inDo, inSpec, names, mutable, locals, calledPlain, callsSelf, optional,
-        impl, post, retType, proving, viaRet, loopDepth, returning)
-    private fun restoreState(s: State) {
-        file = s.file; self = s.self; current = s.current; inDo = s.inDo; inSpec = s.inSpec; names = s.names; mutable = s.mutable
-        locals = s.locals; calledPlain = s.calledPlain; callsSelf = s.callsSelf; optional = s.optional
-        impl = s.impl; post = s.post; retType = s.retType; proving = s.proving; viaRet = s.viaRet; loopDepth = s.loopDepth; returning = s.returning
-    }
-    private fun resetState(path: String, owner: Decl?) {
-        file = path; self = owner; current = null; inDo = false; inSpec = 0; names = HashMap(); mutable = HashSet(); locals = HashSet()
-        calledPlain = LinkedHashSet(); callsSelf = false; optional = HashSet()
-        impl = null; post = null; retType = "Unit"; proving = false; viaRet = false; loopDepth = 0; returning = false
-    }
-
     private fun <T> spec(block: () -> T): T { inSpec++; try { return block() } finally { inSpec-- } }
 
     // ── Functions ─────────────────────────────────────────────────────────────────────────────
 
-    private fun anyStmt(stmts: List<Stmt>, p: (Stmt) -> Boolean): Boolean = stmts.any { s ->
-        p(s) || when (s) {
-            is IfStmt -> anyStmt(s.thenBody, p) || s.elseIfClauses.any { anyStmt(it.body, p) } || (s.elseBody?.let { anyStmt(it, p) } ?: false)
-            is WhileStmt -> anyStmt(s.body, p)
-            is ForStmt -> anyStmt(s.body, p)
-            is MatchStmt -> s.expr.arms.any { a -> (a.body as? BlockMatchArmBody)?.let { anyStmt(it.stmts, p) } ?: false }
-            is GuardLetStmt -> anyStmt(s.elseBody, p)
-            else -> false
-        }
-    }
+    /** True when [p] holds for a statement in [stmts], however deep; [p] is asked about every one until it does. */
+    private fun anyStmt(stmts: List<Stmt>, p: (Stmt) -> Boolean): Boolean = anyNode(stmts) { it is Stmt && p(it) }
 
     /** True when [name] is called somewhere inside a specification of the file: such a function has to be a plain definition. */
     private val calledInSpecs: Set<String> by lazy {
         val found = HashSet<String>()
-        fun walk(e: Expr?) {
-            when (e) {
-                null -> {}
-                is CallExpr -> { (e.callee as? IdentExpr)?.let { found += it.name }; walk(e.callee); e.args.forEach { walk(it.expr) } }
-                is BinaryExpr -> { walk(e.left); walk(e.right) }
-                is UnaryExpr -> walk(e.operand)
-                is ParenExpr -> walk(e.inner)
-                is MemberAccessExpr -> walk(e.receiver)
-                is IndexExpr -> { walk(e.receiver); e.indices.forEach { walk(it.expr) } }
-                is QuantifierExpr -> { walk(e.iterable); (e.body as? InlineQuantifierBody)?.let { walk(it.expr) } }
-                is InlineIfExpr -> { walk(e.condition); walk(e.thenExpr); walk(e.elseExpr) }
-                is ArrayLiteralExpr -> e.elements.forEach { walk(it) }
-                is LambdaExpr -> (e.body as? ExprLambdaBody)?.let { walk(it.expr) }
-                else -> {}
-            }
-        }
+        fun walk(e: Expr?) { if (e != null) walk(e) { n -> ((n as? CallExpr)?.callee as? IdentExpr)?.let { found += it.name }; true } }
         fun stmts(ss: List<Stmt>) { anyStmt(ss) { s -> when (s) { is WhileStmt -> { s.invariants.forEach { walk(it.condition) }; walk(s.decreases?.condition) }; is ForStmt -> s.invariants.forEach { walk(it.condition) }; is AssertStmt -> walk(s.condition); else -> {} }; false } }
         for (src in fnsByName.values + methods.values) {
             (src.decl.requires + src.decl.ensures).forEach { walk(it.condition) }
@@ -1439,43 +1404,8 @@ internal class LeanEmitter(
     private fun clauses(f: FunctionDecl): List<String> =
         f.requires.map { "requires " + sourceOf(it.condition) } + f.ensures.map { "ensures " + sourceOf(it.condition) }
 
-    private fun mentionsCall(s: Stmt, name: String): Boolean {
-        var found = false
-        fun walk(e: Expr?) {
-            when (e) {
-                null -> {}
-                is CallExpr -> { if ((e.callee as? IdentExpr)?.name == name) found = true; walk(e.callee); e.args.forEach { walk(it.expr) }; e.trailingLambda?.let { walk(it) } }
-                is BinaryExpr -> { walk(e.left); walk(e.right) }
-                is UnaryExpr -> walk(e.operand)
-                is ParenExpr -> walk(e.inner)
-                is MemberAccessExpr -> walk(e.receiver)
-                is IndexExpr -> { walk(e.receiver); e.indices.forEach { walk(it.expr) } }
-                is InlineIfExpr -> { walk(e.condition); walk(e.thenExpr); e.elseIfClauses.forEach { walk(it.condition); walk(it.thenExpr) }; walk(e.elseExpr) }
-                is ArrayLiteralExpr -> e.elements.forEach { walk(it) }
-                is TupleLiteralExpr -> e.elements.forEach { walk(it) }
-                is LambdaExpr -> (e.body as? ExprLambdaBody)?.let { walk(it.expr) }
-                is MatchExpr -> { walk(e.subject); e.arms.forEach { a -> when (val b = a.body) { is ExprMatchArmBody -> walk(b.expr); is BlockMatchArmBody -> if (anyStmt(b.stmts) { mentionsCall(it, name) }) found = true } } }
-                is QuantifierExpr -> { walk(e.iterable); (e.body as? InlineQuantifierBody)?.let { walk(it.expr) } }
-                is ResultPropagateExpr -> walk(e.operand)
-                is ForceUnwrapExpr -> walk(e.operand)
-                else -> {}
-            }
-        }
-        when (s) {
-            is LetStmt -> walk(s.initializer)
-            is VarStmt -> walk(s.initializer)
-            is ReturnStmt -> walk(s.value)
-            is ExprStmt -> walk(s.expr)
-            is AssignStmt -> { walk(s.target); walk(s.value) }
-            is IfStmt -> { walk(s.condition); s.elseIfClauses.forEach { walk(it.condition) } }
-            is WhileStmt -> walk(s.condition)
-            is ForStmt -> walk(s.iterable)
-            is MatchStmt -> walk(s.expr)
-            is GuardLetStmt -> walk(s.value)
-            else -> {}
-        }
-        return found
-    }
+    private fun mentionsCall(s: Stmt, name: String): Boolean =
+        anyNode(listOf(s)) { ((it as? CallExpr)?.callee as? IdentExpr)?.name == name }
 
     // ── A body as a term ──────────────────────────────────────────────────────────────────────
 
@@ -1586,15 +1516,6 @@ internal class LeanEmitter(
 
     // ── A body as statements of a `do` block ──────────────────────────────────────────────────
 
-    /** The `ensures` clauses of the function being written, when a proof of them is being asked for. */
-    private var post: List<Contract>? = null
-    private var retType = "Unit"
-    private var proving = false
-    /** Inside a loop whose `return`s have become `ret := some …; break`. */
-    private var viaRet = false
-    private var loopDepth = 0
-    /** Writing the value of a `return`: an object may leave the function that made it. */
-    private var returning = false
 
     private fun block(stmts: List<Stmt>, depth: Int, tail: Boolean = false): List<String> {
         val o = ArrayList<String>()

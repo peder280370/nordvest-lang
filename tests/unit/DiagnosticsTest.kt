@@ -274,4 +274,10 @@ class DiagnosticsTest : NvCompilerTestBase() {
         assertEquals("match-arm-comma", e.code)
         assertEquals(" |", e.fixes.single().edits.single().text)
     }
+
+    @Test fun `the parked C annotations say what to write`() {
+        one("there is no @extern(cxx: …)", "@extern(cxx: \"Lib::dot\", lib: \"lib\")\nfn dot(a: float, b: float) → float\n" + body("print(dot(1.0, 2.0))"))
+        one("there is no @CLayout", "@CLayout\nstruct Vec3(x: float, y: float, z: float)\n" + body("print(Vec3(1.0, 2.0, 3.0).x)"))
+        one("there is no @CLayout", "@CLayout\nclass Vec3(x: float, y: float, z: float)\n" + body("print(Vec3(1.0, 2.0, 3.0).x)"))
+    }
 }
