@@ -149,8 +149,8 @@ items.forEach { item →
     total += item.price
 }
 
-// No currying or partial application — |> with _ covers composition:
-//   raw |> filter(_, x → x > 0) |> map(_, x → x * 2)
+// No currying or partial application — ▷ with _ covers composition:
+//   raw ▷ filter(_, x → x > 0) ▷ map(_, x → x * 2)
 
 // Inline if expression — if/then/else on one line for conditional values.
 // The `then` keyword distinguishes inline form from the statement form.
@@ -163,7 +163,7 @@ let abs = x → if x < 0.0 then -x else x   // works in lambdas too
 fn circleArea(r: float)
     → π * r^2
 
-// Pipeline operator |> — passes left-hand value as first argument to right
+// Pipeline operator ▷ — passes left-hand value as first argument to right
 // Enables left-to-right composition of free functions and method calls
 fn normalize(values: [float]) → [float]
     let m = values.max()
@@ -171,9 +171,9 @@ fn normalize(values: [float]) → [float]
 
 fn process(raw: [float]) → [float]
     → raw
-        |> filter(_, x → x > 0.0)   // _ is the positional hole for the piped value
-        |> normalize
-        |> map(_, x → x.round(4))
+        ▷ filter(_, x → x > 0.0)   // _ is the positional hole for the piped value
+        ▷ normalize
+        ▷ map(_, x → x.round(4))
 
 // Equivalent without pipeline:
 //   map(normalize(filter(raw, x → x > 0.0)), x → x.round(4))
@@ -1356,7 +1356,7 @@ fn main()
 
 // & | ~ ⊕ << >> — operate on integer bit patterns
 // ⊕ is XOR; ASCII alias: xor. ^ remains exponentiation.
-// | is disambiguated from |> by the lexer (maximal munch).
+// | is disambiguated from |>, the ASCII spelling of ▷, by the lexer (maximal munch).
 
 let flags = 0b1010 & 0b1100    // AND  → 0b1000
 let mask  = 0b1010 | 0b0101    // OR   → 0b1111
@@ -1766,7 +1766,7 @@ fn main()
     // windows — sliding window of size n
     let data = [1, 2, 3, 4, 5]
     let avg3 = iter.windows(data, 3)
-        .map(w → w.map(x → x.toFloat()) |> stats.mean(_))
+        .map(w → w.map(x → x.toFloat()) ▷ stats.mean(_))
         .toList()
     // → [2.0, 3.0, 4.0]
 
@@ -2358,7 +2358,7 @@ OPERATORS
     Compound:     +=  -=  *=  /=  &=  |=  ⊕=  <<=  >>=
     Null:         ?  ?.  ??  !
     Result:       ?  (propagation — postfix on expression)
-    Pipeline:     |>
+    Pipeline:     ▷  |>  ?▷  ?|>
     Cast:         is   as?   as!
     Math:         ∑  ∏  π  e  ∞
     Quantifiers:  ∀  ∃
@@ -2487,9 +2487,9 @@ EXTENSION FUNCTIONS
         fn foo() → ...              self refers to the receiver
     extend [T] where T: Comparable  extend generic types with constraints
 
-PIPELINE OPERATOR  |>
-    a |> f               passes a as first argument to f
-    a |> f(_, b)         _ is the positional hole for the piped value
+PIPELINE OPERATOR  ▷  (ASCII: |>)
+    a ▷ f               passes a as first argument to f
+    a ▷ f(_, b)         _ is the positional hole for the piped value
     Can chain across lines (indented continuation)
 
 GRAPHICS PROCESSOR
@@ -2584,7 +2584,7 @@ SPECIAL SYNTAX
     (a, b) = f()  tuple destructuring
     _             three context-sensitive uses, resolved by position:
                     pattern position (match arm, destructuring): wildcard — matches any value
-                    call argument after |>: positional hole — replaced by the piped value
+                    call argument after ▷: positional hole — replaced by the piped value
                     tuple/destructuring LHS: discard — ignores that slot
     @asm[arch]    inline assembly block
     @bytes[arch]  raw hex bytecode block

@@ -129,7 +129,7 @@ class PieceScanner(text: CharSequence) {
         TokenKind.DOT, TokenKind.COMMA, TokenKind.COLON, TokenKind.SEMICOLON, TokenKind.UNDERSCORE -> PieceKind.PUNCTUATION
         else -> when {
             t.kind in KEYWORD_KINDS -> PieceKind.KEYWORD
-            Symbols.of(t.kind) != null -> PieceKind.SYMBOL
+            Symbols.of(t.kind) != null || t.kind == TokenKind.NIL_PIPELINE -> PieceKind.SYMBOL
             else -> PieceKind.OPERATOR
         }
     }

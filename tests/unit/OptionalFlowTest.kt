@@ -62,7 +62,7 @@ class OptionalFlowTest : NvCompilerTestBase() {
             let some: str? = "hello"
             let none: str? = nil
             print("{some ?|> length(_)}")
-            print("{none ?|> length(_)}")
+            print("{none ?▷ length(_)}")
             print(none ?|> length(_) ?? 0)
             print("14".toInt() ?|> _ ÷ 2 ?? -1)
     """))

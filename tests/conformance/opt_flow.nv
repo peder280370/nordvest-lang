@@ -64,11 +64,11 @@ fn main()
     check(4)
     print("{number("1024")} {number("10x4")}")
 
-    // `?|>` passes nil by and hands a value on.
-    print("{half(8) ?|> square(_)} {half(7) ?|> square(_)}")
-    print("{half(8) ?|> half(_) ?|> half(_)} {half(8) ?|> label(_) ?? "none"}")
+    // `?▷` passes nil by and hands a value on.
+    print("{half(8) ?▷ square(_)} {half(7) ?▷ square(_)}")
+    print("{half(8) ?▷ half(_) ?▷ half(_)} {half(8) ?▷ label(_) ?? "none"}")
     let words = ["a": "apple"]
-    print("{words["a"] ?|> _.toUpper() ?? "?"} {words["b"] ?|> _.toUpper() ?? "?"}")
+    print("{words["a"] ?▷ _.toUpper() ?? "?"} {words["b"] ?▷ _.toUpper() ?? "?"}")
 
     // After a `nil:` arm the other arms have the value itself.
     print("{kind(nil)} {kind(0)} {kind(41)}")

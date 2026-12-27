@@ -934,6 +934,7 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
                 peek(1) == '.' -> { advance(); advance(); Token(TokenKind.DOT_QUEST, "?.", span(start)) }
                 peek(1) == '?' -> { advance(); advance(); Token(TokenKind.NULL_COALESCE, "??", span(start)) }
                 peek(1) == '|' && peek(2) == '>' -> { advance(); advance(); advance(); Token(TokenKind.NIL_PIPELINE, "?|>", span(start)) }
+                peek(1) == '▷' -> { advance(); advance(); Token(TokenKind.NIL_PIPELINE, Symbols.NIL_PIPELINE, span(start)) }
                 else -> { advance(); Token(TokenKind.QUEST, "?", span(start)) }
             }
 

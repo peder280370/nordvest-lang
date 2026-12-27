@@ -206,15 +206,15 @@ Points that are easy to get wrong:
 - Contracts: `requires cond`, `ensures cond` and `example cond` lines open a function body, with `result` for the value returned and `old(e)` for what `e` was on entry; a declaration without a body takes them as an indented block. `invariant cond` and `decreases e` open a loop body (`seen` and `rest` in a `for` invariant; `old(e)` there and in an `assert` is what `e` was when the function was entered); `invariant cond` in a class body holds after construction and every `pub` method, setter and `[]=`; `requires cond` in a class, struct or record body is the constructor's precondition, checked before the object exists, so over its parameters only; a computed property, a setter and a subscript take clauses at the top of their bodies as a method does; `assert cond` is a statement. Checked at run time, dropped by `nv build --release`; examples run under `nv test` only. All the words are contextual.
 - There is no `try` / `catch` / `finally` (the words are reserved and are the error `no-try-catch`): `match` on the `Result`, or `?`. `throw e` is `Err(e)` and needs a function that is declared `throws` or returns a `Result`.
 - A `Result` that is dropped is a compile error; `_ = f()` discards one on purpose. `todo()` has whatever type its place needs and panics if reached; `nv check` lists each with that type.
-- Every symbol has an ASCII spelling that `nv fmt` turns into the symbol: `forall x in xs: p`, `exists`, `sum`, `product`, `div`, `!in`, `==>`, `xor`, `math.pi`, `math.inf`. The quantifier words and `div` are names anywhere else.
+- Every symbol has an ASCII spelling that `nv fmt` turns into the symbol: `forall x in xs: p`, `exists`, `sum`, `product`, `div`, `!in`, `==>`, `|>`, `?|>`, `xor`, `math.pi`, `math.inf`. The quantifier words and `div` are names anywhere else.
 - After `in`, `["a", "b"]` (elements written as strings, floats, tuples, arrays) is the array; `[a, b]` with two names is the interval.
 - `x ∈ xs` / `x ∉ xs` (`in`, `!in`) are conditions; after `∈`, `[a, b]` is the interval for a number or char. `p ⇒ q` (`==>`) binds looser than `∨`.
 - `÷` rounds down and `%` truncates, so they disagree for operands of different sign; `/` on two ints gives a float.
 - A `∀ x ∈ xs: p` statement is a claim and panics with a counterexample; at the top level of a file it is a law that `nv test` runs; as the last line of a function declared `→ bool` it is the value. `arbitrary<T>()` (compiler builtin, `count:` optional) gives values to claim over, and the counterexample is shrunk. `panicMessage(() → f())` and `assertPanics` in `std.test` catch a panic.
-- A missing value is dealt with where it is taken, not in an `if` around the rest: `x ?? → v` (also `return`, `break`, `continue`, `throw e`, and on a `Result`), `a ?|> f(_)` (nil passes by; binds as `??`), `if let`, `?.`. In a `match`, a binding arm after `nil:` has the value, and arms of a value and `nil` make a `T?`. Prefer `T?` to a sentinel such as -1: `int?`, `float?` and `bool?` from a function of the program cost no allocation when taken apart at once.
+- A missing value is dealt with where it is taken, not in an `if` around the rest: `x ?? → v` (also `return`, `break`, `continue`, `throw e`, and on a `Result`), `a ?▷ f(_)` (nil passes by; binds as `??`), `if let`, `?.`. In a `match`, a binding arm after `nil:` has the value, and arms of a value and `nil` make a `T?`. Prefer `T?` to a sentinel such as -1: `int?`, `float?` and `bool?` from a function of the program cost no allocation when taken apart at once.
 - Sequences: a function `→ Sequence<T>` with `yield` gives elements as they are asked for; `xs.lazy()` is an array as one. `map`, `flatMap`, `filter`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate`, `chunked` are lazy; `toArray`, `forEach`, `reduce`, `find`, `any`, `all`, `count`, `first`, `next` and `for` ask. Used once. A class with `next() → T?` works in a `for`. The innermost loop of numeric code stays a `for` over an interval.
 - Building collections: `[k: v for x in xs if c]` is a map; each `for` of a comprehension may have its own `if`; `for x in xs if c` filters a loop; `(a, b) → …` takes a tuple apart in a lambda; `(a, b) = (b, a)` assigns both. Arrays have `pushAll`, `chunked`, `groupBy`, `minBy`, `maxBy`; maps `setAll`, `copy`, `mapValues`. A method named without its brackets in a string or a `print` is the error `method-not-called`.
-- Also in the language: `|>` with `_` as the hole, `defer`, labelled loops (`@outer for …`, `break @outer`), `weak var` / `unowned let` (accepted, ordinary references), raw strings `r"…"` and `r"""…"""`, associated types in interfaces (`type Item`, `where C.Item: Printable`).
+- Also in the language: `▷` (`|>`) with `_` as the hole, `defer`, labelled loops (`@outer for …`, `break @outer`), `weak var` / `unowned let` (accepted, ordinary references), raw strings `r"…"` and `r"""…"""`, associated types in interfaces (`type Item`, `where C.Item: Printable`).
 
 ```
 let x = 42                         // immutable, inferred
@@ -250,7 +250,7 @@ fn compute(s: str) → Result<float>
     → Ok(root)
 
 fn width(fields: [str]) → int
-    → fields.get(2) ?|> _.toInt() ?? 80          // nil passes by the step
+    → fields.get(2) ?▷ _.toInt() ?? 80          // nil passes by the step
 
 fn evens() → Sequence<int>                       // made as they are asked for
     var n = 0

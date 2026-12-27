@@ -2402,7 +2402,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseNullCoalesceExpr(): Expr {
         val start = peek().span
         var left = parseCompareExpr()
-        // `?|>` stands with `??`, so that `a ?|> f(_) ?? d` is what f gives, or d.
+        // `?▷` stands with `??`, so that `a ?▷ f(_) ?? d` is what f gives, or d.
         while (at(NULL_COALESCE) || at(NIL_PIPELINE)) {
             if (advance().kind == NIL_PIPELINE) { left = BinaryExpr(spanFrom(start), BinaryOp.NIL_PIPELINE, left, parseCompareExpr()); continue }
             val right = parseJump() ?: parseCompareExpr()
@@ -3066,7 +3066,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         expect(IF)
         // `if let x = e then a else b`: the binding form is a statement. Say what gives a value, and read on past the binding.
         if (at(LET) && at(IDENT, 1) && at(ASSIGN, 2)) {
-            errors += ParseError.Idiom("syntax", "`if let` is a statement and gives no value: write `e ?? b` for the value or another, `e ?|> f(_) ?? b` to pass it through a function first, " +
+            errors += ParseError.Idiom("syntax", "`if let` is a statement and gives no value: write `e ?? b` for the value or another, `e ?▷ f(_) ?? b` to pass it through a function first, " +
                 "or `if let` with its branches as indented blocks", peek().span)
             advance(); advance(); advance()
         }

@@ -1067,8 +1067,8 @@ D28 Sequences and values that may be missing. DECIDED and implemented
       `throw e`: what to do without a value is said where the value is
       taken, and the rest of the function is not inside an `if let`.
       On a Result as on a `T?`.
-    - `a ?|> f(_)` is `f(a)`, or nil when `a` is nil: the pipe of
-      `|>`, at the precedence of `??`. Chosen over methods on `T?`
+    - `a ?▷ f(_)` is `f(a)`, or nil when `a` is nil: the pipe of
+      `▷`, at the precedence of `??`. Chosen over methods on `T?`
       (`opt.map(f)`), which would need lambdas, a closure for each
       step, and a second meaning of `map`; the pipe is a test and a
       call.
@@ -1297,7 +1297,7 @@ F4  A function that shifts bits is skipped by `nv prove` (M10). The
 F24 A comprehension has no model in Lean, so `nv prove` skips a
     function that is rewritten with one: `setRemove` in
     std.collections stays a loop for that reason. The same holds for
-    the methods of a sequence and for `?|>`.
+    the methods of a sequence and for `?▷`.
 
 With M11 (the library), as each module is written or touched:
 

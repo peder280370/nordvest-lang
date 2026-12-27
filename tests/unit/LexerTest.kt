@@ -279,6 +279,8 @@ class LexerTest {
     inner class MaximalMunch {
         @Test fun `pipeline vs pipe`() {
             assertEquals(listOf(TokenKind.PIPELINE), kinds("|>"))
+            assertEquals(listOf(TokenKind.PIPELINE), kinds("▷"))
+            assertEquals(listOf(TokenKind.NIL_PIPELINE, TokenKind.NIL_PIPELINE), kinds("?|> ?▷"))
             assertEquals(listOf(TokenKind.PIPE),     kinds("|"))
         }
 

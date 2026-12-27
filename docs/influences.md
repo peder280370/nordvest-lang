@@ -21,7 +21,7 @@ flowchart LR
 | **Kotlin** | Nullable types `T?` with `?.` and `??`, primary constructors on the declaration line, sealed classes, smart casts after `is`, extension methods, and delegation with `by`. |
 | **Swift** | The split between `struct` (a value, copied on assignment) and `class` (a reference); `guard let` and `if let`; `defer`; named arguments. |
 | **Go** | Channels and `select`; one tool that builds, tests and formats; one canonical format; tuples for several results. |
-| **Haskell and ML** | Exhaustive pattern matching over closed sets of cases, `Result` in place of exceptions, type inference, and the pipeline operator `\|>` from the ML family. |
+| **Haskell and ML** | Exhaustive pattern matching over closed sets of cases, `Result` in place of exceptions, type inference, and the pipeline operator `▷` (`|>`) from the ML family. |
 | **Mathematics** | Quantifiers and big operators as syntax, interval notation for ranges, `^` for exponentiation, `π` and `∞`, `∧ ∨ ¬ ⇒`. |
 
 ## For contracts and proofs

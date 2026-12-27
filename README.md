@@ -92,7 +92,7 @@ fn main()
         Ok(a):  print("listening on {a}")
         Err(e): print("refused: {e}")
     print(Point(1.0, 2.0).copy(y: 9.0))
-    print([1, 2, 3, 4] |> _.filter(x → x % 2 == 0) |> _.map(x → x * 10))
+    print([1, 2, 3, 4] ▷ _.filter(x → x % 2 == 0) ▷ _.map(x → x * 10))
 ```
 
 ```

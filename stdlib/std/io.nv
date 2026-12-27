@@ -139,7 +139,7 @@ pub class File(handle: str, pub path: str)
     @since("0.2.0")
     pub fn readBytes(count: int) → Bytes?
         requires count ≥ 1
-        → _fileReadBytes(handle, count) ?|> Bytes.of(_)
+        → _fileReadBytes(handle, count) ?▷ Bytes.of(_)
 
     /**
      * The rest of the file in pieces of `size` bytes, the last one shorter, each read when it is asked for.

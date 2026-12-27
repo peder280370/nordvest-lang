@@ -320,12 +320,12 @@ LambdaParams  <- <LambdaParam> (<_> ',' <_> <LambdaParam>)*
 LambdaParam   <- <Ident> (<_> ':' <_> <Type>)?           # type annotation optional
 # Several names for a function of one tuple take the tuple apart: pairs.map((a, b) → a + b)
 
-# Pipeline operator |>  — left-associative
-PipelineExpr  <- <ImpliesExpr> (<_> '|>' <_> <ImpliesExpr>)*
+# Pipeline operator ▷ (ASCII |>)  — left-associative
+PipelineExpr  <- <ImpliesExpr> (<_> ('▷' / '|>') <_> <ImpliesExpr>)*
 
-# Looser than a comparison, tighter than `¬` and `∧`: `a ?? b`, and `a ?|> f(_)`, which is f(a) or nil
+# Looser than a comparison, tighter than `¬` and `∧`: `a ?? b`, and `a ?▷ f(_)`, which is f(a) or nil
 # when a is nil. After `??` may stand a jump instead of a value.
-NilExpr       <- <CompareExpr> (<_> '??' <_> (<Jump> / <CompareExpr>) / <_> '?|>' <_> <CompareExpr>)*
+NilExpr       <- <CompareExpr> (<_> '??' <_> (<Jump> / <CompareExpr>) / <_> ('?▷' / '?|>') <_> <CompareExpr>)*
 Jump          <- ('→' / '->' / 'return') (<_> <Expr>)? / 'break' / 'continue' / 'throw' <_> <Expr>
 
 # Implication: right-associative, false only when the left holds and the right does not
@@ -345,7 +345,7 @@ NotExpr       <- ('¬' / '!') <_> <NotExpr>
 CompareExpr   <- <BitOrExpr> (<_> ('==' / '≠' / '!=' / '<' / '>' / '≤' / '<=' / '≥' / '>=' / '∈' / 'in' / '∉' / '!in') <_> <BitOrExpr>)?
 
 # Bitwise or  |  — left-associative
-# NOTE: the pipeline token |> uses maximal munch in the lexer; | is bitwise-OR
+# NOTE: the ASCII pipeline token |> uses maximal munch in the lexer; | is bitwise-OR
 BitOrExpr     <- <BitXorExpr> (<_> '|' <_> <BitXorExpr>)*
 
 # Bitwise xor  ⊕ / xor  — left-associative

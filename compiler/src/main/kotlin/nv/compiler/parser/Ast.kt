@@ -348,7 +348,7 @@ enum class BinaryOp {
     /** `x ∈ xs` and `x ∉ xs` as conditions. */
     ELEM_OF, NOT_ELEM_OF,
     PIPELINE,
-    /** `a ?|> f(_)`: nil if `a` is nil, else `f` of the value in it. */
+    /** `a ?▷ f(_)`: nil if `a` is nil, else `f` of the value in it. */
     NIL_PIPELINE,
     NULL_COALESCE,
 }

@@ -109,7 +109,7 @@ Control flow
 Functions
   ok     Functions, recursion, return, →              fn_recursion
   ok     Named and default arguments                  fn_named_arg, fn_default_arg
-  ok     Pipeline |> with _                           fn_pipeline
+  ok     Pipeline ▷ (ASCII |>) with _                fn_pipeline
   ok     Tuple return and destructuring               fn_tuple_destructure
   ok     A lambda that takes a tuple apart,           coll_building, seq_combinators
          `(a, b) → …`; assignment to a tuple of
@@ -260,8 +260,8 @@ Null safety
   ok     `x ?? → v`, `?? return`, `?? break`,         opt_flow
          `?? continue`, `?? throw e`, on a `T?` and
          on a Result
-  ok     `a ?|> f(_)`: the pipe that passes nil by    opt_flow
-         At the precedence of `??`, so `a ?|> f(_) ?? d` reads as it
+  ok     `a ?▷ f(_)`: the pipe that passes nil by    opt_flow
+         At the precedence of `??`, so `a ?▷ f(_) ?? d` reads as it
          looks. A left side that is never nil is an error.
   ok     int?, float? and bool? from a function of    opt_flow,
          the program, taken apart at once, have no    opt_generic_number

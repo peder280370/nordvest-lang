@@ -150,6 +150,7 @@ The lexer recognises the following Unicode tokens in addition to their ASCII equ
 | `≠` | `!=` | Not-equal |
 | `÷` `÷=` | `div` `div=` | Integer division (`//` is always a comment) |
 | `⊕` `⊕=` | `xor` `xor=` | Bitwise XOR |
+| `▷` `?▷` | `\|>` `?\|>` | Pipeline; the pipeline that passes nil by |
 
 Every symbol has an ASCII spelling; `nv fmt` writes the symbol and
 `nv fmt --ascii` the ASCII form. `forall`, `exists`, `sum` and `product` are
@@ -171,7 +172,7 @@ Built-in mathematical constants:
 **Disambiguation rules:**
 - `//` is always the start of a line comment. There is no `//` integer-division operator; use `÷`.
 - `^` is always the exponentiation operator; it is never bitwise XOR.
-- `|>` is recognised by maximal munch before `|` is considered as a bitwise OR operator.
+- `|>`, the ASCII spelling of `▷`, is recognised by maximal munch before `|` is considered as a bitwise OR operator.
 - `->`/`→` as a return type annotation is distinguished from a lambda body by context.
 
 ### 2.7 Comments
@@ -349,7 +350,7 @@ Operators are listed from lowest to highest precedence:
 | 2 | `∧` / `and` | left |
 | 3 | `¬` / `not` | prefix (right) |
 | 4 | `==` `!=`/`≠` `<` `>` `<=`/`≤` `>=`/`≥` `is` | non-associative |
-| 5 | `\|>` | left |
+| 5 | `▷` / `\|>` | left |
 | 6 | `\|` (bitwise OR) | left |
 | 7 | `⊕` / `xor` (bitwise XOR) | left |
 | 8 | `&` (bitwise AND) | left |
@@ -423,22 +424,22 @@ let stringify: fn(int) → str = x → "{x}"
 
 ### 4.5 Pipeline Operator
 
-`|>` passes the left-hand value as an argument to the right-hand call. `_` is the positional hole that receives the piped value; when `_` is absent the value is passed as the first argument.
+`▷` passes the left-hand value as an argument to the right-hand call. `_` is the positional hole that receives the piped value; when `_` is absent the value is passed as the first argument.
 
 ```
 fn process(raw: [float]) → [float]
     → raw
-        |> filter(_, x → x > 0.0)   // _ receives raw
-        |> normalize                  // normalize(prev result)
-        |> map(_, x → x.round(4))
+        ▷ filter(_, x → x > 0.0)   // _ receives raw
+        ▷ normalize                  // normalize(prev result)
+        ▷ map(_, x → x.round(4))
 ```
 
-Desugaring: `a |> f(_, b)` ≡ `f(a, b)`.
+Desugaring: `a ▷ f(_, b)` ≡ `f(a, b)`.
 
-`?|>` is the same pipe for a value that may be missing: `a ?|> f(_)` is `f(a)` when `a` has a value and `nil` when it has none, and its type is nullable. It binds as `??` does, so a default may follow a chain of them. A left-hand side that can never be nil is an error.
+`?▷` is the same pipe for a value that may be missing: `a ?▷ f(_)` is `f(a)` when `a` has a value and `nil` when it has none, and its type is nullable. It binds as `??` does, so a default may follow a chain of them. A left-hand side that can never be nil is an error.
 
 ```
-let width = fields.get(2) ?|> _.toInt() ?|> _ * 2 ?? 80
+let width = fields.get(2) ?▷ _.toInt() ?▷ _ * 2 ?? 80
 ```
 
 ### 4.6 Quantifier Expressions

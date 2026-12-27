@@ -74,8 +74,8 @@ enum class TokenKind {
 
     // ── Pipeline ────────────────────────────────────────────────────────────
 
-    PIPELINE,   // |>  (maximal munch: distinct from PIPE)
-    NIL_PIPELINE,   // ?|>  (the pipe that passes nil by)
+    PIPELINE,   // ▷ or |>  (maximal munch: distinct from PIPE)
+    NIL_PIPELINE,   // ?▷ or ?|>  (the pipe that passes nil by)
 
     // ── Arrow ───────────────────────────────────────────────────────────────
 

@@ -62,6 +62,7 @@ Every symbol has an ASCII spelling, and `nv fmt` turns it into the symbol:
 | `∈` `∉` | `in` `!in` | `∏ x ∈ xs: e` | `product x in xs: e` |
 | `⇒` | `==>` | `÷` `÷=` | `div` `div=` |
 | `⊕` `⊕=` | `xor` `xor=` | `π` `∞` | `math.pi` `math.inf` |
+| `▷` `?▷` | `\|>` `?\|>` | | |
 
 `forall`, `exists`, `sum`, `product` and `div` are words only in those places;
 anywhere else they are ordinary names. `nv fmt --ascii` writes a file the
@@ -379,9 +380,9 @@ fn half(n: int) → int?
 fn main()
     print("{port("8080")} {port("http")} {total(["1", "x", "3"])}")
     print("{parse("12")} {parse("twelve")}")
-    // `?|>` passes a value on to the next step and a nil past it; `_` is the value.
-    print("{"10".toInt() ?|> half(_) ?|> _ + 1}")
-    print("{"7".toInt() ?|> half(_) ?|> _ + 1 ?? 0}")
+    // `?▷` passes a value on to the next step and a nil past it; `_` is the value.
+    print("{"10".toInt() ?▷ half(_) ?▷ _ + 1}")
+    print("{"7".toInt() ?▷ half(_) ?▷ _ + 1 ?? 0}")
     let size = match parse("x")             // a value in one arm and nil in another: an int?
         Ok(n): n
         Err(e): nil

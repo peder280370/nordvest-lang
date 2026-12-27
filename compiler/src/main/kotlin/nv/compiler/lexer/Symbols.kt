@@ -14,6 +14,10 @@ class Letter(val text: String, val name: String)
  * formatter the ASCII spellings, and an editor the names for typing them.
  */
 object Symbols {
+    /** The pipeline that passes nil by: `?` and the pipeline's symbol, one token. It begins with a `?`, so it is no row of [all], which goes by first characters. */
+    const val NIL_PIPELINE = "?▷"
+    const val NIL_PIPELINE_ASCII = "?|>"
+
     val all: List<Symbol> = listOf(
         Symbol("∀", TokenKind.FORALL, "forall", listOf("forall", "all"), "for all"),
         Symbol("∃", TokenKind.EXISTS, "exists", listOf("exists", "ex"), "there exists"),
@@ -25,6 +29,7 @@ object Symbols {
         Symbol("∧", TokenKind.AND, "&&", listOf("and", "&&"), "and"),
         Symbol("∨", TokenKind.OR, "||", listOf("or", "||"), "or"),
         Symbol("¬", TokenKind.NOT, "!", listOf("not", "neg"), "not"),
+        Symbol("▷", TokenKind.PIPELINE, "|>", listOf("pipe", "|>", "triangleright"), "pipeline: the value on the left into the call on the right"),
         Symbol("→", TokenKind.ARROW, "->", listOf("to", "->"), "arrow: return, lambda, result type"),
         Symbol("≤", TokenKind.LEQ, "<=", listOf("leq", "le", "<="), "less than or equal"),
         Symbol("≥", TokenKind.GEQ, ">=", listOf("geq", "ge", ">="), "greater than or equal"),
@@ -60,5 +65,5 @@ object Symbols {
      * The ASCII operators that can only be the symbol they stand for, with that symbol: `->` is
      * always `→`. Not here: `!`, which is also the force-unwrap, and the words, which are names elsewhere.
      */
-    val operators: Map<String, String> = all.filter { s -> s.ascii.none { it.isLetter() } && s.ascii != "!" }.associate { it.ascii to it.text }
+    val operators: Map<String, String> = all.filter { s -> s.ascii.none { it.isLetter() } && s.ascii != "!" }.associate { it.ascii to it.text } + (NIL_PIPELINE_ASCII to NIL_PIPELINE)
 }

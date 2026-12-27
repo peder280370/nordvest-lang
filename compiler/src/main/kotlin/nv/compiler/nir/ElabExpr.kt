@@ -344,7 +344,7 @@ internal fun opSymbol(op: BinaryOp): String = when (op) {
     BinaryOp.MOD -> "%"; BinaryOp.POWER -> "^"; BinaryOp.BIT_AND -> "&"; BinaryOp.BIT_OR -> "|"; BinaryOp.BIT_XOR -> "⊕"
     BinaryOp.LSHIFT -> "<<"; BinaryOp.RSHIFT -> ">>"; BinaryOp.AND -> "and"; BinaryOp.OR -> "or"
     BinaryOp.EQ -> "=="; BinaryOp.NEQ -> "!="; BinaryOp.LT -> "<"; BinaryOp.GT -> ">"; BinaryOp.LEQ -> "<="; BinaryOp.GEQ -> ">="
-    BinaryOp.PIPELINE -> "|>"; BinaryOp.NIL_PIPELINE -> "?|>"; BinaryOp.NULL_COALESCE -> "??"
+    BinaryOp.PIPELINE -> "▷"; BinaryOp.NIL_PIPELINE -> "?▷"; BinaryOp.NULL_COALESCE -> "??"
     BinaryOp.IMPLIES -> "⇒"; BinaryOp.ELEM_OF -> "∈"; BinaryOp.NOT_ELEM_OF -> "∉"
 }
 
@@ -388,8 +388,8 @@ private fun Elaborator.binaryExpr(e: BinaryExpr, expected: Ty?): X {
                 XBlock(listOf(SLet(v, value)), expr(rhs, want))
             }
             if (e.op == BinaryOp.PIPELINE) return into(l, expected)
-            // `a ?|> f(_)`: nil passes by; a value goes into f, and what f gives is the result (a `T?` either way).
-            if (l.ty.head() !is TNullable) throw ElabError("the left side of `?|>` is ${l.ty.zonk().show()}, which is never nil: write `|>`", e.left.span,
+            // `a ?▷ f(_)`: nil passes by; a value goes into f, and what f gives is the result (a `T?` either way).
+            if (l.ty.head() !is TNullable) throw ElabError("the left side of `?▷` is ${l.ty.zonk().show()}, which is never nil: write `▷`", e.left.span,
                 code = "may-be-nil".takeIf { false })
             return safeNavOf(l) { into(it, null) }
         }

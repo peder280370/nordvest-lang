@@ -1079,8 +1079,8 @@ class Formatter(private val asciiMode: Boolean = false) {
         BinaryOp.GT       -> ">"
         BinaryOp.LEQ      -> leq()
         BinaryOp.GEQ      -> geq()
-        BinaryOp.PIPELINE -> "|>"
-        BinaryOp.NIL_PIPELINE -> "?|>"
+        BinaryOp.PIPELINE -> sym(TokenKind.PIPELINE)
+        BinaryOp.NIL_PIPELINE -> if (asciiMode) Symbols.NIL_PIPELINE_ASCII else Symbols.NIL_PIPELINE
         BinaryOp.NULL_COALESCE -> "??"
     }
 
