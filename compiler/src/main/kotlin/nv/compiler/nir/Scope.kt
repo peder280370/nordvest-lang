@@ -77,7 +77,7 @@ class Scope(
         val seen = found.filter { x -> visible(x) }
         if (seen.size > 1) {
             val homes = seen.map { x -> home(x)?.let { module(it) } ?: "?" }
-            throw ElabError("'$name' is declared in ${homes.dropLast(1).joinToString(", ")} and ${homes.last()}, and this file imports them all; say which: `${homes[0].substringAfterLast('.')}.$name`", null)
+            throw ElabError("'$name' is declared in ${homes.dropLast(1).joinToString(", ")} and ${homes.last()}, and this file imports them all; say which: `${homes[0].substringAfterLast('.')}.$name`", null, code = "ambiguous-name")
         }
         return seen.firstOrNull() ?: found.first()
     }

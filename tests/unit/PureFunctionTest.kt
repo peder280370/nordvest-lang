@@ -149,4 +149,36 @@ fn main()
         assertTrue(out.contains("pure fn f(x: int)"), out)
         assertTrue(out.contains("    pure fn get()"), out)
     }
+
+    // ── tables: a top-level array that is only read (tests/conformance/pure_tables.nv has what is allowed) ──
+
+    private val reader = "pure fn at(i: int) → int\n    → T[i]\n"
+
+    @Test fun `an array that is passed on is not a table`() = rejects("reads the global 'T', an array that something could change: it is used as a value (line 7)",
+        "let T = [1, 2, 3]\n" + reader + "fn change(xs: [int])\n    xs[0] = 9\nfn main()\n    change(T)\n    print(at(0))\n")
+
+    @Test fun `nor one that has another name`() = rejects("an array that something could change: it is the value of a variable",
+        "let T = [1, 2, 3]\n" + reader + "fn main()\n    var other = T\n    other.push(4)\n    print(at(0))\n")
+
+    @Test fun `nor one that is written to or grown`() {
+        rejects("an array that something could change", "let T = [1, 2, 3]\n" + reader + "fn main()\n    T[0] = 9\n    print(at(0))\n")
+        rejects("an array that something could change", "let T = [1, 2, 3]\n" + reader + "fn main()\n    T.push(9)\n    print(at(0))\n")
+    }
+
+    @Test fun `nor one whose row is handed out`() = rejects("one of its rows is used as a value",
+        "let T = [[1], [2]]\npure fn at(i: int) → int\n    → T[i][0]\nfn main()\n    T[0].push(9)\n    print(at(0))\n")
+
+    @Test fun `nor one that a lambda holds or that is another global's value`() {
+        rejects("an array that something could change", "let T = [1, 2, 3]\n" + reader + "fn main()\n    let f = () → T\n    f().push(1)\n    print(at(0))\n")
+        rejects("an array that something could change", "var S = [1, 2, 3]\nlet T = S\n" + reader + "fn main()\n    print(at(0))\n")
+        rejects("an array that something could change", "let T = [1, 2, 3]\nlet U = T\n" + reader + "fn main()\n    U.push(1)\n    print(at(0))\n")
+    }
+
+    @Test fun `an array of objects is never a table`() = rejects("reads the global 'T', which can change",
+        "class Box(var n: int)\nlet T = [Box(1)]\npure fn at(i: int) → int\n    → T[i].n\nfn main()\n    print(at(0))\n")
+
+    @Test fun `a table is read by a pure function and still an ordinary array elsewhere`() {
+        assertEquals("2 3 true 6", run("let T = [1, 2, 3]\npure fn at(i: int) → int\n    → T[i]\npure fn all() → int\n    var s = 0\n    for x in T\n        s += x\n    → s\n" +
+            "fn main()\n    print(\"{at(1)} {T.length} {2 ∈ T} {all()}\")\n"))
+    }
 }

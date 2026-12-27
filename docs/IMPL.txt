@@ -3,10 +3,10 @@ NORDVEST — IMPLEMENTATION STATUS
 
 What runs today, measured. The roadmap is in PLAN.txt.
 
-Last measured: 2026-12-26, macOS arm64, Apple Clang 21.
+Last measured: 2026-12-27, macOS arm64, Apple Clang 21.
 
-  Conformance programs    148 of 148 pass     tests/conformance/run.sh
-  Unit tests              1333 pass     ./gradlew build
+  Conformance programs    149 of 149 pass     tests/conformance/run.sh
+  Unit tests              1346 pass     ./gradlew build
   Examples                29 of 29 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -174,6 +174,16 @@ Functions
          when its body is. `pure` on an @extern function is taken at its
          word. A method that replaces a pure one must be pure. The error
          names the effect and the call that leads to it (not-pure).
+  ok     A top-level `let` array as a table           pure_tables
+         A pure function may read a top-level `let` of a number, a string,
+         a record or an enum, and of an array of those (or of such arrays)
+         that the whole program only reads in place: `T[i]`, `T.length`,
+         `x ∈ T`, `for x in T`, `∑ x ∈ T`, a `let row = T[i]`, and
+         get, first, last, contains, indexOf, slice, min, max. An array
+         that is passed to a function, held by a `var`, a field or a
+         lambda, or written to is an ordinary array, and the error says
+         where that happens. No word marks a table. Not for an array
+         declared in a compiled package, nor for maps.
   ok     model → T in a class                         contract_model
          What an object is, for its contracts. Read only in ensures,
          invariant, assert, example and laws, never in requires or in
@@ -315,6 +325,10 @@ Generics
 Annotations
   ok     @derive Show, Eq, Compare, Hash, Copy        derive_show, derive_copy_with
   ok     @newtype                                     derive_newtype
+  ERROR  An annotation the compiler does not know     unit test only
+         unknown-annotation, with the nearest name as a fix; also an
+         argument that @extern, @include or @test does not take. There
+         are no annotations of a program's own.
          @builder, @lazy and @config run and are covered by unit tests
          (BuilderTest, LazyAndDelegationTest, ConfigAnnotationTest).
          @config generates `T.configLoad() → Result<T, str>` in the compiler;
@@ -510,6 +524,11 @@ TOOLS
 
   ok     nv run, nv build (-o, --release, -g, --emit-llvm, --contracts,
          --checked), nv clean
+         A program carries the runtime functions it reaches and no others
+         (the linker's -dead_strip on macOS; sections and --gc-sections
+         on Linux, in CI only from the next push): a program that prints
+         a line is 52 KB on macOS arm64, where it was 198 KB. A build
+         with -g keeps the whole runtime, since the debugger calls into it.
   ok     nv fmt (--check, --stdout, --ascii)
          Keeps comments. Formatting every conformance program and example
          gives text that parses, is unchanged by a second formatting, and
@@ -763,11 +782,12 @@ TOOLS
          that compile, and std.collections, are proved by Lean in the
          build when it is installed.
   ok     nv explain [code]                            unit test only
-         71 codes, short names such as type-mismatch. Each has a paragraph;
-         54 have a program with the error and the program put right, and
+         91 codes, short names such as type-mismatch. Each has a paragraph;
+         57 have a program with the error and the program put right, and
          both are compiled by ErrorCodeTest. An error raised with a message
          alone gets its code from the message (ErrorCodes.of); one that
-         matches no pattern is `other`.
+         matches no pattern is `other`, and no message of the elaborator
+         is (ErrorCodeCoverageTest).
   ok     nv guide                                     unit test only
          A reference of about 610 lines, opening with the commands that
          answer questions and what differs from other languages. GuideTest

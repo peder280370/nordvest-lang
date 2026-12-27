@@ -6,6 +6,19 @@ import nv.compiler.lexer.TokenKind
 import nv.compiler.lexer.TokenKind.*
 
 private val FN_MODIFIERS = setOf("pure", "static", "override")
+private val ORDER = setOf(BinaryOp.LT, BinaryOp.GT, BinaryOp.LEQ, BinaryOp.GEQ)
+
+/**
+ * Every annotation that can be written, with the names of the arguments it takes where those are
+ * few enough to hold it to (null: not checked here). `@gpu` and `@CLayout` are in the list because
+ * the elaborator has an error of its own for each, which says what to write.
+ */
+val ANNOTATIONS: Map<String, Set<String>?> = linkedMapOf(
+    "test" to setOf("description"), "derive" to null, "builder" to emptySet(), "newtype" to emptySet(), "lazy" to emptySet(),
+    "config" to null, "env" to null, "since" to emptySet(), "extern" to setOf("fn", "lib", "cxx"), "include" to setOf("define"),
+    "c" to emptySet(), "cpp" to emptySet(), "asm" to null, "bytes" to null, "if" to null, "else" to null,
+    "gpu" to null, "CLayout" to null,
+)
 
 /** The quantifiers as `nv fmt --ascii` writes them. */
 internal val QUANTIFIER_WORDS = mapOf(
@@ -253,7 +266,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         while (first > 0 && tokens[first - 1].kind != NEWLINE && tokens[first - 1].kind != INDENT && tokens[first - 1].kind != DEDENT) first--
         val clauseWords = setOf("requires", "ensures", "example")
         return when {
-            u.expected == "ident" && t.kind != IDENT && t.text.isNotEmpty() && t.text.all { it.isLetter() } ->
+            (u.expected == "ident" || (u.expected == "type" && tokens.getOrNull(i + 1)?.kind == COLON)) && t.kind != IDENT && t.text.isNotEmpty() && t.text.all { it.isLetter() } ->
                 ParseError.Idiom("reserved-word", "`${t.text}` is a word of the language and cannot be used as a name here; choose another name", e.span)
             u.expected == "class member" && t.kind == IDENT && t.text in clauseWords ->
                 ParseError.Idiom("contract-misplaced", "the body of a class takes `requires` (what its constructor needs of its arguments) and `invariant` " +
@@ -503,7 +516,32 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             }
             expect(RPAREN)
         }
-        return Annotation(spanFrom(start), name, args)
+        val span = spanFrom(start)
+        // An annotation nothing knows would do nothing and say nothing: a misspelt @test is a test that never runs.
+        if (name !in ANNOTATIONS) {
+            val near = ANNOTATIONS.keys.filter { it != "gpu" && it != "CLayout" }.minByOrNull { distance(it.lowercase(), name.lowercase()) }
+                ?.takeIf { distance(it.lowercase(), name.lowercase()) <= minOf(2, name.length - 1) }
+            errors += ParseError.Idiom("unknown-annotation", "there is no @$name" + (if (near != null) "; did you mean @$near?" else ".") +
+                " The annotations are " + ANNOTATIONS.keys.filter { it != "gpu" && it != "CLayout" }.joinToString(", ") { "@$it" },
+                span, near?.let { nv.compiler.Suggestion("write @$it", SourceSpan(start.start, start.start.let { s -> s.copy(col = s.col + 1 + name.length, offset = s.offset + 1 + name.length) }), "@$it") })
+        } else ANNOTATIONS[name]?.let { words ->
+            args.firstOrNull { it.name != null && it.name !in words }?.let { a ->
+                errors += ParseError.Idiom("unknown-annotation", "@$name has no argument '${a.name}'" +
+                    (if (words.isEmpty()) "" else "; it takes " + words.filter { it != "cxx" }.joinToString(" and ") { "`$it:`" }), a.span)
+            }
+        }
+        return Annotation(span, name, args)
+    }
+
+    /** Edit distance, for "did you mean". */
+    private fun distance(a: String, b: String): Int {
+        var row = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val next = IntArray(b.length + 1); next[0] = i
+            for (j in 1..b.length) next[j] = minOf(row[j] + 1, next[j - 1] + 1, row[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+            row = next
+        }
+        return row[b.length]
     }
 
     private fun parseAnnotationArg(): AnnotationArg {
@@ -1724,6 +1762,8 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseGuardLetStmt(): Stmt {
         val start = peek().span
         expect(GUARD)
+        // `guard cond else`, as Swift has it: here `guard` is for a value that may be missing.
+        if (!at(LET)) errors += ParseError.Idiom("syntax", "`guard` takes a value that may be missing, as in `guard let x = e else`; to leave early on a condition, write `if` with the `return` below it", peek().span)
         expect(LET)
         val name = expect(IDENT).text
         val typeAnn = if (at(COLON)) {
@@ -2398,6 +2438,12 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         }
         advance()
         val right = parseBitOrExpr()
+        // `0 ≤ i < n`, as it is written on paper: say what to write, and read the rest so that one error is all there is.
+        if (op in ORDER && (at(LT) || at(GT) || at(LEQ) || at(GEQ))) {
+            val second = advance()
+            parseBitOrExpr()
+            errors += ParseError.Idiom("chained-comparison", "a comparison is not chained: `a ≤ b < c` is written `a ≤ b ∧ b < c`, or `b ∈ [a, c[` when it says that b is in an interval", second.span)
+        }
         return BinaryExpr(spanFrom(start), op, left, right)
     }
 
@@ -2940,6 +2986,10 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         val start = peek().span
         expect(MATCH)
         val subject = parseExpr()
+        // Inside brackets the lines are not a block, so the arms below have nowhere to stand.
+        if (!at(NEWLINE) && !at(EOF) && pos > 0 && peek().span.start.line > tokens[pos - 1].span.end.line)
+            errors += ParseError.Idiom("syntax", "a `match` with its arms on the lines below cannot stand inside brackets, where lines are not a block: " +
+                "give its value a name first (`let v = match …`), or make it the body of a function", peek().span)
         expectNewline()
         expectIndent("match")
         val arms = mutableListOf<MatchArm>()
@@ -3009,6 +3059,12 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseInlineIfExpr(): Expr {
         val start = peek().span
         expect(IF)
+        // `if let x = e then a else b`: the binding form is a statement. Say what gives a value, and read on past the binding.
+        if (at(LET) && at(IDENT, 1) && at(ASSIGN, 2)) {
+            errors += ParseError.Idiom("syntax", "`if let` is a statement and gives no value: write `e ?? b` for the value or another, `e ?|> f(_) ?? b` to pass it through a function first, " +
+                "or `if let` with its branches as indented blocks", peek().span)
+            advance(); advance(); advance()
+        }
         val condition = parseExpr()
         expect(THEN)
         val thenExpr = parseExpr()

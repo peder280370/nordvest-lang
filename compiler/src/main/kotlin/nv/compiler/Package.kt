@@ -126,7 +126,8 @@ class Package(val root: File, val name: String, val version: String, val entry: 
         graphs?.let { (seen, g) -> if (seen == stamp(seen.map { File(it.first) })) return g }
         return resolve().also { g ->
             // Kept only when nothing is wrong: a problem may be mended in a file that is not watched here.
-            if (g.problems.isEmpty() && g.packages.values.all { it.problems.isEmpty() }) graphs = stamp(listOf(File(root, Lock.FILE)) + g.packages.values.map { it.file }) to g
+            val seen = stamp(listOf(File(root, Lock.FILE)) + g.packages.values.map { it.file })
+            if (g.problems.isEmpty() && g.packages.values.all { it.problems.isEmpty() } && seen.none { Packages.fresh(it.second) }) graphs = seen to g
         }
     }
     @Volatile private var graphs: Pair<List<Triple<String, Long, Long>>, Graph>? = null
@@ -281,9 +282,15 @@ object Packages {
         val stamp = file.lastModified(); val size = file.length()
         val pkg = parse(root, runCatching { file.readText() }.getOrDefault(""))
         // A problem may be about another file (an entry that is not there yet): one with problems is read again each time.
-        if (pkg.problems.isEmpty()) cache[key] = Read(stamp, size, pkg) else cache.remove(key)
+        if (pkg.problems.isEmpty() && !fresh(stamp)) cache[key] = Read(stamp, size, pkg) else cache.remove(key)
         return pkg
     }
+
+    /**
+     * A file written this recently may be written again before its time moves on, to the same
+     * length, and would then look unchanged: what is read from it is not kept.
+     */
+    internal fun fresh(modified: Long) = System.currentTimeMillis() - modified < 2000
 
     /** Where the repository [git] at [commit] is kept, in the per-user cache: the whole repository, as it was fetched. */
     fun checkout(git: String, commit: String): File =

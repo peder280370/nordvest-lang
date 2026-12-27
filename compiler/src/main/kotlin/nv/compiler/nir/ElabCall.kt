@@ -101,7 +101,7 @@ internal fun Elaborator.callFn(
         val x = expr(a, pt)
         val fitted = try { coerce(x, pt, a.span) } catch (e: ElabError) {
             if (e.message?.startsWith("type mismatch") != true || bound[i] == null) throw e
-            throw ElabError("${e.message} for parameter '${p.name}' of ${signature(f)}", e.span, e.file, e.code, e.expected, e.found)
+            throw ElabError("${e.message} for parameter '${p.name}' of ${signature(f)}", e.span, e.file, code = e.code, expected = e.expected, found = e.found)
         }
         adapt(copyIfStruct(fitted), p.ty)
     }
@@ -131,6 +131,8 @@ internal fun Elaborator.callMethodX(recv: X, name: String, args: List<X>, span: 
 
 internal fun Elaborator.construct(ci: ClassInfo, args: List<CallArg>, expected: Ty?, span: SourceSpan?, typeArgs: List<Ty>): X {
     checkVisible(ci.name, fileOf[ci], visibilityOf(ci), span)
+    // A type whose own line has a syntax error has no constructor either: that is the same error, not a second one.
+    if (ctors[ci] == null && damaged[fileOf[ci]]?.contains(ci.decl?.span?.start?.line) == true) err(FOLLOWS_FROM_AN_ERROR, span)
     val ctor = ctors[ci] ?: err("'${ci.name}' cannot be constructed: it is ${if (ci.kind == ClassKind.INTERFACE) "an interface" else "a sealed class; construct one of its variants"}", span)
     var exp = expected
     // A variant built where its sealed parent is expected takes the parent's type arguments.

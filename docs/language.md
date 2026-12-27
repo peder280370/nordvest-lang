@@ -965,7 +965,7 @@ The same holds for the other clauses, all checked while the program runs and lef
 
 #### Pure functions
 
-`pure fn` declares a function that has no effect outside what it is given. It does not read input or write output, does not read a global that can change or assign one, does not start tasks or use channels, has no `unsafe`, `@c` or `@asm`, and calls only pure things. It may change objects it created or was passed, `self` included: purity here is about the world, not about its arguments.
+`pure fn` declares a function that has no effect outside what it is given. It does not read input or write output, does not read a global that can change or assign one, does not start tasks or use channels, has no `unsafe`, `@c` or `@asm`, and calls only pure things. It may change objects it created or was passed, `self` included: purity here is about the world, not about its arguments. A top-level `let` of a number, a string, a record or an enum is a constant and may be read; so may one that holds an array of those, a table, as long as the program only reads it in place (`T[i]`, `T.length`, `x ∈ T`, `for x in T`). An array that is passed on, held by a `var`, a field or a lambda, or written to can change, and reading it is the error `not-pure`.
 
 ```
 pure fn total(xs: [int]) → int
@@ -1887,6 +1887,8 @@ A vector is a local value or a parameter. It cannot be stored in an array, a fie
 ---
 
 ## 17. Annotations and Metaprogramming
+
+The annotations are those of this chapter and of chapter 14. A program cannot declare one, and an annotation the compiler does not know is the error `unknown-annotation`.
 
 ### 17.1 @derive
 

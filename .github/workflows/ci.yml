@@ -36,7 +36,7 @@ jobs:
         run: ./gradlew :tools:fatJar
 
       - name: Smoke-test nv CLI
-        run: java -jar tools/build/libs/nv.jar version
+        run: java -jar tools/build/libs/nv.jar version && clang --version
 
       # What a user installs: the archive unpacked elsewhere, reached through a symbolic link.
       - name: Release archive, installed and run outside the checkout

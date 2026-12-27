@@ -280,4 +280,30 @@ class DiagnosticsTest : NvCompilerTestBase() {
         one("there is no @CLayout", "@CLayout\nstruct Vec3(x: float, y: float, z: float)\n" + body("print(Vec3(1.0, 2.0, 3.0).x)"))
         one("there is no @CLayout", "@CLayout\nclass Vec3(x: float, y: float, z: float)\n" + body("print(Vec3(1.0, 2.0, 3.0).x)"))
     }
+
+    @Test fun `an annotation nothing knows is an error that names the nearest`() {
+        one("there is no @tset; did you mean @test?", "@tset\nfn adds()\n    assert 1 + 1 == 2\n" + body("print(1)"))
+        one("there is no @Wibble.", "@Wibble\nstruct P(x: float)\n" + body("print(P(1.0).x)"))
+        one("@extern has no argument 'fm'; it takes `fn:` and `lib:`", "@extern(fm: \"cos\")\nfn cosine(x: float) → float\n" + body("print(cosine(0.0))"))
+        val e = (nv.compiler.Compiler.compile("@Test\nfn adds()\n    assert 1 + 1 == 2\n" + body("print(1)"), "t.nv") as nv.compiler.CompileResult.Failure).errors.single()
+        assertEquals("unknown-annotation", e.code)
+        assertEquals("@test", e.fixes.single().edits.single().text)
+    }
+
+    @Test fun `a chained comparison`() = one("a comparison is not chained", body("let i = 3", "print(0 ≤ i < 5)"))
+
+    @Test fun `a reserved word as a field name is one error, and constructing the type is not a second`() =
+        one("`by` is a word of the language", "struct Scale(by: float, k: float)\n" + body("print(Scale(1.0, 2.0).k)"))
+
+    @Test fun `a match with arms on lines of their own inside brackets`() {
+        val errors = compileErrors("fn f(n: int) → int\n    → n\nfn main()\n    let k = 2\n    print(f(match k\n        0: → 1\n        _: → 2\n    ))\n")
+        assertTrue(errors.first().contains("cannot stand inside brackets"), errors.toString())
+    }
+
+    @Test fun `if let as a value`() = one("`if let` is a statement and gives no value", "fn g() → int?\n    → 3\n" + body("let v = if let x = g() then x else 0", "print(v)"))
+
+    @Test fun `guard on a condition`() {
+        val errors = compileErrors("fn half(n: int) → int\n    guard n > 0 else\n        → 0\n    → n\n" + body("print(half(2))"))
+        assertTrue(errors.first().contains("`guard` takes a value that may be missing"), errors.toString())
+    }
 }

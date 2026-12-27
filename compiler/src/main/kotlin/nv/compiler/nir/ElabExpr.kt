@@ -162,7 +162,7 @@ private fun Elaborator.ident(e: IdentExpr, expected: Ty?): X {
     globals[name]?.let { return XGlobal(it) }
     fns[name]?.let { recordUse(e.span, name, it); return fnRef(it, e.span) }
     enumCases[name]?.let { list ->
-        if (list.size > 1) err("'$name' is a case of ${list.joinToString(" and ") { it.name }}; write the enum name in front", e.span)
+        if (list.size > 1) throw ElabError("'$name' is a case of ${list.joinToString(" and ") { it.name }}; write the enum name in front", e.span, code = "ambiguous-name")
         return XInt(list[0].cases.indexOf(name).toLong(), TEnum(list[0]))
     }
     classes[name]?.let { ci ->
@@ -847,7 +847,7 @@ private fun Elaborator.quantifier(e: QuantifierExpr, expected: Ty?): X {
             val v = when (last) { is ExprStmt -> expr(last.expr, null); is ReturnStmt -> expr(last.value ?: err("the body needs a value", last.span), null); else -> err("the last line of a quantifier body must be an expression", last.span) }
             XBlock(pre, v)
         }
-        is BareIterableBody -> err("unreachable", e.span)
+        is BareIterableBody -> err("internal: a quantifier's body was reached without what it ranges over", e.span)
     }
     (e.iterable as? ParExpr)?.takeIf { it.gpu }?.let { return gpuReduce(e, it) { value() } }
     (e.iterable as? ParExpr)?.let { par ->

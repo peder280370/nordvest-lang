@@ -177,8 +177,8 @@ internal fun Elaborator.cBlock(lines: List<String>, cpp: Boolean, span: SourceSp
                 params += "void **nv_p_$name"
                 prologue.append("    struct { $c *ptr; int64_t length; } $name = { ($c *)nv_array_raw(*nv_p_$name), nv_array_len(*nv_p_$name) }; (void)$name;\n")
             }
-            else -> err("'$name' is a '${v.ty.zonk().show()}', which a ${if (cpp) "@cpp" else "@c"} block cannot use: " +
-                "it takes int, float, bool, char, str, ptr<T>, [int] and [float]", span)
+            else -> throw ElabError("'$name' is a '${v.ty.zonk().show()}', which a ${if (cpp) "@cpp" else "@c"} block cannot use: " +
+                "it takes int, float, bool, char, str, ptr<T>, [int] and [float]", span, code = "c-block")
         }
         val copy = Var(fresh("\$c.$name"), v.ty, true)
         out += SLet(copy, readVar(v))

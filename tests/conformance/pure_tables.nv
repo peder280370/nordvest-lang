@@ -1,0 +1,41 @@
+// A top-level `let` that holds an array is a constant, a table, when the program only
+// reads it in place: a pure function may then read it. No word marks it; passing the
+// array on, or giving it to a `var`, makes it an ordinary array again (PureFunctionTest).
+
+let BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13]
+let EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1]
+let GRID = [[1, 2, 3], [4, 5, 6]]
+let NAMES = ["none", "fixed", "dynamic"]
+let LIMIT = 9
+
+pure fn lengthOf(code: int, bits: int) → int
+    requires code ∈ [0, BASE.length[
+    → BASE[code] + (if EXTRA[code] > 0 then bits else 0)
+
+pure fn cell(row: int, column: int) → int
+    let cells = GRID[row]
+    → cells[column] + GRID[row][column]
+
+pure fn known(n: int) → bool
+    → n ∈ BASE ∧ n ≤ LIMIT
+
+pure fn total() → int
+    var s = 0
+    for row in GRID
+        for v in row
+            s += v
+    → s + ∑ b ∈ BASE: b
+
+pure fn kind(i: int) → str
+    → NAMES.get(i) ?? "reserved"
+
+fn main()
+    println(lengthOf(2, 1))
+    println(lengthOf(9, 1))
+    println(cell(1, 2))
+    println(known(7))
+    println(known(12))
+    println(total())
+    println(kind(1))
+    println(kind(3))
+    println([lengthOf(c, 0) for c in [0, 3[])

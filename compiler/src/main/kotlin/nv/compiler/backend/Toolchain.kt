@@ -46,6 +46,7 @@ object Toolchain {
     val runtimeFingerprint: String by lazy {
         val md = MessageDigest.getInstance("SHA-256")
         RUNTIME_FILES.forEach { md.update(it.toByteArray()); md.update(resource(it)) }
+        md.update(RUNTIME_FLAGS.joinToString(" ").toByteArray())
         md.digest().joinToString("") { "%02x".format(it) }.take(16)
     }
 
@@ -83,6 +84,22 @@ object Toolchain {
         return LinkResult(ok, out)
     }
 
+    private val isElf get() = !isMac && !isWindows
+
+    /**
+     * A program carries the runtime functions it can reach and no others: the linker drops the rest
+     * ([UNREACHED]). Mach-O does that by symbol; ELF by section, so there each function and each
+     * datum of the runtime gets a section of its own.
+     */
+    private val RUNTIME_FLAGS: List<String> get() = listOf("-std=c11", "-O2") + (if (isElf) listOf("-ffunction-sections", "-fdata-sections") else emptyList())
+
+    /**
+     * What tells the linker to leave out what nothing reaches. Not in a build for the debugger, which
+     * calls runtime functions that the program itself never does (`nv_debug_describe`), and not on
+     * Windows, where nothing has been linked (PLAN.txt D30).
+     */
+    private val UNREACHED: List<String> get() = when { isMac -> listOf("-Wl,-dead_strip"); isElf -> listOf("-ffunction-sections", "-Wl,--gc-sections"); else -> emptyList() }
+
     /** Object files of the runtime, building them if this runtime version has not been built here. */
     @Synchronized
     fun runtimeObjects(): Pair<List<File>, String?> {
@@ -97,7 +114,7 @@ object Toolchain {
         try {
             RUNTIME_FILES.forEach { File(tmp, it).writeBytes(resource(it)) }
             for (s in sources) {
-                val r = run(listOf(cc, "-std=c11", "-O2", "-c", s, "-o", s.removeSuffix(".c") + ".o"), tmp)
+                val r = run(listOf(cc) + RUNTIME_FLAGS + listOf("-c", s, "-o", s.removeSuffix(".c") + ".o"), tmp)
                 if (!r.ok) return emptyList<File>() to "building the runtime failed ($s):\n${r.output}"
             }
             if (isMac) {
@@ -211,7 +228,7 @@ object Toolchain {
         val cmd = buildList {
             add(cc)
             add(if (optimize) "-O2" else "-O0")
-            if (debug) add("-g")
+            if (debug) add("-g") else addAll(UNREACHED)
             add("-Wno-override-module")
             add("-o"); add(binFile.absolutePath)
             modules.forEach { add(it.absolutePath) }

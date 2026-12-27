@@ -40,6 +40,9 @@ a different result.
 | `async`, `await` | Nothing: a call returns when it is done. `spawn f()` runs one alongside |
 | `"{}"` or `"a{2}"` as text | `{` in a string starts an interpolation. Write `\{`, or a raw string `r"…"` |
 | `x++` | `x += 1` |
+| `0 <= i < n` | `0 ≤ i ∧ i < n`, or `i ∈ [0, n[`. A comparison is not chained |
+| `guard cond else` | `guard let x = e else` only; on a condition, `if` with the `return` below it |
+| `@Test`, `@Override`, an annotation of your own | Only the annotations of the language exist, in lower case: an unknown one is an error |
 | `elif` | `else if` |
 | `this` | `self`, and inside a class a bare field or method name is enough |
 | `try` / `catch` / `finally` | There is none. A function returns `Result<T>` (or is declared `throws E`); `match` handles both outcomes, `?` passes an error up, `defer` runs on the way out |

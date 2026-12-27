@@ -313,11 +313,10 @@ M11 Library, second tier
       html       parse to a tree, query by selector, serialise
       xml        a document tree, and a reader and writer of events
 
-    Need runtime C (portable, no system headers). The runtime's object
-    files are linked whole into every program (about 160 KB today), so
-    before tables and codecs of this size go in, link the runtime as an
-    archive of one object per module, or with unused sections removed,
-    so that a program pays only for what it calls:
+    Need runtime C (portable, no system headers). Since 2026-12-27 the
+    linker leaves out the runtime functions a program does not reach
+    (a program that prints a line went from 198 KB to 52 KB), so
+    tables and codecs of this size cost only the programs that use them:
       bignum     BigInt and Decimal with rounding modes
       unicode    normalisation, graphemes, categories, case folding; needs
                  the Unicode tables (ADR-002 sets the policy)
@@ -412,7 +411,7 @@ M12 Projects and packages
        nested or less direct than what it says, and for each decide
        whether the language or the library should change. The
        candidates noted were D23; the errors and gaps met on the
-       way are section 7. DONE 2026-12-26: D23 and D28 are what was
+       way are sections 7 and 8. DONE 2026-12-26: D23 and D28 are what was
        decided, and the three packages are rewritten with them.
 
 M13 Compiled packages
@@ -1166,95 +1165,24 @@ D30 Windows. DEFERRED 2026-12-27. Windows is a later addition, not
 7. OPEN FINDINGS
 --------------------------------------------------------------------------------
 
-Errors and deficiencies that were found and not fixed at once. Each says how
-it was found. An entry leaves this list when it is fixed (and IMPL.txt says
-so) or becomes a decision in section 6.
+None, on 2026-12-27.
 
-Found 2026-12-20, writing the packages flate, pdf and pdftext outside this
-repository:
+An error or deficiency that is found and not fixed at once is written here,
+with how it was found. This list is work that is waiting, so it is kept
+short: when a step is finished each entry is fixed (and IMPL.txt says so),
+becomes a decision in section 6, or moves to section 8 with the reason it is
+not being done. Numbers go on from F49.
 
-F1  A `pure fn` cannot read a top-level `let`, even one that holds
-    numbers: "reads the global 'X', which can change". A `let` of a
-    number or a string cannot change and should be readable. A `let` of
-    an array can have its elements changed, so it needs a decision:
-    refuse writes to the elements of a top-level `let` array, or a
-    `const` form. Until then a table (the length codes of DEFLATE) keeps
-    its users from being pure, and so from `nv prove`.
-F4  A function that shifts bits is skipped by `nv prove` (M10). The
-    proofs of flate and pdf sit on arithmetic alone; nothing about
-    inflate itself is proved.
-F5  A name declared in a class hides a top-level function of that name
-    in the class's methods, whatever its parameters: a method
-    `textOf(code)` made a call to the imported `textOf(content, fonts)`
-    a missing-argument error against the wrong signature. The message
-    should name the top-level function as the other candidate.
-F6  `then` is reserved, so a method cannot be called `then`
-    (`a.then(b)`). The error is clear. Consider allowing reserved words
-    after a `.`, as member names.
-F7  `xs.pop()` on an empty array panics and there is no form that
-    gives `T?`; `xs.pop() ?? d` is refused, rightly. Proposed: say so
-    in the doc comment's `panics:` and add a form that gives nil.
-F13 `nv fmt` changes more of a hand-written file than it should. It
-    removes the empty line between a class's first line and its first
-    member and between members' groups; it puts a wrapped array literal
-    back on one line however long (250 columns for a table of 32
-    numbers); and it sets every comment after code two spaces from the
-    code, undoing a column of them. None loses anything, but together
-    they are why the three packages are not kept formatted. Decide what
-    the formatter keeps of the writer's layout: empty lines inside a
-    body, a line break inside brackets, aligned comments.
-F14 The pdf package reads simple fonts as WinAnsiEncoding whatever
-    they say: with MacRomanEncoding or a `Differences` array, accented
-    letters and ligatures are wrong characters (Czech, Polish and
-    Slovak licence texts on this machine). Fonts of two-byte codes
-    without a ToUnicode map give nothing (Japanese, Korean). Listed in
-    the package's README; here because the package is this plan's test
-    of M12.
 
-Found 2026-12-21, writing the test programs of the experiments in D24:
+8. KNOWN LIMITS, NOT PENDING
+--------------------------------------------------------------------------------
 
-F17 A loop that calls a function, even a small pure one of the same
-    file, keeps its bounds checks (`hoistPlan` rules out a loop that
-    calls anything) and is not vectorised: 1.35 ns for a pixel where
-    the arithmetic is three multiplications. It matters more to fast
-    code than anything about packages.
-F18 `nv build --release --contracts own` has no checks: there is no
-    build that is optimised and keeps `requires`. A compiled package
-    no longer needs it (its code is optimised by the program's
-    Clang); a program may still want it.
+What was found and is not going to be mended for its own sake. Nothing here
+waits for anyone. An entry is taken up with the milestone it belongs to, or
+when a program needs it, and each says which. The numbers are those the
+entries had as findings, since other documents name them.
 
-Found 2026-12-26, implementing D23 and D28 and rewriting the packages with
-them:
-
-F22 A function that yields is an LLVM coroutine, and the IR ends it with
-    the two-argument `llvm.coro.end` of LLVM 15 to 17, which a newer
-    LLVM upgrades as it reads. Run with Apple Clang 21 and, in CI on
-    2026-12-26, with the Clang of ubuntu-latest (x86_64; 141 of 141,
-    its version not recorded). Not run on Linux arm64, and no Clang
-    known to be between 15 and 17 has compiled it. CI should print
-    `clang --version`.
-F23 A function that yields cannot have `requires` or `ensures` ("a
-    generator cannot have requires or ensures clauses"). `File.chunks`
-    in std.io is therefore a checked function that returns the
-    sequence of a private one. A `requires` could be checked at the
-    call, before the first element.
-F24 A comprehension has no model in Lean, so `nv prove` skips a
-    function that is rewritten with one: `setRemove` in
-    std.collections stays a loop for that reason. The same holds for
-    the methods of a sequence and for `?|>`.
-F25 `by` is reserved (delegation), so a field cannot be called `by`.
-    The error says so, but a second one follows it: "'Scale' cannot be
-    constructed: it is a sealed class".
-F26 A filter does not end an endless sequence: `for (i, n) in
-    naturals().enumerate() if i < 3` never returns, where `take(3)` or
-    `takeWhile` was meant. Written so in examples/iterators.nv at
-    first. `nv guide` now says it; a `for … while cond` form is the
-    construct that would say it in the loop, and is not proposed.
-F27 A sequence over a file (`fileLines`, `File.lines`) that is left
-    before its end keeps the file open until the program ends: nothing
-    runs when a sequence is dropped. Said in the doc comment.
-
-Found 2026-12-26, implementing M8:
+With M8 (GPU), when the next program that computes on the device is written:
 
 F28 Apple's Metal compiler dies (its service is interrupted) on a loop of
     whole numbers that it can replace by a closed form needing more than
@@ -1275,19 +1203,6 @@ F31 A kernel that runs for seconds can be stopped by the system; the
 F32 A kernel in a compiled package (`nv pkg dist`) has not been tried:
     the kernel unit travels in the .ll of the program, and code/any.ll
     of a package would have to carry its own.
-
-Found 2026-12-26, writing ../nordvest-projects/tracer (a path tracer whose
-kernel is a `gpu` expression):
-
-F33 `if let (w, h) = pair()` is a syntax error ("expected a name"): a
-    nullable tuple cannot be taken apart where it is tested.
-F34 MENDED 2026-12-26. A function gives one value, and a kernel had no
-    tuples or structs, so "which shape, and how far" was two functions
-    and the nearer one was worked out twice. A struct of numbers, bools
-    and such structs is now a value in a kernel (gpu_structs). Still
-    not: a vector as a field (no struct has one anywhere), a struct
-    taken from outside the kernel, a struct as the element of a Buffer,
-    and a tuple.
 F35 A SIMD vector cannot be an element of an array, so a function cannot
     give `[f64x4]`: what fills a Buffer<f32x4> writes into it instead.
 F36 `int` in a kernel has 64 bits, which a graphics processor computes
@@ -1297,20 +1212,8 @@ F37 `sin`, `cos` and `pow` differ in the last digit between Metal and the
     C library, so a chaotic computation (a path tracer) gives pictures
     that look alike but are not the same bytes on the device and with
     NV_GPU=off. The arithmetic itself is the same on both.
-F38 std.hash has `crc32(s: str)` and nothing for bytes: tracer's PNG
-    writer has a CRC-32 of its own. `assertTrue` takes no message.
-F40 A `match` whose arms are on lines of their own cannot be an
-    argument: inside brackets the lines are not a block, and the error
-    is "unexpected `0`; expected the end of the line" at each arm. It
-    could say to give the match a name or a function.
 F39 A kernel cannot capture a vector (`f64x4`) of the enclosing function;
     tracer passes its camera as a Buffer of eight rows.
-F41 `if let x = e then a else b` is not an expression: the error is
-    "unexpected `let`; expected an expression". It could say to write
-    the `if let` as a statement, or `e ?|> f(_) ?? b`.
-F42 A struct whose body has an error is afterwards reported, where it is
-    constructed, as "cannot be constructed: it is a sealed class", which
-    it is not. The first error is right; the ones that follow mislead.
 F43 A kernel pays for `÷` and `%` on `int` (64 bits, F36): taking a
     leaf's "first and count" apart with them made tracer's walk of its
     tree a third slower on the device than doing it in floats. Nothing
@@ -1319,14 +1222,80 @@ F44 Structs in kernels (F34) have no vector fields, because no struct
     has: "the point, and which shape" is still two values. A struct may
     not come into a kernel from outside, nor be a Buffer's element.
 
-Found 2026-12-27, parking @extern(cxx:) and @CLayout (D29):
+With M9 (tooling):
 
-F45 An annotation the compiler does not know is accepted in silence, on
-    a declaration (`@Wibble struct P(…)`) and as an argument
-    (`@extern(wibble: "x")`): that is how the two of D29 went unnoticed.
-    A misspelt `@derive` or `@test` does nothing and says nothing. It
-    should be an error that names the nearest annotation.
+F13 `nv fmt` changes more of a hand-written file than it should. It
+    removes the empty line between a class's first line and its first
+    member and between members' groups; it puts a wrapped array literal
+    back on one line however long (250 columns for a table of 32
+    numbers); and it sets every comment after code two spaces from the
+    code, undoing a column of them. None loses anything, but together
+    they are why the three packages are not kept formatted. Decide what
+    the formatter keeps of the writer's layout: empty lines inside a
+    body, a line break inside brackets, aligned comments.
 
+With M10 (proofs):
+
+F4  A function that shifts bits is skipped by `nv prove` (M10). The
+    proofs of flate and pdf sit on arithmetic alone; nothing about
+    inflate itself is proved.
+F24 A comprehension has no model in Lean, so `nv prove` skips a
+    function that is rewritten with one: `setRemove` in
+    std.collections stays a loop for that reason. The same holds for
+    the methods of a sequence and for `?|>`.
+
+With M11 (the library), as each module is written or touched:
+
+F7  `xs.pop()` on an empty array panics and there is no form that
+    gives `T?`; `xs.pop() ?? d` is refused, rightly. Proposed: say so
+    in the doc comment's `panics:` and add a form that gives nil.
+F38 std.hash has `crc32(s: str)` and nothing for bytes: tracer's PNG
+    writer has a CRC-32 of its own. `assertTrue` takes no message.
+
+Not planned. Each works as said, and the reason it stays is given:
+
+F6  `then` is reserved, so a method cannot be called `then`
+    (`a.then(b)`). The error is clear. Consider allowing reserved words
+    after a `.`, as member names.
+    Stays: one rule for reserved words is worth more than these names.
+F17 A loop that calls a function, even a small pure one of the same
+    file, keeps its bounds checks (`hoistPlan` rules out a loop that
+    calls anything) and is not vectorised: 1.35 ns for a pixel where
+    the arithmetic is three multiplications. It matters more to fast
+    code than anything about packages.
+    Stays until a benchmark needs it: the fix is inlining before
+    `hoistPlan`, a pass of its own, and the 19 benchmarks are at 1.02
+    times C without it.
+F18 `nv build --release --contracts own` has no checks: there is no
+    build that is optimised and keeps `requires`. A compiled package
+    no longer needs it (its code is optimised by the program's
+    Clang); a program may still want it.
+    Stays: nobody has asked for the build.
+F22 A function that yields is an LLVM coroutine, and the IR ends it with
+    the two-argument `llvm.coro.end` of LLVM 15 to 17, which a newer
+    LLVM upgrades as it reads. Run with Apple Clang 21 and in CI with the
+    Clang of ubuntu-latest (x86_64), whose version the job now prints.
+    Not run on Linux arm64, and no Clang known to be between 15 and 17
+    has compiled it. Taken up when a Clang refuses it.
+F23 A function that yields cannot have `requires` or `ensures` ("a
+    generator cannot have requires or ensures clauses"). `File.chunks`
+    in std.io is therefore a checked function that returns the
+    sequence of a private one. A `requires` could be checked at the
+    call, before the first element.
+    Stays: the workaround is two lines and is in the table of CLAUDE.md.
+F26 A filter does not end an endless sequence: `for (i, n) in
+    naturals().enumerate() if i < 3` never returns, where `take(3)` or
+    `takeWhile` was meant. Written so in examples/iterators.nv at
+    first. `nv guide` now says it; a `for … while cond` form is the
+    construct that would say it in the loop, and is not proposed.
+F27 A sequence over a file (`fileLines`, `File.lines`) that is left
+    before its end keeps the file open until the program ends: nothing
+    runs when a sequence is dropped. Said in the doc comment.
+    Stays: it needs something to run when a sequence is dropped, which
+    the collector does not give (D13).
+F33 `if let (w, h) = pair()` is a syntax error ("expected a name"): a
+    nullable tuple cannot be taken apart where it is tested.
+    Stays: `if let p = pair()` and `let (w, h) = p` below it.
 F46 In an `@c` block a variable of the program is a macro, so a C
     struct with a field of the same name (`struct { double x; } c = { x }`
     beside `let x`) fails in Clang with nine errors about `(*nv_p_x)`,
@@ -1334,17 +1303,35 @@ F46 In an `@c` block a variable of the program is a macro, so a C
     no-c-layout at first; `nv explain no-c-layout` now says to choose
     other names. The compiler could refuse `.name` and a declaration of
     `name` in the block's text itself.
+    Stays: it needs the compiler to read the C of the block.
+F48 A comparison is not chained: `0 ≤ i < n` is the error
+    chained-comparison, which says to write `0 ≤ i ∧ i < n` or
+    `i ∈ [0, n[`. Written so in a `requires` of tests/conformance on
+    2026-12-27. Allowing it, as mathematics does, is a candidate for D7
+    and a change to the language: not without a proposal.
+F49 `guard` takes only `let`: `guard cond else` (Swift) is an error that
+    says to write `if` with the `return` below it. Written so in an
+    `nv explain` entry on 2026-12-27. Stays: `if` says it.
 
-F47 78 of the messages the elaborator raises have no error code: no
-    pattern of `ErrorCodes.byMessage` knows them, so they are `other`,
-    which `nv explain` says nothing about and a tool cannot match on
-    (a `yield` outside a sequence, a pattern with the wrong number of
-    fields, `old(…)` in a lambda, the `@asm` and `par` refusals, …).
-    `ErrorCodeCoverageTest` lists them and holds the number, so that it
-    only goes down. Each needs a name and an explanation, and the name
-    is then best given where the error is raised (`code =`) and not by
-    a pattern over its wording: a choice of some thirty names, which is
-    the language's vocabulary and so the user's to approve.
+The pdf package's limits (fonts that are not WinAnsiEncoding, two-byte
+codes) are in that package's README and no longer here (they were F14).
+
+
+Fixed on 2026-12-27, so that the library (M11) starts from an empty list:
+F1 (a top-level `let` array that the program only reads is a constant, a
+table, and a pure function may read it: pure_tables; numbers and strings
+already were), F25 and F42 (a type whose line has a syntax error is one
+error, not a second where it is constructed; `by:` as a field is
+reserved-word), F40 and F41 (messages that say what to write), F45 (an
+unknown annotation, or an unknown argument of @extern, @include or @test,
+is the error unknown-annotation, with the nearest name as a fix), F47 (every
+message of the elaborator has a code: 18 new ones, the rest under codes
+there were; ErrorCodeCoverageTest holds the number at 0), and F5, which
+was found mended. Also: the runtime is no longer linked whole (M11's
+condition for bignum, unicode and archive; IMPL.txt, TOOLS); the package
+cache no longer keeps a file written in the last two seconds, which made
+PackageTest fail one run in some; CI prints `clang --version` (F22).
+F11 became D30, and F14 went to its package.
 
 Fixed on 2026-12-26 and listed in IMPL.txt: F2 (`pushAll`), F3 (a value and
 `nil` as arms join to `T?`), F15 (a quantifier in an interpolation), F19
