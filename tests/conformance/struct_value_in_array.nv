@@ -1,0 +1,48 @@
+// A struct is a value wherever it is: taking one out of an array, a field or a map copies it,
+// and changing a field of one in an array or an object changes it there.
+struct V(x: float, y: float)
+    fn grow(k: float)
+        x = x * k
+        y = y * k
+    fn len2() → float
+        → x * x + y * y
+
+
+struct Seg(a: V, b: V)
+
+
+class Body(pos: V, mass: float)
+
+var cursor = V(1.0, 1.0)
+
+fn main()
+    var xs = [V(1.0, 1.0), V(2.0, 2.0)]
+    let first = xs[0]
+    xs[0].y = 8.0
+    println("{first.y} {xs[0].y}")
+    xs[1].grow(3.0)
+    println(xs[1])
+    let ys = xs.filter(v → v.x > 0.0)
+    ys[0].x = -1.0
+    println("{xs[0].x} {ys[0].x}")
+    let body = Body(V(1.0, 1.0), 5.0)
+    let was = body.pos
+    body.pos.x = 7.0
+    body.pos.grow(2.0)
+    println("{was} {body.pos}")
+    var s = Seg(V(0.0, 0.0), V(1.0, 1.0))
+    let end = s.b
+    s.b.x += 4.0
+    println("{end.x} {s.b.x}")
+    cursor.x = 4.0
+    cursor.grow(0.5)
+    println(cursor)
+    var total = V(1.0, 0.0)
+    let twice = () → total.grow(2.0)
+    twice()
+    twice()
+    println(total.x)
+    let table = ["a": V(3.0, 4.0)]
+    var a = table["a"] ?? V(0.0, 0.0)
+    a.x = 0.0
+    println("{a.len2()} {table["a"]?.len2() ?? 0.0}")

@@ -303,6 +303,11 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         val lineKinds = (first until end).map { tokens[it].kind }
         val opener = lineKinds.firstOrNull { it != PUB && it != DOC_COMMENT }
         return when {
+            // `class Square(side: float) : Rect(side, side)`: the call of a superclass's constructor in other languages.
+            t.kind == LPAREN && kind(i - 1) == IDENT && opener in setOf(CLASS, STRUCT, RECORD) &&
+                (first until i - 1).any { kind(it) == COLON && kind(it - 1) in setOf(RPAREN, IDENT, GT) } ->
+                idiom("superclass-arguments", "a superclass is named without arguments: its constructor is given the parameters of this class that have the same names, " +
+                    "so write `class Square(w: float, h: float) : Rect` for a `class Rect(w: float, h: float)`")
             kind(i - 1) == QUEST && (i until end).any { tokens[it].kind == COLON } ->
                 idiom("no-ternary", "there is no `c ? a : b`; write `if c then a else b`")
             t.kind == DOT && (kind(i + 1) == DOT || kind(i - 1) == DOT) -> {

@@ -526,7 +526,12 @@ Rex
 2.0
 ```
 
-The parameters after the type's name are its constructor. A method that
+The parameters after the type's name are its constructor. A subclass names
+its superclass without arguments (`class Square(w: float, h: float) : Rect`):
+the superclass is given the parameters that have the names of its own. A
+struct is a value wherever it is: `let c = xs[0]` copies the element, and
+`xs[0].x = 1.0` changes it in the array. It costs nothing to pass or return
+one. A method that
 replaces one of a superclass needs `override fn`. `pub` exports a declaration
 from its file; without it the declaration is private to the file.
 

@@ -14,8 +14,11 @@ import nv.compiler.nir.*
  * the script asks the runtime to describe them.
  *
  * [node] appends a metadata node and returns its id; [fill] replaces one that was reserved.
+ *
+ * A struct in a variable is no object but its fields, one after another ([value]): a debugger
+ * shows those as it shows a C structure. In a field or an array it is an object like any other.
  */
-internal class DebugTypes(private val node: (String) -> Int, private val fill: (Int, String) -> Unit) {
+internal class DebugTypes(private val node: (String) -> Int, private val fill: (Int, String) -> Unit, private val isValue: (ClassInfo) -> Boolean) {
     private val cache = HashMap<String, Int>()
     private val basics = HashMap<String, Int>()
 
@@ -36,6 +39,35 @@ internal class DebugTypes(private val node: (String) -> Int, private val fill: (
 
     /** The type of a variable of type [ty], or null when a debugger cannot be shown one (no value). */
     fun of(ty: Ty): Int? = if (ty.zonk().repr() == "void") null else type(ty.zonk())
+
+    /** The struct a variable of type [ty] holds as a value, if it does. */
+    private fun valueStruct(ty: Ty): TClass? = (ty.zonk().head() as? TClass)?.takeIf { isValue(it.info) }
+
+    /** Bytes and alignment of a field of a struct that is a value, as LLVM lays the aggregate out. */
+    private fun extent(ty: Ty): Pair<Int, Int> {
+        val s = valueStruct(ty) ?: return if (ty.zonk().head() == TBool) 1 to 1 else 8 to 8
+        var at = 0; var align = 1
+        for (f in s.info.fields) { val (size, a) = extent(f.ty); at = (at + a - 1) / a * a + size; align = maxOf(align, a) }
+        return (at + align - 1) / align * align to align
+    }
+
+    /** The type of a variable that holds the struct [ty] itself: its fields where the aggregate has them. */
+    fun value(ty: Ty): Int {
+        val t = valueStruct(ty) ?: return type(ty.zonk())
+        val name = t.show()
+        cache["value $name"]?.let { return it }
+        val args = t.info.typeParams.zip(t.args).toMap()
+        var at = 0
+        val members = ArrayList<Int>()
+        for (f in t.info.fields) {
+            val fty = f.ty.zonk().subst(args)
+            val (size, a) = extent(fty)
+            at = (at + a - 1) / a * a
+            if (!f.name.startsWith("$")) members += node("!DIDerivedType(tag: DW_TAG_member, name: \"${str(f.name)}\", baseType: !${value(fty)}, size: ${size * 8}, offset: ${at * 8})")
+            at += size
+        }
+        return node("!DICompositeType(tag: DW_TAG_structure_type, name: \"${str(name)}\", size: ${extent(t).first * 8}, elements: !${node(list(members))})").also { cache["value $name"] = it }
+    }
 
     /**
      * A field, array element or tuple item occupies a 64-bit word whatever its type. The same

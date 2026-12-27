@@ -1,0 +1,16 @@
+struct Vec2(x: float, y: float)
+
+fn add(a: Vec2, b: Vec2) → Vec2
+    → Vec2(a.x + b.x, a.y + b.y)
+
+fn scale(a: Vec2, k: float) → Vec2
+    → Vec2(a.x * k, a.y * k)
+
+fn main()
+    var p = Vec2(0.0, 0.0)
+    let v = Vec2(1.0, 0.5)
+    for i in [0, 50000000[
+        p = add(p, scale(v, 0.001))
+        if p.x > 100.0
+            p = Vec2(0.0, p.y)
+    println("{p.x:.3} {p.y:.3}")

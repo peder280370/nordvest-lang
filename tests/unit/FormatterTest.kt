@@ -208,4 +208,10 @@ class FormatterTest {
         val twice = Formatter().format(file2)
         assertEquals(once, twice, "Formatter should be idempotent on function declarations")
     }
+
+    @Test fun `a return without a value stays a return`() {
+        // `→` alone is an error (arrow-without-value), so the formatter may not write it.
+        val src = "fn first(xs: [int])\n    guard let x = xs.first() else\n        return\n    print(x)\n"
+        assertEquals(src, format(src))
+    }
 }

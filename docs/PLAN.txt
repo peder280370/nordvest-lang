@@ -1196,6 +1196,27 @@ D31 Checkouts in place of releases: nv.local. DECIDED 2026-12-27.
     package that its release did not, and that one is fetched and
     locked, or the build with the checkout could not find it.
 
+D32 A struct is a value in the generated code. DECIDED 2026-12-27
+    (ADR-008). In a local, a parameter and a result a struct is its
+    fields, in registers; in an array, a field of an object, a map, a
+    captured variable, a global or a generic value it is a box, the heap
+    object it was, and a box is never changed: to change a field of a
+    struct in an array the struct is taken out, changed and put back.
+    A method of a struct is given the address of the struct it is
+    called on. Found by measuring: structs were objects that were
+    copied at every binding, 19 times slower than C on a program that
+    adds vectors, and nothing in tests/performance used one. Only the
+    emitter knows the two forms; the NIR is as it was. Package.ABI is 3.
+    The same pass (all measured in tests/performance, which gained
+    struct_vectors, lambda_pipeline, interface_calls and generic_stack):
+    `÷` and `%` on int, `push` and `pop` are emitted in place; a lambda
+    written at the call of map, filter, reduce, forEach, any, all or
+    count is a loop; a call through an interface tests for the few
+    types the program has before it looks the method up; a generic
+    `T?` of a number has no box when taken apart at once; an array of
+    numbers is not scanned by the collector; the runtime writes an int
+    without printf and a map keeps each key's hash.
+
 7. OPEN FINDINGS
 --------------------------------------------------------------------------------
 
@@ -1205,7 +1226,7 @@ An error or deficiency that is found and not fixed at once is written here,
 with how it was found. This list is work that is waiting, so it is kept
 short: when a step is finished each entry is fixed (and IMPL.txt says so),
 becomes a decision in section 6, or moves to section 8 with the reason it is
-not being done. Numbers go on from F49.
+not being done. Numbers go on from F52.
 
 
 8. KNOWN LIMITS, NOT PENDING
@@ -1285,6 +1306,27 @@ F7  `xs.pop()` on an empty array panics and there is no form that
     in the doc comment's `panics:` and add a form that gives nil.
 F38 std.hash has `crc32(s: str)` and nothing for bytes: tracer's PNG
     writer has a CRC-32 of its own. `assertTrue` takes no message.
+
+With the program that needs it (performance; each was measured on
+2026-12-27 and left, and the reason is given):
+
+F50 An array of structs is an array of boxes (ADR-008): `[Vec2]` holds a
+    pointer for each element, and `xs[i].x = 5.0` makes a new box where
+    a C array has one store. The fields in the array itself need arrays
+    whose elements are more than a word, and some eighty functions of
+    the runtime read and write words. It is also the last 7% between
+    nbody and C. A loop that changes several fields of each element
+    should take the struct out, change it and store it back: one box.
+F51 A chain of map and filter builds an array at each step
+    (lambda_pipeline: 1.7 times C, which does the same and vectorises
+    it). `xs.lazy()` builds none but calls a closure for each element.
+    Joining the steps of a chain into one loop is not done.
+F52 A string interpolation makes a string for each part and one for
+    each join; `m[k] = (m[k] ?? 0) + 1` hashes the key twice; a string
+    does not keep its hash. word_frequency is at 0.88 times C without
+    them. generic_stack is 9 times a C loop that Clang vectorises:
+    an array's length is in memory, so each push waits for the store
+    of the one before.
 
 Not planned. Each works as said, and the reason it stays is given:
 

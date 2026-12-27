@@ -17,6 +17,8 @@ const NvType nv_type_closure = { "Closure", NULL, NV_T_BUILTIN, 0, NULL, NULL, N
 const NvType nv_type_cell    = { "Cell",    NULL, NV_T_BUILTIN, 0, NULL, NULL, NULL, 0, NULL };
 
 const NvDesc nv_desc_int    = { NV_INT,    NULL, 0 };
+/* A word of a type the compiler did not know: an int to everything that reads the tag, but it may be a reference. */
+const NvDesc nv_desc_word   = { NV_INT,    NULL, 0 };
 const NvDesc nv_desc_float  = { NV_FLOAT,  NULL, 0 };
 const NvDesc nv_desc_bool   = { NV_BOOL,   NULL, 0 };
 const NvDesc nv_desc_unit   = { NV_UNIT,   NULL, 0 };
@@ -127,7 +129,15 @@ int64_t nv_str_len(NvStr *s) {            /* length in Unicode code points */
     for (int64_t i = 0; i < s->len; i++) if (((unsigned char)s->data[i] & 0xC0) != 0x80) n++;
     return n;
 }
-NvStr *nv_int_to_str(int64_t v) { char b[32]; int n = snprintf(b, sizeof b, "%" PRId64, v); return nv_str_new(b, n); }
+/* The digits of v, written backwards from end; gives where they start. printf costs several times this, and every interpolation of an int comes here. */
+static char *int_digits(char *end, int64_t v) {
+    char *p = end;
+    uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+    do { *--p = (char)('0' + u % 10); u /= 10; } while (u);
+    if (v < 0) *--p = '-';
+    return p;
+}
+NvStr *nv_int_to_str(int64_t v) { char b[24]; char *p = int_digits(b + sizeof b, v); return nv_str_new(p, (int64_t)(b + sizeof b - p)); }
 
 /* Shortest decimal that round-trips, always with a decimal point or exponent. */
 NvStr *nv_float_to_str(double v) {
@@ -135,9 +145,11 @@ NvStr *nv_float_to_str(double v) {
     if (isnan(v)) return nv_str_from_c("nan");
     if (isinf(v)) return nv_str_from_c(v < 0 ? "-∞" : "∞");
     int n = 0;
-    for (int prec = 1; prec <= 17; prec++) {
+    /* 15 digits come back as the same double or none fewer do, and %g drops the zeros at the end: so the shortest is found in at most three tries. */
+    for (int prec = 15; prec <= 17; prec++) {
         n = snprintf(b, sizeof b, "%.*g", prec, v);
         if (strtod(b, NULL) == v) {
+            if (prec == 15) { prec = 0; for (char *c = b; *c && *c != 'e'; c++) if (*c >= '0' && *c <= '9' && (prec || *c != '0')) prec++; if (!prec) prec = 1; }
             /* %g switches to an exponent when the digits run out (30.0 as 3e+01); keep ordinary magnitudes positional. */
             double m = fabs(v);
             if (strchr(b, 'e') && m >= 1e-5 && m < 1e16) {
@@ -310,7 +322,7 @@ static void ref_into(Buf *b, void *p, bool quote) {
 
 static void str_into(Buf *b, nv_word v, const NvDesc *d, bool quote) {
     switch (d ? d->tag : NV_INT) {
-        case NV_INT:   { char t[32]; snprintf(t, sizeof t, "%" PRId64, v); buf_c(b, t); break; }
+        case NV_INT:   { char t[24]; char *p = int_digits(t + sizeof t, v); buf_add(b, p, (int64_t)(t + sizeof t - p)); break; }
         case NV_FLOAT: buf_s(b, nv_float_to_str(nv_to_f(v))); break;
         case NV_BOOL:  buf_c(b, v ? "true" : "false"); break;
         case NV_UNIT:  buf_c(b, "()"); break;
@@ -479,19 +491,26 @@ NvStr *nv_format(nv_word v, const NvDesc *d, NvStr *spec) {
 
 /* ── arrays ─────────────────────────────────────────────────────────────── */
 
+/* True for an array of numbers: its elements are memory the collector neither scans nor takes for
+ * references. Only the four descriptors themselves say so; an unknown type is nv_desc_word. */
+static bool numbers(const NvDesc *d) { return d == &nv_desc_int || d == &nv_desc_float || d == &nv_desc_bool || d == &nv_desc_char; }
 NvArray *nv_array_new(int64_t cap, const NvDesc *elem) {
     NvArray *a = alloc_obj(&nv_type_array, sizeof(NvArray));
     a->cap = cap > 0 ? cap : 0;
+    a->elem = elem ? elem : &nv_desc_word;
     /* One spare word: a pointer just past the last element still points into the block. */
-    a->data = a->cap ? nv_alloc((a->cap + 1) * (int64_t)sizeof(nv_word)) : NULL;
-    a->elem = elem ? elem : &nv_desc_int;
+    int64_t bytes = (a->cap + 1) * (int64_t)sizeof(nv_word);
+    a->data = !a->cap ? NULL : numbers(a->elem) ? nv_alloc_atomic(bytes) : nv_alloc(bytes);
     return a;
 }
+/* An array of n elements, each zero: what `xs.map(f)` stores into, element by element. */
+NvArray *nv_array_sized(int64_t n, const NvDesc *elem) { NvArray *a = nv_array_new(n, elem); a->len = a->cap; return a; }
 static void array_reserve(NvArray *a, int64_t need) {
     if (need <= a->cap) return;
     int64_t cap = a->cap ? a->cap * 2 : 4;
     if (cap < need) cap = need;
-    a->data = nv_realloc(a->data, (cap + 1) * (int64_t)sizeof(nv_word));
+    int64_t bytes = (cap + 1) * (int64_t)sizeof(nv_word);
+    a->data = numbers(a->elem) ? nv_realloc_atomic(a->data, bytes) : nv_realloc(a->data, bytes);
     a->cap = cap;
 }
 void nv_array_push(NvArray *a, nv_word v) { array_reserve(a, a->len + 1); a->data[a->len++] = v; }
@@ -617,6 +636,7 @@ struct NvMap {
     int64_t count;            /* live entries */
     int64_t used, cap;        /* entry slots used (including removed), capacity */
     nv_word *keys, *vals; bool *live;
+    int64_t *hashes;          /* of each key: a probe compares these before it follows a key, and a rebuild hashes nothing */
     int64_t *index; int64_t nindex;   /* open addressing: entry number + 1, 0 = empty */
     const NvDesc *kd, *vd;
 };
@@ -626,35 +646,41 @@ NvMap *nv_map_make(const NvDesc *key, const NvDesc *val) {
     m->kd = key ? key : &nv_desc_ref; m->vd = val ? val : &nv_desc_ref;
     return m;
 }
-static int64_t map_slot(NvMap *m, nv_word k, bool *found) {
+static int64_t map_slot_h(NvMap *m, nv_word k, int64_t h, bool *found) {
     *found = false;
     if (!m->nindex) return -1;
-    uint64_t mask = (uint64_t)m->nindex - 1, i = (uint64_t)nv_hash(k, m->kd) & mask;
+    uint64_t mask = (uint64_t)m->nindex - 1, i = (uint64_t)h & mask;
     for (;;) {
         int64_t e = m->index[i];
         if (e == 0) return (int64_t)i;
-        if (m->live[e - 1] && nv_eq(m->keys[e - 1], k, m->kd)) { *found = true; return (int64_t)i; }
+        if (m->hashes[e - 1] == h && m->live[e - 1] && nv_eq(m->keys[e - 1], k, m->kd)) { *found = true; return (int64_t)i; }
         i = (i + 1) & mask;
     }
 }
+static int64_t map_slot(NvMap *m, nv_word k, bool *found) {
+    *found = false;
+    return m->nindex ? map_slot_h(m, k, nv_hash(k, m->kd), found) : -1;
+}
+static void map_put(NvMap *m, nv_word k, int64_t h, nv_word v);
 static void map_rebuild(NvMap *m, int64_t ncap) {
-    nv_word *ok = m->keys, *ov = m->vals; bool *ol = m->live; int64_t oused = m->used;
+    nv_word *ok = m->keys, *ov = m->vals; bool *ol = m->live; int64_t *oh = m->hashes; int64_t oused = m->used;
     m->cap = ncap; m->used = 0; m->count = 0;
-    m->keys = nv_alloc(ncap * 8); m->vals = nv_alloc(ncap * 8); m->live = nv_alloc(ncap);
+    m->keys = nv_alloc(ncap * 8); m->vals = nv_alloc(ncap * 8); m->live = nv_alloc(ncap); m->hashes = nv_alloc_atomic(ncap * 8);
     nv_free(m->index);
     m->nindex = 8; while (m->nindex < ncap * 2) m->nindex *= 2;
     m->index = nv_alloc(m->nindex * 8);
-    for (int64_t e = 0; e < oused; e++) if (ol[e]) nv_map_set(m, ok[e], ov[e]);
-    nv_free(ok); nv_free(ov); nv_free(ol);
+    for (int64_t e = 0; e < oused; e++) if (ol[e]) map_put(m, ok[e], oh[e], ov[e]);
+    nv_free(ok); nv_free(ov); nv_free(ol); nv_free(oh);
 }
-void nv_map_set(NvMap *m, nv_word k, nv_word v) {
+static void map_put(NvMap *m, nv_word k, int64_t h, nv_word v) {
     if (m->used == m->cap) map_rebuild(m, m->count * 2 < 8 ? 8 : m->count * 2);
-    bool found; int64_t s = map_slot(m, k, &found);
+    bool found; int64_t s = map_slot_h(m, k, h, &found);
     if (found) { m->vals[m->index[s] - 1] = v; return; }
     int64_t e = m->used++;
-    m->keys[e] = k; m->vals[e] = v; m->live[e] = true;
+    m->keys[e] = k; m->vals[e] = v; m->live[e] = true; m->hashes[e] = h;
     m->index[s] = e + 1; m->count++;
 }
+void nv_map_set(NvMap *m, nv_word k, nv_word v) { map_put(m, k, nv_hash(k, m->kd), v); }
 bool nv_map_find(NvMap *m, nv_word k, nv_word *out) {
     bool found; int64_t s = map_slot(m, k, &found);
     if (!found) return false;

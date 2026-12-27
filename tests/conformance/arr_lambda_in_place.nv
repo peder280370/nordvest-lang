@@ -1,0 +1,40 @@
+// A lambda written at the call of map, filter, reduce, forEach, any, all or count is built in
+// place of a call; one passed by name, or with a block for a body, is called. Both give the same.
+fn double(x: int) → int
+    → x * 2
+
+fn firstBig(xs: [int]) → int
+    // `?? →` in a lambda leaves the lambda, not this function.
+    let picked = xs.map(x → (if x > 2 then x else nil) ?? → 0)
+    → picked.reduce(0, (a, b) → a + b)
+
+fn addSmall(to: [int], x: int)
+    if x < 3
+        to.push(x + 10)
+
+fn main()
+    let xs = [1, 2, 3, 4, 5, 6]
+    let k = 10
+    println(xs.map(x → x * 2 + k))
+    println(xs.map(double))
+    println(xs.map(x → "<{x}>"))
+    println(xs.filter(x → x % 2 == 0))
+    println(xs.filter(x → x > 3).map(x → x * x))
+    println(xs.reduce(0, (a, b) → a + b))
+    println([1.5, 2.5].reduce(0, (a, b) → a + b))
+    println(xs.any(x → x > 5))
+    println(xs.all(x → x > 5))
+    println(xs.count(x → x > 2))
+    xs.forEach(x → print(x * k))
+    let fs = xs.map(x → () → x * 100)
+    println(fs[2]())
+    println(firstBig(xs))
+    let none: [int] = []
+    println(none.map(x → x + 1))
+    println(none.all(x → x > 0))
+    println(none.any(x → x > 0))
+    println([[1], [2, 3]].map(row → row.length))
+    // The array may grow while it is walked; map sees the length it had.
+    var grown = [1, 2, 3]
+    grown.forEach(x → addSmall(grown, x))
+    println(grown)

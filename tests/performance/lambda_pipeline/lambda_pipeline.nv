@@ -1,0 +1,7 @@
+// map, filter and reduce with lambdas over five million integers, forty times.
+fn main()
+    let xs = [i for i in [0, 5000000[]
+    var total = 0
+    for round in [0, 40[
+        total += xs.map(x → x * 2 + round).filter(x → x % 3 == 0).reduce(0, (a, b) → a + b)
+    println(total)

@@ -609,8 +609,8 @@ class Formatter(private val asciiMode: Boolean = false) {
             }
             is ReturnStmt -> {
                 if (appendWithSpawnBlock("${arrow()} ", stmt.value)) return
-                val value = stmt.value?.let { " ${formatExpr(it)}" } ?: ""
-                appendIndented("${arrow()}${value}")
+                // `→` alone gives nothing back and is an error: a function that returns nothing is left with `return`.
+                appendIndented(stmt.value?.let { "${arrow()} ${formatExpr(it)}" } ?: "return")
             }
             is IfStmt      -> formatIfStmt(stmt)
             is GuardLetStmt -> {
@@ -761,7 +761,7 @@ class Formatter(private val asciiMode: Boolean = false) {
     private fun formatStmtInline(stmt: Stmt): String {
         // For simple stmts that fit on one line; used by defer
         return when (stmt) {
-            is ReturnStmt -> "${arrow()}${stmt.value?.let { " ${formatExpr(it)}" } ?: ""}"
+            is ReturnStmt -> stmt.value?.let { "${arrow()} ${formatExpr(it)}" } ?: "return"
             is ExprStmt   -> formatExpr(stmt.expr)
             is BreakStmt  -> "break${stmt.label?.let { " @$it" } ?: ""}"
             is ContinueStmt -> "continue${stmt.label?.let { " @$it" } ?: ""}"

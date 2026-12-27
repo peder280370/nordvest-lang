@@ -263,6 +263,41 @@ private fun Elaborator.lambda(e: LambdaExpr, expected: Ty?): X {
     }
 }
 
+/**
+ * A lambda written where a method of an array takes one, as its body built in place: given the
+ * values of its parameters and the type its result must have (null: whatever it has), the
+ * expression. So `xs.map(x → x * 2)` is a loop the optimiser sees whole, where a closure is a call
+ * through the runtime for each element. Null for anything else, which is then a closure as before:
+ * a function passed by name, a block body, a capture list, parameter types or a tuple taken apart,
+ * and a body that leaves (`?? → v`, `e?`), since in place that would leave the function around it.
+ */
+internal fun Elaborator.inPlace(arg: Expr?, takes: Int): ((List<X>, Ty?) -> X)? {
+    val e = (if (arg is ParenExpr) arg.inner else arg) as? LambdaExpr ?: return null
+    val b = e.body as? ExprLambdaBody ?: return null
+    if (e.captureList.isNotEmpty() || e.params.any { it.type != null }) return null
+    val names = when {
+        e.params.size == takes -> e.params.map { it.name }
+        e.params.isEmpty() && takes == 1 -> listOf("it")
+        else -> return null
+    }
+    if (anyNode(b.expr) { it is JumpExpr || it is ResultPropagateExpr || it is YieldStmt || it is LambdaExpr || it is SpawnExpr }) return null
+    return { values, want ->
+        scoped {
+            val lets = names.zip(values).map { (n, v) -> SLet(declare(n, v.ty, false), v) }
+            val x = expr(b.expr, want?.takeUnless { unresolved(it) || it.head() == TUnit })
+            XBlock(lets, if (want == null || want.head() == TUnit || x.ty.head() == TNever) x else copyIfStruct(coerce(x, want, b.span)))
+        }
+    }
+}
+
+/** The statements that run [body] with each element of the array [a], a local, in order; an array that grows meanwhile is followed to its end, as the runtime's loops do. */
+internal fun Elaborator.eachOf(a: X, elem: Ty, label: String? = null, body: (X) -> List<S>): List<S> {
+    val i = Var(fresh("\$i"), TInt, true)
+    val inner = body(unword(rt("nv_array_get", TWord, a, XLocal(i)), elem))
+    return listOf(SLet(i, XInt(0)), SWhile(XBin(BinaryOp.LT, XLocal(i), rt("nv_array_len", TInt, a), TBool, null), inner, label,
+        listOf(SAssign(i, XBin(BinaryOp.PLUS, XLocal(i), XInt(1), TInt, null)))))
+}
+
 private fun Elaborator.spawn(e: SpawnExpr): X {
     val body = e.expr
     val ret = meta()

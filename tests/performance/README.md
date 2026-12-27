@@ -1,6 +1,6 @@
 # Performance tests
 
-Nineteen problems, each written three times: in Nordvest, in C and in Java. The three
+Twenty-three problems, each written three times: in Nordvest, in C and in Java. The three
 programs of a test use the same algorithm and the same data and must print the same
 text, so the times compare the languages and not the solutions.
 
@@ -25,6 +25,9 @@ to `tests/performance/build/`.
 | `bytecode_vm` | A `match` on an integer in a tight loop, array reads and writes | written for this suite |
 | `dot_product` | A sum of floats, which a compiler may not reorder | — |
 | `fannkuch` | Small integer arrays, nested loops | Benchmarks Game |
+| `generic_stack` | A generic collection of the library holding integers: `push`, and `pop() ?? 0` | written for this suite |
+| `interface_calls` | A method called through an interface, on objects of two classes | written for this suite |
+| `lambda_pipeline` | `map`, `filter` and `reduce` with lambdas, an array made at each step | written for this suite |
 | `library_sort` | The language's own sort on 5 million integers | — |
 | `mandelbrot` | Floating-point arithmetic in a loop with an early exit | Benchmarks Game |
 | `matmul` | Reading and writing large float arrays | kostya/benchmarks |
@@ -34,6 +37,7 @@ to `tests/performance/build/`.
 | `quicksort` | A hand-written sort on 5 million integers: array indexing, recursion | — |
 | `sieve` | A large set of bits (`BitSet`) | programming-language-benchmarks |
 | `spectral_norm` | Function calls and float arrays | Benchmarks Game |
+| `struct_vectors` | A `struct` of two floats passed to functions and returned from them | written for this suite |
 | `word_frequency` | Building strings, a map from string to int | after k-nucleotide |
 
 Five tests are concurrent in all three languages. C uses pthreads, with a queue written
@@ -54,7 +58,7 @@ Variants are further Nordvest programs for the same test:
 - `_par` uses `par` to run on all cores, against single-threaded C and Java programs,
   so a `par` time is not a like-for-like comparison. `parallel_mandelbrot` is.
 
-The four `gpu_` tests are apart from the nineteen and from the means; see
+The four `gpu_` tests are apart from the twenty-three and from the means; see
 [On the graphics processor](#on-the-graphics-processor).
 
 ## How it is measured
@@ -98,75 +102,89 @@ says little about how a large service or a short-lived command-line tool would c
 
 ## Results
 
-Apple M2 Pro (10 cores), macOS, Apple Clang 21, OpenJDK 25, 2026-12-17. Best of three.
+Apple M2 Pro (10 cores), macOS, Apple Clang 21, OpenJDK 25, 2026-12-27. Best of three.
 
 | Test | Implementation | Time | vs C | Memory |
 |---|---|---:|---:|---:|
-| binary_trees | C | 0.192 s | 1.00x | 5.7 MB |
-|  | Java | 0.092 s | 0.48x | 197 MB |
-|  | Nordvest | 0.201 s | 1.05x | 25 MB |
-| bytecode_vm | C | 0.658 s | 1.00x | 1.7 MB |
-|  | Java | 0.684 s | 1.04x | 40 MB |
-|  | Nordvest | 0.719 s | 1.09x | 1.8 MB |
-| channel_pipeline | C | 0.237 s | 1.00x | 1.7 MB |
-|  | Java | 0.237 s | 1.00x | 93 MB |
-|  | Nordvest | 0.286 s | 1.21x | 1.9 MB |
-| dot_product | C | 0.264 s | 1.00x | 3.2 MB |
-|  | Java | 0.301 s | 1.14x | 44 MB |
-|  | Nordvest | 0.265 s | 1.00x | 3.4 MB |
-|  | Nordvest (simd) | 0.140 s | 0.53x | 3.4 MB |
-| fannkuch | C | 2.114 s | 1.00x | 1.7 MB |
-|  | Java | 1.915 s | 0.91x | 41 MB |
-|  | Nordvest | 2.374 s | 1.12x | 1.8 MB |
-| library_sort | C | 0.478 s | 1.00x | 40 MB |
-|  | Java | 0.364 s | 0.76x | 82 MB |
-|  | Nordvest | 0.136 s | 0.28x | 40 MB |
-| mandelbrot | C | 1.083 s | 1.00x | 1.7 MB |
-|  | Java | 1.059 s | 0.98x | 39 MB |
-|  | Nordvest | 1.024 s | 0.95x | 1.8 MB |
-|  | Nordvest (par) | 0.140 s | 0.13x | 2.1 MB |
-|  | Nordvest (simd) | 0.318 s | 0.29x | 1.8 MB |
-| matmul | C | 0.152 s | 1.00x | 25 MB |
-|  | Java | 0.346 s | 2.28x | 66 MB |
-|  | Nordvest | 0.157 s | 1.03x | 25 MB |
-| mutex_counter | C | 0.264 s | 1.00x | 1.8 MB |
-|  | Java | 0.326 s | 1.24x | 45 MB |
-|  | Nordvest | 0.321 s | 1.22x | 2.0 MB |
+| binary_trees | C | 0.190 s | 1.00x | 5.7 MB |
+|  | Java | 0.095 s | 0.50x | 197 MB |
+|  | Nordvest | 0.200 s | 1.05x | 25 MB |
+| bytecode_vm | C | 0.650 s | 1.00x | 1.7 MB |
+|  | Java | 0.676 s | 1.04x | 40 MB |
+|  | Nordvest | 0.693 s | 1.07x | 1.8 MB |
+| channel_pipeline | C | 0.241 s | 1.00x | 1.7 MB |
+|  | Java | 0.251 s | 1.04x | 93 MB |
+|  | Nordvest | 0.289 s | 1.20x | 1.9 MB |
+| dot_product | C | 0.261 s | 1.00x | 3.2 MB |
+|  | Java | 0.300 s | 1.15x | 44 MB |
+|  | Nordvest | 0.261 s | 1.00x | 3.3 MB |
+|  | Nordvest (simd) | 0.138 s | 0.53x | 3.3 MB |
+| fannkuch | C | 2.101 s | 1.00x | 1.7 MB |
+|  | Java | 1.872 s | 0.89x | 41 MB |
+|  | Nordvest | 1.999 s | 0.95x | 1.8 MB |
+| generic_stack | C | 0.026 s | 1.00x | 11 MB |
+|  | Java | 0.396 s | 15.28x | 673 MB |
+|  | Nordvest | 0.238 s | 9.17x | 18 MB |
+| interface_calls | C | 0.162 s | 1.00x | 1.7 MB |
+|  | Java | 0.128 s | 0.79x | 42 MB |
+|  | Nordvest | 0.091 s | 0.56x | 1.8 MB |
+| lambda_pipeline | C | 0.154 s | 1.00x | 116 MB |
+|  | Java | 0.160 s | 1.04x | 80 MB |
+|  | Nordvest | 0.256 s | 1.66x | 208 MB |
+| library_sort | C | 0.479 s | 1.00x | 40 MB |
+|  | Java | 0.366 s | 0.76x | 82 MB |
+|  | Nordvest | 0.131 s | 0.27x | 40 MB |
+| mandelbrot | C | 1.086 s | 1.00x | 1.7 MB |
+|  | Java | 1.062 s | 0.98x | 39 MB |
+|  | Nordvest | 1.023 s | 0.94x | 1.8 MB |
+|  | Nordvest (par) | 0.140 s | 0.13x | 2.0 MB |
+|  | Nordvest (simd) | 0.319 s | 0.29x | 1.8 MB |
+| matmul | C | 0.154 s | 1.00x | 25 MB |
+|  | Java | 0.357 s | 2.33x | 66 MB |
+|  | Nordvest | 0.158 s | 1.03x | 25 MB |
+| mutex_counter | C | 0.285 s | 1.00x | 1.8 MB |
+|  | Java | 0.328 s | 1.15x | 45 MB |
+|  | Nordvest | 0.326 s | 1.14x | 1.9 MB |
 | nbody | C | 0.715 s | 1.00x | 1.7 MB |
-|  | Java | 0.987 s | 1.38x | 42 MB |
-|  | Nordvest | 0.763 s | 1.07x | 1.8 MB |
-| nqueens | C | 0.890 s | 1.00x | 1.7 MB |
-|  | Java | 0.958 s | 1.08x | 39 MB |
-|  | Nordvest | 0.906 s | 1.02x | 1.8 MB |
-| parallel_mandelbrot | C | 0.549 s | 1.00x | 1.9 MB |
-|  | Java | 0.614 s | 1.12x | 42 MB |
-|  | Nordvest | 0.541 s | 0.99x | 2.1 MB |
-| popcount | C | 0.465 s | 1.00x | 1.7 MB |
-|  | Java | 1.038 s | 2.23x | 39 MB |
-|  | Nordvest | 0.467 s | 1.00x | 1.8 MB |
-|  | Nordvest (asm) | 0.466 s | 1.00x | 1.8 MB |
-| quicksort | C | 0.339 s | 1.00x | 40 MB |
-|  | Java | 0.429 s | 1.27x | 79 MB |
-|  | Nordvest | 0.367 s | 1.09x | 40 MB |
-| sieve | C | 0.128 s | 1.00x | 49 MB |
-|  | Java | 0.198 s | 1.54x | 87 MB |
-|  | Nordvest | 0.210 s | 1.64x | 18 MB |
-| spectral_norm | C | 0.563 s | 1.00x | 1.8 MB |
-|  | Java | 0.607 s | 1.08x | 42 MB |
-|  | Nordvest | 0.628 s | 1.12x | 2.0 MB |
-|  | Nordvest (par) | 0.112 s | 0.20x | 3.5 MB |
-| task_spawn | C | 0.214 s | 1.00x | 3.2 MB |
-|  | Java | 0.084 s | 0.39x | 55 MB |
-|  | Nordvest | 0.192 s | 0.90x | 8.5 MB |
-| thread_ring | C | 0.775 s | 1.00x | 9.8 MB |
-|  | Java | 2.395 s | 3.09x | 113 MB |
-|  | Nordvest | 0.805 s | 1.04x | 11 MB |
+|  | Java | 0.988 s | 1.38x | 42 MB |
+|  | Nordvest | 0.774 s | 1.08x | 1.8 MB |
+| nqueens | C | 0.891 s | 1.00x | 1.7 MB |
+|  | Java | 0.952 s | 1.07x | 39 MB |
+|  | Nordvest | 0.904 s | 1.02x | 1.8 MB |
+| parallel_mandelbrot | C | 0.541 s | 1.00x | 1.9 MB |
+|  | Java | 0.607 s | 1.12x | 42 MB |
+|  | Nordvest | 0.540 s | 1.00x | 2.1 MB |
+| popcount | C | 0.462 s | 1.00x | 1.7 MB |
+|  | Java | 1.034 s | 2.24x | 39 MB |
+|  | Nordvest | 0.462 s | 1.00x | 1.8 MB |
+|  | Nordvest (asm) | 0.463 s | 1.00x | 1.8 MB |
+| quicksort | C | 0.335 s | 1.00x | 40 MB |
+|  | Java | 0.429 s | 1.28x | 79 MB |
+|  | Nordvest | 0.348 s | 1.04x | 40 MB |
+| sieve | C | 0.127 s | 1.00x | 49 MB |
+|  | Java | 0.198 s | 1.57x | 87 MB |
+|  | Nordvest | 0.208 s | 1.64x | 16 MB |
+| spectral_norm | C | 0.559 s | 1.00x | 1.8 MB |
+|  | Java | 0.603 s | 1.08x | 42 MB |
+|  | Nordvest | 0.553 s | 0.99x | 1.9 MB |
+|  | Nordvest (par) | 0.082 s | 0.15x | 3.5 MB |
+| struct_vectors | C | 0.104 s | 1.00x | 1.7 MB |
+|  | Java | 0.256 s | 2.47x | 308 MB |
+|  | Nordvest | 0.103 s | 1.00x | 1.8 MB |
+| task_spawn | C | 0.227 s | 1.00x | 3.2 MB |
+|  | Java | 0.079 s | 0.35x | 58 MB |
+|  | Nordvest | 0.184 s | 0.81x | 8.4 MB |
+| thread_ring | C | 0.766 s | 1.00x | 9.8 MB |
+|  | Java | 2.402 s | 3.14x | 113 MB |
+|  | Nordvest | 0.808 s | 1.05x | 11 MB |
 | word_frequency | C | 0.228 s | 1.00x | 7.2 MB |
-|  | Java | 0.204 s | 0.90x | 151 MB |
-|  | Nordvest | 0.334 s | 1.47x | 29 MB |
+|  | Java | 0.200 s | 0.88x | 152 MB |
+|  | Nordvest | 0.200 s | 0.88x | 30 MB |
 
-Geometric means over the 19 tests, plain Nordvest programs only: Nordvest takes 1.02
-times as long as C and 0.91 times as long as Java; Java takes 1.12 times as long as C.
+Geometric means over the 23 tests, plain Nordvest programs only: Nordvest takes 1.07
+times as long as C and 0.84 times as long as Java; Java takes 1.27 times as long as C.
+Over the nineteen tests the suite had before 2026-12-27, Nordvest takes 0.97 times
+as long as C (it was 1.02).
 
 ## On the graphics processor
 
@@ -177,26 +195,26 @@ do the same arithmetic in single precision on all cores (`gpu_small` on one, whi
 fastest for it), and all four print the same digits. Times are of the whole program,
 including the 0.1 s or so that compiling the first kernel takes.
 
-Apple M2 Pro (10 cores, 19 graphics cores), macOS, 2026-12-26. Best of three.
+Apple M2 Pro (10 cores, 19 graphics cores), macOS, 2026-12-27. Best of three.
 
 | Test | Implementation | Time | vs C | Memory |
 |---|---|---:|---:|---:|
-| gpu_heat | C | 0.606 s | 1.00x | 130 MB |
-|  | Java | 1.386 s | 2.29x | 177 MB |
-|  | Nordvest (gpu) | 0.445 s | 0.73x | 77 MB |
-|  | Nordvest (gpu off) | 1.527 s | 2.52x | 262 MB |
-| gpu_mandelbrot | C | 2.389 s | 1.00x | 66 MB |
-|  | Java | 2.781 s | 1.16x | 106 MB |
-|  | Nordvest (gpu) | 0.109 s | 0.05x | 13 MB |
-|  | Nordvest (gpu off) | 2.467 s | 1.03x | 70 MB |
-| gpu_nbody | C | 1.796 s | 1.00x | 3.4 MB |
-|  | Java | 2.962 s | 1.65x | 49 MB |
-|  | Nordvest (gpu) | 0.310 s | 0.17x | 14 MB |
-|  | Nordvest (gpu off) | 2.644 s | 1.47x | 21 MB |
+| gpu_heat | C | 0.531 s | 1.00x | 130 MB |
+|  | Java | 1.211 s | 2.28x | 176 MB |
+|  | Nordvest (gpu) | 0.353 s | 0.66x | 77 MB |
+|  | Nordvest (gpu off) | 1.363 s | 2.57x | 262 MB |
+| gpu_mandelbrot | C | 2.126 s | 1.00x | 66 MB |
+|  | Java | 2.545 s | 1.20x | 106 MB |
+|  | Nordvest (gpu) | 0.103 s | 0.05x | 13 MB |
+|  | Nordvest (gpu off) | 2.243 s | 1.06x | 70 MB |
+| gpu_nbody | C | 1.715 s | 1.00x | 3.3 MB |
+|  | Java | 2.733 s | 1.59x | 48 MB |
+|  | Nordvest (gpu) | 0.298 s | 0.17x | 14 MB |
+|  | Nordvest (gpu off) | 2.547 s | 1.49x | 21 MB |
 | gpu_small | C | 0.011 s | 1.00x | 1.7 MB |
-|  | Java | 0.048 s | 4.41x | 39 MB |
-|  | Nordvest (gpu) | 0.566 s | 51.67x | 14 MB |
-|  | Nordvest (gpu off) | 0.051 s | 4.68x | 22 MB |
+|  | Java | 0.045 s | 4.14x | 39 MB |
+|  | Nordvest (gpu) | 0.490 s | 45.47x | 14 MB |
+|  | Nordvest (gpu off) | 0.074 s | 6.85x | 22 MB |
 
 - **`gpu_mandelbrot`** (4096 × 4096 points, up to 2000 steps each) is what a graphics
   processor is for: much arithmetic for each element and no memory to speak of. 22 times
@@ -238,8 +256,24 @@ Apple M2 Pro (10 cores, 19 graphics cores), macOS, 2026-12-26. Best of three.
   `if let`, `guard let` and `??` on a channel, a map or a sequence get the value
   without a box: `channel_pipeline` went from 19 MB to 2 MB. Stored in a variable or
   passed on, an `int?` is still a heap box.
-- **`word_frequency` is the furthest from C** (1.5 times): building three million
-  strings by interpolation and hashing them.
+- **`word_frequency` is ahead of C** (0.88 times; it was 1.5 times): the runtime writes
+  an integer without `printf`, and a map keeps the hash of each key, so a probe compares
+  two numbers before it compares two strings.
+- **A struct costs what its fields cost** (`struct_vectors`, level with C; it was 19
+  times slower). In a variable, a parameter and a result a struct is its fields, in
+  registers (ADR-008). In an array it is still a box: see `PLAN.txt`, F50.
+- **A call through an interface is faster than a C function pointer** where the
+  program has few types it can be (`interface_calls`, 0.56 times): the type is tested
+  and the method called directly, which lets Clang inline it.
+- **A lambda written at the call is a loop** (`lambda_pipeline`, 1.7 times C; it was
+  7 times). What is left is the array that each step of the chain makes, which C makes
+  too but fills with vector instructions (F51).
+- **`generic_stack` is 9 times a C loop that Clang turns into vector code**, at about
+  2 ns for a push and a pop. The `pop() ?? 0` of a generic class allocates nothing;
+  what it costs is that an array's length lives in memory (F52).
+- **`÷` and `%` are emitted in place**, so a known divisor is a shift or a
+  multiplication: `fannkuch` and `spectral_norm` went from 1.12 and 1.15 times C to
+  0.95 and 0.99.
 - **`par` and the vector types pay where Clang cannot do the work itself.**
   `mandelbrot` is seven times faster with `par` on ten cores. A loop with an exit
   that depends on the data (`mandelbrot`) or a sum of floats (`dot_product`) is not

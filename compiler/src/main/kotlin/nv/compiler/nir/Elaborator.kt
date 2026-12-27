@@ -996,20 +996,28 @@ class Elaborator(
             val self = lookupVar("self")
             if (idx >= 0 && self != null) return unword(XLoad(XLocal(self), Layout.FIELDS + idx), TRaw)
         }
-        return XSym("nv_desc_int")
+        return XSym(WORD)
     }
 
+    /**
+     * The descriptor of a word whose type is not known here: it reads as an int everywhere, but is
+     * not `nv_desc_int` itself, which says that an array's elements are numbers the collector need
+     * not look at. Anything that might be a reference gets this one.
+     */
+    internal val WORD = "nv_desc_word"
+
     internal fun descOf(ty: Ty, env: Map<String, X>? = null): X = when (val h = ty.head()) {
-        TInt, TWord -> XSym("nv_desc_int")
+        TInt -> XSym("nv_desc_int")
+        TWord -> XSym(WORD)
         TFloat -> XSym("nv_desc_float")
         TBool -> XSym("nv_desc_bool")
         TChar -> XSym("nv_desc_char")
         TUnit, TNever -> XSym("nv_desc_unit")
         is TEnum -> XEnumDesc(h.info)
         is TClass -> XSym(if (h.info.isValueType) "nv_desc_struct" else "nv_desc_ref")
-        is TParam -> if (env != null) env[h.name] ?: XSym("nv_desc_int") else paramDesc(h.name)
+        is TParam -> if (env != null) env[h.name] ?: XSym(WORD) else paramDesc(h.name)
         is TNullable -> XSym("nv_desc_opt")
-        is TMeta -> { val e = env ?: descEnv(); XLazy(TRaw) { if (unresolved(h)) XSym("nv_desc_int") else descOf(h.zonk(), e) } }
+        is TMeta -> { val e = env ?: descEnv(); XLazy(TRaw) { if (unresolved(h)) XSym(WORD) else descOf(h.zonk(), e) } }
         else -> XSym("nv_desc_ref")
     }
 
@@ -1063,11 +1071,16 @@ class Elaborator(
      * call is made to the function's `_into` twin, which writes the value into a local variable. Null when
      * that does not apply; the caller then goes the ordinary way.
      */
-    internal fun taken(x: X): Taken? {
+    internal fun taken(x0: X): Taken? {
+        // A generic call is retyped to what it gives here: the call is inside, the type outside.
+        val x = if (x0 is XConv && x0.kind == Conv.RETYPE && x0.x is XCall) x0.x else x0
         if (x is XCall) {
             // A function of the program: it must itself say `T?` of such a type, since that decides how it is emitted.
             val f = x.fn
-            val inner = (f.ret.head() as? TNullable)?.inner ?: return null
+            // A generic function says `T?`: where this call has a number for T, the twin is called only
+            // with such types, so what it returns is a box or nil there too.
+            val said = (f.ret.head() as? TNullable)?.inner ?: return null
+            val inner = if (said.head() is TParam) (x0.ty.zonk().head() as? TNullable)?.inner ?: return null else said
             if (x.slot != null || f.external || f.cSymbol != null || f.isAbstract || f.isSequence || unresolved(inner) || inner.head() is TNullable ||
                 inner.head() is TParam || optKind(inner) != Opt.BOXED) return null
             f.into = true

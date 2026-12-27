@@ -30,6 +30,17 @@ internal class On(private val elab: Elaborator, val recv: X, val name: String, v
         return if (ty != null) elab.coerce(x, ty, a.expr.span) else x
     }
     fun none() = args.isEmpty()
+    /** Argument [i] when it is a lambda that can be built in place of a call ([Elaborator.inPlace]), of [takes] parameters. */
+    fun body(i: Int, takes: Int = 1): ((List<X>, Ty?) -> X)? = elab.inPlace(args.getOrNull(i)?.expr, takes)?.also { taken[0] = maxOf(taken[0], i + 1) }
+    /**
+     * The receiver, an array, walked in place: [each] gives the statements for an element, [result]
+     * is what the call is worth, a local that [first] set up. [stop] is the name to `break` to.
+     */
+    fun loop(result: Var, first: X, stop: String? = null, each: (X) -> List<S>): X {
+        val (letA, a) = elab.temp(recv, "arr")
+        val walk = elab.eachOf(a, el, stop, each)
+        return XBlock(listOf(letA, SLet(result, first)) + walk, XLocal(result))
+    }
     fun fn(i: Int, ps: List<Ty>, ret: Ty) = arg(i, TFn(ps, ret))
 }
 
@@ -134,7 +145,11 @@ internal class Builtins(private val e: Elaborator) {
     private val array: Members = with(e) { Members {
         m("length", "len", "count", "size") {
             if (none()) rt("nv_array_len", TInt, recv)
-            else if (name == "count") rt("nv_array_count_where", TInt, recv, fn(0, listOf(el), TBool)) else null
+            else if (name == "count") {
+                val f = body(0) ?: return@m rt("nv_array_count_where", TInt, recv, fn(0, listOf(el), TBool))
+                val n = Var(fresh("\$n"), TInt, true)
+                loop(n, XInt(0)) { x -> listOf(SIf(f(listOf(x), TBool), listOf(SAssign(n, XBin(BinaryOp.PLUS, XLocal(n), XInt(1), TInt, null))), emptyList())) }
+            } else null
         }
         m("isEmpty") { XBin(BinaryOp.EQ, rt("nv_array_len", TInt, recv), XInt(0), TBool, null) }
         m("isNotEmpty") { XBin(BinaryOp.NEQ, rt("nv_array_len", TInt, recv), XInt(0), TBool, null) }
@@ -150,17 +165,56 @@ internal class Builtins(private val e: Elaborator) {
         m("set") { rt("nv_array_set", TUnit, recv, arg(0, TInt), word(arg(1, el))) }
         m("contains", "includes") { rt("nv_array_contains", TBool, recv, word(arg(0, el))) }
         m("indexOf") { rt("nv_array_index_of", TInt, recv, word(arg(0, el))) }
-        m("map") { val u = meta(); val f = fn(0, listOf(el), u); rt("nv_array_map", TArray(u), recv, f, descOf(u)) }
+        m("map") {
+            val u = meta()
+            val f = body(0) ?: return@m rt("nv_array_map", TArray(u), recv, fn(0, listOf(el), u), descOf(u))
+            // The result has the length the array had on entry, and each element is stored at its
+            // place: a counted loop over two arrays, which is emitted without bounds checks when
+            // the body calls nothing. (A body that shortens the array it maps panics on the read.)
+            val (letA, a) = temp(recv, "arr")
+            val (letN, n) = temp(rt("nv_array_len", TInt, a), "n")
+            val out = Var(fresh("\$out"), TArray(u), false)
+            val i = Var(fresh("\$i"), TInt, true)
+            val v = f(listOf(unword(rt("nv_array_get", TWord, a, XLocal(i)), el)), null)
+            // A body that gives nothing makes an array of nothings, as the closure did.
+            val put = if (v.ty.head() == TUnit) { unify(u, TUnit); listOf(SExpr(v)) }
+                else { unify(u, v.ty); listOf(SExpr(rt("nv_array_set", TUnit, XLocal(out), XLocal(i), word(v)))) }
+            val walk = SWhile(XBin(BinaryOp.LT, XLocal(i), n, TBool, null), put, null, listOf(SAssign(i, XBin(BinaryOp.PLUS, XLocal(i), XInt(1), TInt, null))))
+            XBlock(listOf(letA, letN, SLet(out, rt("nv_array_sized", TArray(u), n, descOf(u))), SLet(i, XInt(0)), walk), XLocal(out))
+        }
         m("flatMap") { val u = meta(); val f = fn(0, listOf(el), TArray(u)); rt("nv_array_flat_map", TArray(u), recv, f, descOf(u)) }
-        m("filter", "where") { rt("nv_array_filter", recv.ty, recv, fn(0, listOf(el), TBool)) }
-        m("forEach", "each") { rt("nv_array_each", TUnit, recv, fn(0, listOf(el), TUnit)) }
+        m("filter", "where") {
+            val f = body(0) ?: return@m rt("nv_array_filter", recv.ty, recv, fn(0, listOf(el), TBool))
+            val out = Var(fresh("\$out"), recv.ty, false)
+            loop(out, rt("nv_array_new", recv.ty, XInt(0), descOf(el))) { x ->
+                val (letX, v) = temp(x, "x")
+                listOf(letX, SIf(f(listOf(v), TBool), listOf(SExpr(rt("nv_array_push", TUnit, XLocal(out), word(v)))), emptyList()))
+            }
+        }
+        m("forEach", "each") {
+            val f = body(0) ?: return@m rt("nv_array_each", TUnit, recv, fn(0, listOf(el), TUnit))
+            val (letA, a) = temp(recv, "arr")
+            XBlock(listOf(letA) + eachOf(a, el) { x -> listOf(SExpr(f(listOf(x), TUnit))) }, XUnit)
+        }
         m("reduce", "fold") {
             val init = arg(0)
             val acc: Ty = if (init.ty.head() == TInt && el.head() == TFloat) TFloat else init.ty
-            unword(rt("nv_array_reduce", TWord, recv, word(coerce(init, acc, span)), fn(1, listOf(acc, el), acc)), acc)
+            val f = body(1, 2) ?: return@m unword(rt("nv_array_reduce", TWord, recv, word(coerce(init, acc, span)), fn(1, listOf(acc, el), acc)), acc)
+            val sum = Var(fresh("\$acc"), acc, true)
+            loop(sum, coerce(init, acc, span)) { x -> listOf(SAssign(sum, f(listOf(XLocal(sum), x), acc))) }
         }
-        m("any") { if (none()) rt("nv_array_any_true", TBool, recv) else rt("nv_array_any", TBool, recv, fn(0, listOf(el), TBool)) }
-        m("all") { if (none()) rt("nv_array_all_true", TBool, recv) else rt("nv_array_all", TBool, recv, fn(0, listOf(el), TBool)) }
+        /** `any` and `all`: the answer is [found] as soon as the condition is that for an element. */
+        fun On.search(found: Boolean, sym: String): X {
+            val f = body(0) ?: return rt(sym, TBool, recv, fn(0, listOf(el), TBool))
+            val hit = Var(fresh("\$hit"), TBool, true)
+            val stop = fresh("search")
+            return loop(hit, XBool(!found), stop) { x ->
+                val c = f(listOf(x), TBool)
+                listOf(SIf(if (found) c else XNot(c), listOf(SAssign(hit, XBool(found)), SBreak(stop)), emptyList()))
+            }
+        }
+        m("any") { if (none()) rt("nv_array_any_true", TBool, recv) else search(true, "nv_array_any") }
+        m("all") { if (none()) rt("nv_array_all_true", TBool, recv) else search(false, "nv_array_all") }
         m("find") { rt("nv_array_find", TNullable(el), recv, fn(0, listOf(el), TBool)) }
         m("findIndex", "indexWhere") { rt("nv_array_find_index", TInt, recv, fn(0, listOf(el), TBool)) }
         m("sum") { unword(rt("nv_array_sum", TWord, recv), el) }

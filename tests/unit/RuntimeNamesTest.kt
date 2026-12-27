@@ -59,7 +59,7 @@ class RuntimeNamesTest : NvCompilerTestBase() {
                 "#include <stddef.h>", "#include \"nv_runtime.h\"",
                 at("NvObj", "fields", Layout.FIELDS),
                 at("NvStr", "data", Layout.STR_DATA),
-                at("NvArray", "len", Layout.ARRAY_LEN), at("NvArray", "data", Layout.ARRAY_DATA),
+                at("NvArray", "len", Layout.ARRAY_LEN), at("NvArray", "cap", Layout.ARRAY_CAP), at("NvArray", "data", Layout.ARRAY_DATA),
                 at("NvBox", "value", Layout.BOX_VALUE),
                 at("NvCell", "value", Layout.CELL_VALUE),
                 at("NvResult", "is_err", Layout.RESULT_IS_ERR), at("NvResult", "value", Layout.RESULT_VALUE),

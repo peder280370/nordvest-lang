@@ -12,6 +12,7 @@ object Layout {
     const val STR_DATA = 3
     /** `NvArray.len` and `NvArray.data`. */
     const val ARRAY_LEN = 2
+    const val ARRAY_CAP = 3
     const val ARRAY_DATA = 4
     /** `NvBox.value`: what a `T?` of a number holds, and an error value of any type. */
     const val BOX_VALUE = 2

@@ -290,6 +290,10 @@ class DiagnosticsTest : NvCompilerTestBase() {
         assertEquals("@test", e.fixes.single().edits.single().text)
     }
 
+    @Test fun `arguments for a superclass`() = one("a superclass is named without arguments",
+        "class Rect(w: float, h: float)\nclass Square(side: float) : Rect(side, side)\n" + body("print(Square(2.0).w)"))
+    @Test fun `a field of a struct that a map gave`() = one("this struct is a copy",
+        "struct P(x: float, y: float)\n" + body("let places = [\"home\": P(1.0, 2.0)]", "places[\"home\"]!.x = 5.0"))
     @Test fun `a chained comparison`() = one("a comparison is not chained", body("let i = 3", "print(0 ≤ i < 5)"))
 
     @Test fun `a reserved word as a field name is one error, and constructing the type is not a second`() =

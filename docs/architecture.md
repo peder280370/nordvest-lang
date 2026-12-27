@@ -60,30 +60,36 @@ flowchart LR
 
 ## How values are represented
 
-Each type has one representation, whatever context it appears in.
+Each type has one representation, whatever context it appears in, except a `struct`, which has two.
 
 | Type | Representation |
 |---|---|
 | `int`, `char`, an enum, a type parameter | A 64-bit word (`i64`) |
 | `float` | `double` |
 | `bool` | `i1` |
-| Everything else: `str`, arrays, maps, classes, structs, records, closures | A pointer to a heap object whose header names its type |
+| A `struct` in a variable, a parameter or a result | Its fields, which the optimiser keeps in registers |
+| A `struct` in an array, a field, a map, a captured variable, or as a generic value | A pointer to a heap object: a box that is never changed once made |
+| Everything else: `str`, arrays, maps, classes, records, closures | A pointer to a heap object whose header names its type |
 | `T?` where `T` is a reference | That reference, or null |
 | `T?` of anything else (a number, a bool, an enum, another nullable) | Null, or a pointer to a box |
 
-Strings are UTF-8 with a length. Arrays are a pointer, a length and a capacity. Maps are hash tables. A `struct` is a heap object with copy-on-assignment semantics, not a stack value.
+Strings are UTF-8 with a length. Arrays are a pointer, a length and a capacity. Maps are hash tables that keep each key's hash. An array of numbers is memory the collector does not scan.
+
+**A struct is a value** ([ADR-008](decisions/ADR-008-structs-as-values.md)). `Vec2(a.x + b.x, a.y + b.y)` allocates nothing, and a function that takes and returns structs costs what one that takes and returns their fields would. Where a struct must be one word it is put in a box, and taking it out copies the fields; `xs[0].x = 1.0` takes the struct out, changes it and puts a new box back. A method of a struct is given the address of the struct it is called on.
 
 **Generics are erased.** There is one compiled copy of each generic function, and it receives a type descriptor for each type parameter as a hidden argument. The descriptor decides at run time what a `T?` looks like. Monomorphisation was the original plan and remains the way to make generic code faster.
 
 **Nullable numbers without a box.** When a `T?` of a number comes straight from a runtime call and is taken apart at once (`??`, `if let`, `guard let`, `for`), the compiler calls a twin of the function that writes the value to a local and returns whether there was one. A map lookup in a loop allocates nothing.
 
-**Dynamic calls** go through per-type method tables.
+**Dynamic calls** go through per-type method tables. Where the program has four types or fewer that the receiver can be, the call first tests for each and calls its method directly, which Clang can inline; anything else is looked up.
 
 ## What the emitter does for speed
 
-Clang does the optimising. The emitter's job is to hand it IR that it can optimise, and three things matter most.
+Clang does the optimising. The emitter's job is to hand it IR that it can optimise, and four things matter most.
 
-**Array indexing is emitted in place.** An index is a bounds check and a load, with the layout of the array written into the emitter, not a call into the runtime.
+**Array indexing is emitted in place.** An index is a bounds check and a load, with the layout of the array written into the emitter, not a call into the runtime. So are `push`, `pop`, and `÷` and `%` on integers, which call the runtime only to grow an array or to panic.
+
+**A lambda written at the call is a loop.** `xs.map(x → x * 2)`, and likewise `filter`, `reduce`, `forEach`, `any`, `all` and `count`, are built as loops with the body in place. A function passed by name, or a lambda with a block for a body, is a closure that the runtime calls for each element.
 
 **A hot loop is emitted twice.** For an innermost counted loop that calls nothing, one test before the loop establishes that every index it will use is in bounds. If so, a copy of the loop without bounds checks runs, which Clang can vectorise. If not, the original runs and panics at the right iteration.
 

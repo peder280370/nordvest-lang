@@ -69,7 +69,7 @@ private fun Elaborator.kernel(op: Int, indices: List<Var>, body: X, span: Source
 /** The values a kernel takes, in an array of words, and the call that runs it. Built when the emitter asks, since only then is the body settled. */
 private fun Elaborator.gpuCall(k: Kernel, ty: Ty, fn: String, ranges: List<X>): X = XLazy(ty) {
     val arr = Var(fresh("\$gpu"), TArray(TInt), false)
-    val stmts = mutableListOf<S>(SLet(arr, rt("nv_array_new", TArray(TInt), XInt(k.captures.size.toLong()), XSym("nv_desc_int"))))
+    val stmts = mutableListOf<S>(SLet(arr, rt("nv_array_new", TArray(TInt), XInt(k.captures.size.toLong()), XSym(WORD))))
     for (c in k.captures) stmts += SExpr(rt("nv_array_push", TUnit, XLocal(arr), word(if (c is Var) XLocal(c) else XGlobal(c as Global))))
     XBlock(stmts, XRt(fn, listOf<X>(XSym(k.symbol)) + ranges + XLocal(arr), ty))
 }

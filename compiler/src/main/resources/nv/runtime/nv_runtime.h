@@ -57,7 +57,7 @@ typedef struct NvMap     NvMap;
 
 extern const NvType nv_type_str, nv_type_array, nv_type_map, nv_type_box, nv_type_result,
                     nv_type_tuple, nv_type_closure, nv_type_cell;
-extern const NvDesc nv_desc_int, nv_desc_float, nv_desc_bool, nv_desc_unit, nv_desc_ref, nv_desc_char, nv_desc_struct, nv_desc_fn;
+extern const NvDesc nv_desc_int, nv_desc_word, nv_desc_float, nv_desc_bool, nv_desc_unit, nv_desc_ref, nv_desc_char, nv_desc_struct, nv_desc_fn;
 /* The descriptor of every `T?`. It acts as nv_desc_ref and is a separate object so that nv_some can tell
  * a nullable from a reference that is never nil. */
 extern const NvDesc nv_desc_opt;
@@ -139,6 +139,7 @@ NvStr     *nv_error_message(void *err);
 
 /* ── arrays ─────────────────────────────────────────────────────────────── */
 NvArray *nv_array_new(int64_t cap, const NvDesc *elem);
+NvArray *nv_array_sized(int64_t n, const NvDesc *elem);
 void     nv_array_push(NvArray *a, nv_word v);
 void     nv_array_bounds(int64_t i, int64_t len);          /* panics: index out of bounds */
 nv_word  nv_array_get(NvArray *a, int64_t i);

@@ -1,0 +1,39 @@
+// A generic method that returns T? and is taken apart at once gives a number without a box.
+import std.collections
+
+class Slot<T>(item: T?)
+    fn take() → T?
+        let was = item
+        item = nil
+        → was
+    fn peek() → T?
+        → item
+
+fn firstOf<T>(xs: [T]) → T?
+    → if xs.length > 0 then xs[0] else nil
+
+fn main()
+    let s = Stack<int>()
+    s.push(3)
+    s.push(0)
+    println(s.pop() ?? -1)
+    println(s.pop() ?? -1)
+    println(s.pop() ?? -1)
+    let f = Slot<float>(2.5)
+    println(f.peek() ?? 0.0)
+    println(f.take() ?? 0.0)
+    println(f.take() ?? 9.0)
+    let b = Slot<bool>(false)
+    if let v = b.take()
+        println(v)
+    if let v = b.take()
+        println("never")
+    let t = Slot<str>("text")
+    println(t.take() ?? "none")
+    println(t.take() ?? "none")
+    println(firstOf([7, 8]) ?? 0)
+    let none: [int] = []
+    println(firstOf(none) ?? 0)
+    guard let top = firstOf([1.5]) else
+        return
+    println(top)

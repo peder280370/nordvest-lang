@@ -1,0 +1,18 @@
+interface Shape
+    fn area() → float
+
+class Circle(r: float) : Shape
+    fn area() → float
+        → 3.0 * r * r
+
+class Rect(w: float, h: float) : Shape
+    fn area() → float
+        → w * h
+
+fn main()
+    let shapes: [Shape] = [if i % 2 == 0 then Circle(1.0 + i.toFloat()) else Rect(2.0, i.toFloat()) for i in [0, 1000[]
+    var total = 0.0
+    for round in [0, 100000[
+        for s in shapes
+            total += s.area()
+    println("{total:.1}")

@@ -62,6 +62,8 @@ object Hoist {
                 is XRt -> when (e.name) {
                     "nv_array_get", "nv_array_set" -> { indexings += e; e.args.forEach { walk(it) } }
                     "nv_array_len" -> e.args.forEach { walk(it) }
+                    // A struct made or copied: a value, and no array is the shorter for it.
+                    "nv_new", "nv_clone" -> if (e.ty.isStruct()) e.args.forEach { walk(it) } else plain = false
                     else -> plain = false
                 }
                 is XPrim -> if (e.op in setOf("int.wadd", "int.wsub", "int.wmul")) e.args.forEach { walk(it) } else plain = false

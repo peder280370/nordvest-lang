@@ -5,8 +5,8 @@ What runs today, measured. The roadmap is in PLAN.txt.
 
 Last measured: 2026-12-27, macOS arm64, Apple Clang 21.
 
-  Conformance programs    149 of 149 pass     tests/conformance/run.sh
-  Unit tests              1346 pass     ./gradlew build
+  Conformance programs    154 of 154 pass     tests/conformance/run.sh
+  Unit tests              1352 pass     ./gradlew build
   Examples                29 of 29 pass     examples/run.sh
 
 The conformance count is the number to watch: each program is compiled, run
@@ -15,7 +15,10 @@ pass on Linux x86_64 (CI, Ubuntu), the six gpu_ programs with their kernels on
 the CPU; gpu_structs, added later that day, has run on macOS only. On Linux arm64 the 136 programs of 2026-12-21 pass (see
 PLATFORMS); the five added on 2026-12-26 (seq_combinators, coll_building,
 opt_flow, str_interp_quantifier, lib_file_stream) and the new form of
-`yield` have not been run there (PLAN.txt, F22).
+`yield` have not been run there (PLAN.txt, F22). The five added on 2026-12-27
+with the changes to the generated code (struct_value_in_array,
+struct_methods_by_value, arr_lambda_in_place, opt_generic_number,
+class_dispatch_known_types) have run on macOS only.
 
 
 WHERE THE ROADMAP STANDS
@@ -71,7 +74,9 @@ Basics
   ok     ÷ % / with negative operands and zero        arith_division
          ÷ rounds down (-7 ÷ 2 is -4) but % truncates (-7 % 2 is -1), so
          a == (a ÷ b) * b + a % b fails when the signs differ. / on two
-         ints gives a float. ÷ and % by an int zero panic.
+         ints gives a float. ÷ and % by an int zero panic. Both are
+         emitted in place, so a known divisor costs a shift or a
+         multiplication.
   ok     x ∈ xs, x ∉ xs, p ⇒ q                         expr_membership_implies
          ∈ takes an array, a map, a string, anything with `contains`, or an
          interval. `[a, b]` after ∈ is the closed interval when x is a
@@ -210,6 +215,20 @@ Types
   ok     Inheritance                                  class_inheritance
   ok     Delegation with `by`, override               class_delegation
   ok     Structs copy on assignment                   struct_copy_on_assign
+  ok     A struct is a value in the generated code    struct_methods_by_value,
+         (ADR-008): its fields in registers when      struct_value_in_array
+         passed, returned and kept in a variable; a
+         box only in an array, a field, a map, a
+         captured variable or a generic value. One
+         taken out of those is a copy; a field of
+         one in an array or an object is changed
+         there (`xs[0].x = 1.0`), also by a method.
+         A field of a struct that a call or a map
+         gave is the error struct-copy.
+  ok     A call through an interface or a base class  class_dispatch_known_types
+         is a test of the type and a direct call
+         when the program has four types or fewer
+         it can be; otherwise looked up by name
   ok     Records                                      record_eq
   ok     Interfaces as parameter types                iface_as_param
   ok     Enums                                        enum_match
@@ -244,9 +263,10 @@ Null safety
   ok     `a ?|> f(_)`: the pipe that passes nil by    opt_flow
          At the precedence of `??`, so `a ?|> f(_) ?? d` reads as it
          looks. A left side that is never nil is an error.
-  ok     int?, float? and bool? from a function of    opt_flow
-         the program, taken apart at once, have no
-         box
+  ok     int?, float? and bool? from a function of    opt_flow,
+         the program, taken apart at once, have no    opt_generic_number
+         box; nor has the `T?` of a generic function
+         or method where T is such a type at the call
          The function has a second entry (`name$into`) that writes the
          value to a local of the caller. Not for a method reached through
          an interface, a function of a compiled package, or a result that
@@ -281,6 +301,14 @@ Collections
          nothing are made once, in front of it
   ok     map with a lambda, comprehensions            arr_map_lambda, arr_comprehension,
                                                       arr_comprehension_halfopen
+  ok     A lambda written at the call of map,         arr_lambda_in_place
+         filter, reduce, forEach, any, all or count
+         is a loop in place, not a call for each
+         element; one passed by name, with a block
+         body, a capture list, or that leaves
+         (`?? →`, `e?`) is a closure as before
+  ok     An array of int, float, bool or char is      arr_lambda_in_place
+         memory the collector does not scan
   ok     Matrix literals                              arr_matrix
   ok     sort() in place and sorted(): ints by an     arr_sort
          in-place radix sort, the rest by merge sort

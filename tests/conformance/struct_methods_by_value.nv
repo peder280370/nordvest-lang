@@ -1,0 +1,59 @@
+// Structs passed and returned by value, a generic struct, a struct behind an interface and in a T?.
+interface Named
+    fn name() → str
+    fn greeting() → str
+        → "hello {name()}"
+
+
+@derive(All)
+struct V(x: float, y: float)
+    fn plus(o: V) → V
+        → V(x + o.x, y + o.y)
+    fn scaled(k: float) → V
+        → V(x * k, y * k)
+
+
+struct Tag(id: int, label: str) : Named
+    fn name() → str
+        → "{label}#{id}"
+    fn renumber(n: int)
+        id = n
+
+
+struct Pair<A, B>(first: A, second: B)
+    fn swap() → Pair<B, A>
+        → Pair(second, first)
+
+fn far(v: V) → V?
+    → if v.x * v.x + v.y * v.y > 10.0 then v else nil
+
+fn nudged(v: V) → V
+    var w = v
+    w.x += 1.0
+    → w
+
+fn main()
+    var p = V(0.0, 0.0)
+    let step = V(1.0, 0.5)
+    for i in [0, 1000[
+        p = p.plus(step.scaled(0.001))
+    println("{p.x:.3} {p.y:.3}")
+    let q = nudged(p)
+    println("{p.x:.3} {q.x:.3}")
+    println(p == V(p.x, p.y))
+    println(q.copy(y: 0.0))
+    println(far(V(1.0, 1.0)) == nil)
+    if let f = far(V(3.0, 4.0))
+        println(f)
+    var t = Tag(7, "seven")
+    t.renumber(8)
+    let named: [Named] = [t, Tag(1, "one")]
+    println(named.map(n → n.name()))
+    let anything: any = t
+    if anything is Tag
+        println(anything.id)
+    let pair = Pair(V(1.0, 2.0), "v")
+    let back = pair.swap()
+    println("{back.first} {back.second.y}")
+    println(t.greeting())
+    println(named[1].greeting())

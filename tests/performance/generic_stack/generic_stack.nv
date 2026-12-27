@@ -1,0 +1,12 @@
+// A generic collection of the library holding integers: a million pushed and popped, sixty times.
+import std.collections
+
+fn main()
+    let s = Stack<int>()
+    var total = 0
+    for round in [0, 60[
+        for i in [0, 1000000[
+            s.push(i)
+        while !s.isEmpty()
+            total += s.pop() ?? 0
+    println(total)

@@ -92,6 +92,8 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     private val deferScopes get() = now.deferScopes
 
     private val defined = HashSet<String>()
+    /** Small functions the emitter writes for itself, once in a module, by name. */
+    private val helpers = LinkedHashMap<String, String>()
 
     fun emit(): String {
         program.fns.forEach { fnByInfo[it.info] = it; defined += it.info.llvmName }
@@ -108,7 +110,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             emitThunk(next)
         }
         for (g in program.globals) {
-            val r = g.ty.repr()
+            val r = g.ty.repr()      // a struct in a global is in its box
             if (r == "void") continue
             // In a build of several modules a global is one that the others may name.
             if (g.external) globals.appendLine("@${q(g.llvmName)} = external global $r")
@@ -126,9 +128,11 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         for (k in program.kernels) sb.appendLine("@${k.symbol} = external global i8")
         if (program.trace) sb.appendLine("@nv_trace_top = external thread_local global ptr")
         sb.appendLine()
+        structTypes.values.forEach { sb.appendLine(it) }
         sb.append(globals).appendLine()
         declares.values.forEach { sb.appendLine(it) }
         sb.appendLine().append(out)
+        helpers.values.forEach { sb.appendLine(it) }
         if (program.debugInfo && metadata.isNotEmpty()) sb.appendLine("!llvm.dbg.cu = !{!$DI_UNIT}").appendLine("!llvm.module.flags = !{!1, !2}")
         metadata.forEachIndexed { i, m -> sb.appendLine("!$i = $m") }
         return sb.toString()
@@ -137,7 +141,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     // ── names and constants ───────────────────────────────────────────────
 
     private fun q(name: String) = if (name.all { it.isLetterOrDigit() || it == '_' || it == '.' || it == '$' }) name else "\"${name.replace("\\", "\\5C").replace("\"", "\\22")}\""
-    private fun zero(r: String) = when { r == "ptr" -> "null"; r == "double" -> "0.0"; r == "i1" -> "false"; r.startsWith("<") -> "zeroinitializer"; else -> "0" }
+    private fun zero(r: String) = when { r == "ptr" -> "null"; r == "double" -> "0.0"; r == "i1" -> "false"; r.startsWith("<") || r.startsWith("%") -> "zeroinitializer"; else -> "0" }
     private fun t() = "%t${tmp++}"
     private fun label(base: String) = "$base.${lbl++}"
 
@@ -173,7 +177,8 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     }
 
     private fun staticDesc(ty: Ty): String = when (val h = ty.zonk().head()) {
-        TInt, TWord, is TParam, is TMeta -> "@nv_desc_int"
+        TInt -> "@nv_desc_int"
+        TWord, is TParam, is TMeta -> "@nv_desc_word"
         TFloat -> "@nv_desc_float"
         TBool -> "@nv_desc_bool"
         TChar -> "@nv_desc_char"
@@ -204,7 +209,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     private val diLines = HashMap<Pair<Int, Int>, Int>()
 
     private fun md(text: String): Int { metadata += text; return metadata.size - 1 }
-    private val diTypes = DebugTypes(::md) { id, text -> metadata[id] = text }
+    private val diTypes = DebugTypes(::md, { id, text -> metadata[id] = text }, ::isValue)
     private val diGlobals = mutableListOf<Int>()
     private var diMainFile = -1
 
@@ -220,7 +225,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         // The descriptor of a type parameter is kept visible: with it the debugger can show a value of that type.
         val descriptor = v.name.startsWith("\$d.")
         if (!named(v.name) && !descriptor) return
-        val type = (if (descriptor) diTypes.rawPointer else diTypes.of(v.ty)) ?: return
+        val type = (if (descriptor) diTypes.rawPointer else if (!v.boxed && structOf(v.ty) != null) diTypes.value(v.ty) else diTypes.of(v.ty)) ?: return
         val line = v.span?.start?.line?.takeIf { it > 0 && (v.file == null || v.file == curFile) } ?: curLine
         val file = diFile(curFile ?: return)
         val variable = md("!DILocalVariable(name: \"${DebugTypes.str(v.name)}\", ${if (arg > 0) "arg: $arg, " else ""}scope: !$diScope, file: !$file, line: $line, type: !$type" +
@@ -298,7 +303,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         "double" -> t().also { ins("$it = bitcast double $v to i64") }
         "i1" -> t().also { ins("$it = zext i1 $v to i64") }
         "ptr" -> t().also { ins("$it = ptrtoint ptr $v to i64") }
-        else -> if (r.startsWith("<")) simdEscape() else "0"
+        else -> if (r.startsWith("<")) simdEscape() else if (r.startsWith("%")) { val b = box(v, structByRep.getValue(r)); t().also { ins("$it = ptrtoint ptr $b to i64") } } else "0"
     }
 
     private fun simdEscape(): Nothing = throw ElabError(
@@ -310,8 +315,237 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         "double" -> t().also { ins("$it = bitcast i64 $v to double") }
         "i1" -> t().also { ins("$it = trunc i64 $v to i1") }
         "ptr" -> t().also { ins("$it = inttoptr i64 $v to ptr") }
-        else -> if (r.startsWith("<")) simdEscape() else ""
+        else -> if (r.startsWith("<")) simdEscape() else if (r.startsWith("%")) { val p = t(); ins("$p = inttoptr i64 $v to ptr"); unbox(p, structByRep.getValue(r)) } else ""
     }
+
+    // ── structs as values ─────────────────────────────────────────────────
+
+    /**
+     * A struct is a value (ADR-008): in a local, a parameter and a result it is an LLVM aggregate of
+     * its fields, which the optimiser takes apart into registers. Where a word is wanted (an array
+     * element, a field of an object, a map, a captured variable, a global, a generic or `any`
+     * value, a `T?`) it is a *box*: the heap object a struct always was, made by [toWord] and read
+     * by [fromWord]. A box is never changed once made, so two places may hold the same one; to
+     * change a field of a struct that is in a box, the struct is taken out, changed and put back
+     * ([Place]). A struct that contains itself, or has a struct above or below it, stays a reference.
+     */
+    private val valueStructs = HashMap<ClassInfo, Boolean>()
+    private fun isValue(c: ClassInfo): Boolean = valueStructs.getOrPut(c) {
+        fun inside(of: ClassInfo, seen: HashSet<ClassInfo>): Boolean = of.fields.any { f ->
+            val s = (f.ty.zonk().head() as? TClass)?.info
+            s != null && s.isValueType && (s === c || (seen.add(s) && inside(s, seen)))
+        }
+        c.isValueType && c.parent == null && c.subclasses.isEmpty() && !inside(c, HashSet())
+    }
+    private fun structOf(ty: Ty): ClassInfo? = (ty.zonk().head() as? TClass)?.info?.takeIf { isValue(it) }
+    /** The struct a `T?` of one holds, in its box. */
+    private fun heldStruct(ty: Ty): ClassInfo? = (ty.zonk().head() as? TNullable)?.inner?.let { structOf(it) }
+
+    private val structTypes = LinkedHashMap<String, String>()
+    private val structByRep = HashMap<String, ClassInfo>()
+    private fun structRep(c: ClassInfo): String {
+        val name = "%" + q("nv.S.${c.sym}")
+        if (structByRep.put(name, c) == null) {
+            structTypes[name] = ""
+            structTypes[name] = "$name = type { ${c.fields.joinToString(", ") { fieldRep(it) }} }"
+        }
+        return name
+    }
+    private fun fieldRep(f: FieldInfo): String = f.ty.rep().let { if (it == "void") "i64" else it }
+    /** The LLVM type of a value of this type as the emitter holds it: [repr], but a struct is its aggregate. */
+    private fun Ty.rep(): String = structOf(this)?.let { structRep(it) } ?: repr()
+    private fun fieldAt(addr: String, c: ClassInfo, k: Int) = t().also { ins("$it = getelementptr ${structRep(c)}, ptr $addr, i32 0, i32 $k") }
+
+    /**
+     * [v], which has the representation [from], where [to] is wanted. The two differ only for a
+     * struct, where the elaborator sees one type and here there are two forms: a struct given
+     * where a reference is taken (an interface, `any`, a `T?`) goes into its box, and back.
+     */
+    private fun fit(v: String, from: String, to: String): String = when {
+        from == to || v == "" -> v
+        from.startsWith("%") && to == "ptr" -> box(v, structByRep.getValue(from))
+        from == "ptr" && to.startsWith("%") -> unbox(v, structByRep.getValue(to))
+        else -> v
+    }
+
+    /** A function of the module's own, written once: [write] emits its body with the instruction helpers. */
+    private fun helper(name: String, signature: String, write: () -> Unit) {
+        if (name in helpers) return
+        helpers[name] = ""
+        val saved = now
+        now = PerFn()
+        write()
+        val text = "define internal $signature {\nentry:\n$allocas$body}\n"
+        now = saved
+        helpers[name] = text
+    }
+
+    /** The struct [v] as an object on the heap. */
+    private fun box(v: String, c: ClassInfo): String {
+        val r = structRep(c); val f = "nv.box.${c.sym}"
+        helper(f, "ptr @${q(f)}($r %v)") {
+            val p = call("nv_new", "ptr", listOf("ptr" to "@${q(c.llvmName)}"))
+            c.fields.forEachIndexed { k, field ->
+                if (field.ty.rep() == "void") return@forEachIndexed
+                val x = t(); ins("$x = extractvalue $r %v, $k")
+                ins("store i64 ${toWord(x, fieldRep(field))}, ptr ${wordPtr(p, Layout.FIELDS + k)}${word(Layout.FIELDS + k)}")
+            }
+            ins("ret ptr $p")
+        }
+        return t().also { ins("$it = call ptr @${q(f)}($r $v)") }
+    }
+
+    /** The struct that the object [p] holds. */
+    private fun unbox(p: String, c: ClassInfo): String {
+        val r = structRep(c); val f = "nv.unbox.${c.sym}"
+        helper(f, "$r @${q(f)}(ptr %p)") {
+            var v = "zeroinitializer"
+            c.fields.forEachIndexed { k, field ->
+                if (field.ty.rep() == "void") return@forEachIndexed
+                val w = t(); ins("$w = load i64, ptr ${wordPtr("%p", Layout.FIELDS + k)}${word(Layout.FIELDS + k)}")
+                val x = fromWord(w, fieldRep(field))
+                v = t().also { ins("$it = insertvalue $r $v, ${fieldRep(field)} $x, $k") }
+            }
+            ins("ret $r $v")
+        }
+        return t().also { ins("$it = call $r @${q(f)}(ptr $p)") }
+    }
+
+    /** Where a struct is, for code that reads or changes it there. */
+    private sealed class Place
+    /** In memory as itself: a local, or a field of one. */
+    private class Slot(val addr: String) : Place()
+    /** In a box that the word (or pointer) at [addr] holds: a field of an object, an array element, a captured variable, a global, a `T?`. */
+    private class Held(val addr: String, val word: Boolean, val tag: String) : Place() { var temp = "" }
+    /** Field [index] of the struct at [of], which is itself in a box. */
+    private class Part(val of: Place, val owner: ClassInfo, val index: Int) : Place()
+    /** Nowhere: a value that was computed. A change to it is seen by nobody. */
+    private class Copy(val value: String) : Place()
+
+    private fun held(addr: String, word: Boolean, tag: String = ""): Held = Held(addr, word, tag)
+    private fun cellOf(v: Var): Held {
+        val c = t(); ins("$c = load ptr, ptr ${slotOf(v)}")
+        return held(wordPtr(c, Layout.CELL_VALUE), true, word(Layout.CELL_VALUE))
+    }
+
+    /** Where the struct [x] is. What the place is made of (an object, an index) is computed here, once. */
+    private fun placeOf(x: X, c: ClassInfo): Place {
+        val value = structOf(x.ty) != null
+        when (x) {
+            is XLazy -> return placeOf(x.force(), c)
+            is XLocal -> return if (x.v.boxed) cellOf(x.v) else if (value) Slot(slotOf(x.v)) else held(slotOf(x.v), false)
+            is XGlobal -> return held("@${q(x.g.llvmName)}", false)
+            is XBlock -> { x.stmts.forEach { emitStmt(it) }; return placeOf(x.result, c) }
+            is XConv -> if (x.kind == Conv.RETYPE && (structOf(x.x.ty) != null || heldStruct(x.x.ty) != null)) return placeOf(x.x, c)
+            else if (x.kind == Conv.FROM_WORD && value) {
+                var w = x.x
+                while (w is XLazy) w = w.force()
+                if (w is XLoad) {
+                    val owner = structOf(w.obj.ty) ?: heldStruct(w.obj.ty)
+                    val k = w.index - Layout.FIELDS
+                    if (owner == null) return held(wordPtr(emitX(w.obj), w.index), true, word(w.index))
+                    // A field that is a struct by its declaration is part of its owner; one of a type parameter is a word that holds a box.
+                    val inline = fieldRep(owner.fields[k]).startsWith("%")
+                    val p = placeOf(w.obj, owner)
+                    when (p) {
+                        is Slot -> return if (inline) Slot(fieldAt(p.addr, owner, k)) else held(fieldAt(p.addr, owner, k), fieldRep(owner.fields[k]) == "i64")
+                        is Copy -> if (inline) return Copy(t().also { ins("$it = extractvalue ${structRep(owner)} ${p.value}, $k") })
+                        else -> if (inline) return Part(p, owner, k)
+                    }
+                    return Copy(fieldFrom(p, owner, k, structRep(c)))
+                }
+                if (w is XRt && w.name == "nv_array_get") {
+                    val a = emitX(w.args[0]); val i = emitX(w.args[1])
+                    return held(elementOf(w, a, i), true, tbaa("elem"))
+                }
+            }
+            else -> {}
+        }
+        val v = emitX(x)
+        return Copy(if (value) v else unbox(v, c))
+    }
+
+    private fun boxAt(p: Held): String {
+        if (!p.word) return t().also { ins("$it = load ptr, ptr ${p.addr}") }
+        val w = t(); ins("$w = load i64, ptr ${p.addr}${p.tag}")
+        return t().also { ins("$it = inttoptr i64 $w to ptr") }
+    }
+    private fun scratch(c: ClassInfo): String = "%s.${uid++}".also { allocas.appendLine("  $it = alloca ${structRep(c)}") }
+
+    /** The address of the struct at [p], to read or change: itself, or a copy taken out of its box that [leave] puts back. */
+    private fun enter(p: Place, c: ClassInfo): String = when (p) {
+        is Slot -> p.addr
+        is Copy -> scratch(c).also { ins("store ${structRep(c)} ${p.value}, ptr $it") }
+        is Held -> scratch(c).also { p.temp = it; ins("store ${structRep(c)} ${unbox(boxAt(p), c)}, ptr $it") }
+        is Part -> fieldAt(enter(p.of, p.owner), p.owner, p.index)
+    }
+
+    /** After a change made at [enter]'s address: a struct that was in a box is put back, in a new box. */
+    private fun leave(p: Place, c: ClassInfo) {
+        when (p) {
+            is Held -> {
+                val v = t(); ins("$v = load ${structRep(c)}, ptr ${p.temp}")
+                val b = box(v, c)
+                if (p.word) { val w = t(); ins("$w = ptrtoint ptr $b to i64"); ins("store i64 $w, ptr ${p.addr}${p.tag}") }
+                else ins("store ptr $b, ptr ${p.addr}")
+            }
+            is Part -> leave(p.of, p.owner)
+            is Slot, is Copy -> {}
+        }
+    }
+
+    /** Field [k] of the struct [obj], as a value of the representation [want]. */
+    private fun structField(obj: X, c: ClassInfo, k: Int, want: String): String = fieldFrom(placeOf(obj, c), c, k, want)
+    private fun fieldFrom(p: Place, c: ClassInfo, k: Int, want: String): String {
+        val fr = fieldRep(c.fields[k])
+        val v = when (p) {
+            is Slot -> t().also { ins("$it = load $fr, ptr ${fieldAt(p.addr, c, k)}") }
+            is Copy -> t().also { ins("$it = extractvalue ${structRep(c)} ${p.value}, $k") }
+            is Held -> {
+                // One word of the box: the rest of the struct is not needed.
+                val w = t(); ins("$w = load i64, ptr ${wordPtr(boxAt(p), Layout.FIELDS + k)}${word(Layout.FIELDS + k)}")
+                fromWord(w, fr)
+            }
+            is Part -> t().also { ins("$it = load $fr, ptr ${fieldAt(enter(p, c), c, k)}") }
+        }
+        return if (fr == want) v else fromWord(toWord(v, fr), want)
+    }
+
+    /** True for a method of a struct: it is given the address of the struct it is called on, so that what it changes is changed there. */
+    private fun byAddress(f: FnInfo): Boolean = f.hasSelf && f.cSymbol == null && f.owner?.let { isValue(it) } == true
+
+    /** Whether a method of a struct changes the struct it is called on; one whose body is elsewhere may. */
+    private val selfChanged = HashMap<FnInfo, Boolean>()
+    private fun changesSelf(f: FnInfo): Boolean {
+        selfChanged[f]?.let { return it }
+        val fn = fnByInfo[f] ?: return true
+        val self = fn.params.firstOrNull() ?: return false
+        selfChanged[f] = true       // while its body is read: a method that calls itself
+        fun rooted(x: X): Boolean = when (x) {
+            is XLocal -> x.v === self
+            is XLazy -> rooted(x.force())
+            is XConv -> (x.kind == Conv.FROM_WORD || x.kind == Conv.RETYPE) && rooted(x.x)
+            is XLoad -> rooted(x.obj)
+            else -> false
+        }
+        var changed = false
+        scan(fn.body + (fn.exit?.checks ?: emptyList())) { n ->
+            when (n) {
+                is SStore -> if (rooted(n.obj)) changed = true
+                is SAssign -> if (n.v === self) changed = true
+                is XAddr -> if (n.v === self) changed = true
+                is SCBlock -> if (self in n.vars) changed = true
+                is XCall -> if (byAddress(n.fn) && n.args.isNotEmpty() && rooted(n.args[0]) && changesSelf(n.fn)) changed = true
+                else -> {}
+            }
+        }
+        selfChanged[f] = changed
+        return changed
+    }
+
+    private fun lostChange(): Nothing = throw ElabError(
+        "this changes a field of a struct that is a copy: a struct taken out of a map, or returned by a call, is a value of its own. Put it in a variable, change that, and store it back",
+        if (curLine > 0) nv.compiler.lexer.SourceLocation(0, curLine, 1).let { nv.compiler.lexer.SourceSpan(it, it) } else null, curFile, code = "struct-copy")
 
     /**
      * The address of element [i] of the NvArray [a], after the bounds check.
@@ -328,6 +562,66 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         startBlock(inside)
         val data = t(); ins("$data = load ptr, ptr ${wordPtr(a, Layout.ARRAY_DATA)}${word(Layout.ARRAY_DATA)}")
         return t().also { ins("$it = getelementptr i64, ptr $data, i64 $i") }
+    }
+
+    /**
+     * `a.push(v)` where there is room: the store and the new length, in place. The runtime is called
+     * only to grow the array (and for nil, which it answers as it always did).
+     */
+    private fun arrayPush(a: String, v: String) {
+        declare("nv_array_push", "void", listOf("ptr", "i64"))
+        val len = word(Layout.ARRAY_LEN); val cap = word(Layout.ARRAY_CAP); val data = word(Layout.ARRAY_DATA); val elem = tbaa("elem")
+        helpers.getOrPut("nv.push") { """define internal void @nv.push(ptr %a, i64 %v) alwaysinline {
+entry:
+  %nil = icmp eq ptr %a, null
+  br i1 %nil, label %grow, label %some
+some:
+  %lp = getelementptr i64, ptr %a, i64 ${Layout.ARRAY_LEN}
+  %len = load i64, ptr %lp$len
+  %cp = getelementptr i64, ptr %a, i64 ${Layout.ARRAY_CAP}
+  %cap = load i64, ptr %cp$cap
+  %room = icmp slt i64 %len, %cap
+  br i1 %room, label %put, label %grow
+put:
+  %dp = getelementptr i64, ptr %a, i64 ${Layout.ARRAY_DATA}
+  %data = load ptr, ptr %dp$data
+  %e = getelementptr i64, ptr %data, i64 %len
+  store i64 %v, ptr %e$elem
+  %len1 = add i64 %len, 1
+  store i64 %len1, ptr %lp$len
+  ret void
+grow:
+  call void @nv_array_push(ptr %a, i64 %v)
+  ret void
+}
+""" }
+        ins("call void @nv.push(ptr $a, i64 $v)")
+    }
+
+    /** `a.pop()` of an array that has an element: the new length and the load, in place. The runtime is called for an empty one, to panic. */
+    private fun arrayPop(a: String): String {
+        declare("nv_array_pop", "i64", listOf("ptr"))
+        val len = word(Layout.ARRAY_LEN); val data = word(Layout.ARRAY_DATA); val elem = tbaa("elem")
+        helpers.getOrPut("nv.pop") { """define internal i64 @nv.pop(ptr %a) alwaysinline {
+entry:
+  %lp = getelementptr i64, ptr %a, i64 ${Layout.ARRAY_LEN}
+  %len = load i64, ptr %lp$len
+  %some = icmp sgt i64 %len, 0
+  br i1 %some, label %take, label %none
+take:
+  %len1 = add i64 %len, -1
+  store i64 %len1, ptr %lp$len
+  %dp = getelementptr i64, ptr %a, i64 ${Layout.ARRAY_DATA}
+  %data = load ptr, ptr %dp$data
+  %e = getelementptr i64, ptr %data, i64 %len1
+  %v = load i64, ptr %e$elem
+  ret i64 %v
+none:
+  %p = call i64 @nv_array_pop(ptr %a)
+  ret i64 %p
+}
+""" }
+        return t().also { ins("$it = call i64 @nv.pop(ptr $a)") }
     }
 
     private fun emitLoop(s: SWhile, fastBound: Pair<Var, String>?) {
@@ -433,7 +727,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
 
     // ── functions ─────────────────────────────────────────────────────────
 
-    private fun sig(fn: Fn) = fn.params.filter { it.ty.repr() != "void" }
+    private fun sig(fn: Fn) = fn.params.filter { it.ty.rep() != "void" }
 
 
     private fun beginTrace(fn: Fn) {
@@ -492,9 +786,9 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     /** What `return x` is in that form: the value stored, and whether there was one. */
     private fun emitInto(x: X?): String = when {
         x == null || x is XNull -> "false"
-        x is XRt && x.name == "nv_box" -> { val v = emitX(x.args[0]); ins("store i64 $v, ptr %into.out"); "true" }
+        x is XRt && (x.name == "nv_box" || x.name == "nv_some") -> { val v = emitX(x.args[0]); ins("store i64 $v, ptr %into.out"); "true" }
         x is XLazy -> emitInto(x.force())
-        x is XConv && x.kind == Conv.RETYPE && x.x.ty.zonk().repr() == "ptr" -> emitInto(x.x)
+        x is XConv && x.kind == Conv.RETYPE && x.x.ty.zonk().rep() == "ptr" -> emitInto(x.x)
         x is XBlock -> { x.stmts.forEach { emitStmt(it) }; emitInto(x.result) }
         x is XIf -> {
             val slot = "%if.${uid++}".also { allocas.appendLine("  $it = alloca i1") }
@@ -529,10 +823,12 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         val dbgDefine = if (into) "".also { diScope = -1; dbg = "" } else beginDebug(fn)
         coroutine = fn.coroutine
         beginTrace(fn)
-        retRepr = fn.info.ret.zonk().repr()
+        retRepr = fn.info.ret.zonk().rep()
         exit = fn.exit
         val ps = sig(fn)
-        val header = (ps.map { "${pz(it.ty.repr())} %a.${it.id}" } + (if (into) listOf("ptr %into.out") else emptyList())).joinToString(", ")
+        // A method of a struct has the address of the struct it was called on.
+        val self = if (fn.env == null && byAddress(fn.info)) ps.firstOrNull() else null
+        val header = (ps.map { "${if (it === self) "ptr" else pz(it.ty.rep())} %a.${it.id}" } + (if (into) listOf("ptr %into.out") else emptyList())).joinToString(", ")
         if (into) retRepr = "i1"
         if (coroutine) {
             coroutineIntrinsics()
@@ -543,12 +839,18 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             ins("%coro.hdl = call ptr @llvm.coro.begin(token %coro.id, ptr %coro.mem)")
         }
         for ((i, p) in ps.withIndex()) {
+            var given = "%a.${p.id}"
+            if (p === self) {
+                // It is the variable itself, unless something outlives the call: a closure, or a sequence that is asked for more later.
+                if (!p.boxed && !coroutine) { slots[p] = given; debugVar(p, given, i + 1); continue }
+                given = t().also { ins("$it = load ${p.ty.rep()}, ptr %a.${p.id}") }
+            }
             val slot = slotOf(p, i + 1)
             if (p.boxed) {
-                val w = toWord("%a.${p.id}", p.ty.repr())
+                val w = toWord(given, p.ty.rep())
                 val c = call("nv_cell_new", "ptr", listOf("i64" to w))
                 ins("store ptr $c, ptr $slot")
-            } else ins("store ${p.ty.repr()} %a.${p.id}, ptr $slot")
+            } else ins("store ${p.ty.rep()} $given, ptr $slot")
         }
         deferScopes.addLast(mutableListOf())
         if (coroutine) {
@@ -595,7 +897,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
 
     private fun slotOf(v: Var, arg: Int = 0): String = slots.getOrPut(v) {
         val name = "%v.${v.id}"
-        val r = if (v.boxed) "ptr" else v.ty.repr()
+        val r = if (v.boxed) "ptr" else v.ty.rep()
         if (r != "void") {
             allocas.appendLine("  $name = alloca $r")
             if (diScope >= 0) {
@@ -614,31 +916,63 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         val real: List<String>       // LLVM types of the real function's parameters
         val firstIsCtx: Boolean      // the real function takes self/env first
         if (fn != null) {
-            real = sig(fn).map { it.ty.repr() }
+            real = sig(fn).map { it.ty.rep() }
             firstIsCtx = fn.env != null || info.hasSelf
         } else if (info.external) {
             // In another module, with the arguments a function of the language takes: the object, a descriptor for each type parameter, the rest.
             if (info.decl is nv.compiler.nir.Elaborator.ExtFn) error("a function that a compiled package adds to a type cannot be passed as a value yet: wrap it, `x → x.${info.name}()`")
-            real = listOfNotNull(if (info.hasSelf) "ptr" else null) + info.typeParams.map { TRaw.repr() } + info.params.map { it.ty.repr() }.filter { it != "void" }
+            real = listOfNotNull(if (info.hasSelf) "ptr" else null) + info.typeParams.map { TRaw.rep() } + info.params.map { it.ty.rep() }.filter { it != "void" }
             firstIsCtx = info.hasSelf
-            declare(info.llvmName, info.ret.repr(), real)
+            declare(info.llvmName, info.ret.rep(), real)
         } else {
-            real = info.params.map { it.ty.repr() }.filter { it != "void" }
+            real = info.params.map { it.ty.rep() }.filter { it != "void" }
             firstIsCtx = false
-            declare(info.cSymbol ?: info.llvmName, info.ret.repr(), real)
+            declare(info.cSymbol ?: info.llvmName, info.ret.rep(), real)
         }
         val rest = if (firstIsCtx) real.drop(1) else real
         now = PerFn()
         val args = mutableListOf<String>()
-        if (firstIsCtx) args += "ptr %ctx"
+        if (firstIsCtx && byAddress(info) && fn?.env == null) {
+            // The object is the struct's box: the method is given a copy to work on.
+            val c = info.owner!!
+            ins("%self = alloca ${structRep(c)}")
+            ins("store ${structRep(c)} ${unbox("%ctx", c)}, ptr %self")
+            args += "ptr %self"
+        }
+        else if (firstIsCtx) args += "ptr %ctx"
         rest.forEachIndexed { i, r -> args += "${pz(r)} ${fromWord("%w$i", r)}" }
-        val ret = if (fn?.coroutine == true) "ptr" else info.ret.zonk().repr()
+        val ret = if (fn?.coroutine == true) "ptr" else info.ret.zonk().rep()
         val target = "@${q(if (fn != null) info.llvmName else (info.cSymbol ?: info.llvmName))}"
         if (ret == "void") { ins("call void $target(${args.joinToString(", ")})"); ins("ret i64 0") }
         else { val r = t(); ins("$r = call ${rz(ret)} $target(${args.joinToString(", ")})"); ins("ret i64 ${toWord(r, ret)}") }
         val ps = (listOf("ptr %ctx") + rest.indices.map { "i64 %w$it" }).joinToString(", ")
         out.appendLine("define internal i64 @${q(info.llvmName + "\$w")}($ps) {").appendLine("entry:").append(body).appendLine("}").appendLine()
     }
+
+    /**
+     * The types of this module that the receiver of a dynamic call can be, each with the function
+     * the runtime's lookup would find for it (`nv_method`: the type's own table, then its parents');
+     * empty when they are many, or the receiver's type says nothing (`any`, a type parameter).
+     */
+    private fun implementers(x: XCallDyn): List<Pair<ClassInfo, FnInfo>> {
+        val of = (x.recv.ty.zonk().head() as? TClass)?.info ?: return emptyList()
+        val found = implementersOf.getOrPut(of to x.sel) {
+            val out = ArrayList<Pair<ClassInfo, FnInfo>>()
+            for (c in program.classes) {
+                if (c.external || c.kind == ClassKind.INTERFACE || !c.isSubclassOf(of)) continue
+                val f = when {
+                    x.sel.startsWith("get:") -> c.findProperty(x.sel.drop(4))
+                    x.sel.startsWith("set:") -> c.findSetter(x.sel.drop(4))
+                    else -> c.findMethods(x.sel).firstOrNull()
+                } ?: continue
+                if (f.isAbstract || (fnByInfo[f] == null && f.cSymbol == null)) continue
+                out += c to f
+            }
+            if (out.size > DIRECT) emptyList() else out
+        }
+        return found
+    }
+    private val implementersOf = HashMap<Pair<ClassInfo, String>, List<Pair<ClassInfo, FnInfo>>>()
 
     private fun thunkOf(info: FnInfo): String { thunksNeeded += info; return "@${q(info.llvmName + "\$w")}" }
 
@@ -682,7 +1016,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         } else {
             val m = program.main
             if (m != null) {
-                val r = m.ret.zonk().repr()
+                val r = m.ret.zonk().rep()
                 if (r == "ptr") {
                     declare("nv_main_result", "i32", listOf("ptr"))
                     sb.appendLine("  %r = call ptr @${q(m.llvmName)}()").appendLine("  %rc = call i32 @nv_main_result(ptr %r)")
@@ -781,7 +1115,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     }
 
     private fun storeVar(v: Var, value: String, init: Boolean) {
-        val r = v.ty.repr()
+        val r = v.ty.rep()
         if (v.boxed) {
             val w = toWord(value, r)
             if (init) {
@@ -798,16 +1132,32 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         if (terminated) return
         when (s) {
             is SLet -> {
-                val r = s.v.ty.zonk().repr()
+                val r = s.v.ty.zonk().rep()
                 val value = if (s.init != null) emitX(s.init) else zero(r)
                 if (r != "void" || s.v.boxed) storeVar(s.v, if (r == "void") "0" else value, true)
             }
             is SBindCell -> ins("store ptr ${emitX(s.cell)}, ptr ${slotOf(s.v)}")
             is SAssign -> { val v = emitX(s.x); storeVar(s.v, v, false) }
-            is SAssignGlobal -> { val v = emitX(s.x); val r = s.g.ty.repr(); if (r != "void") ins("store $r $v, ptr @${q(s.g.llvmName)}") }
+            is SAssignGlobal -> {
+                val v = emitX(s.x); val r = s.g.ty.repr()
+                if (r != "void") ins("store $r ${structOf(s.g.ty)?.let { box(v, it) } ?: v}, ptr @${q(s.g.llvmName)}")
+            }
             is SStore -> {
+                val c = structOf(s.obj.ty) ?: heldStruct(s.obj.ty)
+                if (c != null) {
+                    // The struct is changed where it is; one in a box is taken out, changed and put back.
+                    val k = s.index - Layout.FIELDS
+                    val fr = fieldRep(c.fields[k])
+                    val p = placeOf(s.obj, c)
+                    if (p is Copy) lostChange()
+                    val inner = (s.x as? XConv)?.takeIf { it.kind == Conv.TO_WORD && it.x.ty.zonk().rep() == fr }?.x
+                    val v = if (inner != null) emitX(inner) else fromWord(toWord(emitX(s.x), s.x.ty.zonk().rep()), fr)
+                    ins("store $fr ${if (v == "") "0" else v}, ptr ${fieldAt(enter(p, c), c, k)}")
+                    leave(p, c)
+                    return
+                }
                 val o = emitX(s.obj); val v = emitX(s.x)
-                val w = toWord(v, s.x.ty.repr())
+                val w = toWord(v, s.x.ty.rep())
                 ins("store i64 $w, ptr ${wordPtr(o, s.index)}${word(s.index)}")
             }
             is SExpr -> emitX(s.x)
@@ -843,7 +1193,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
                     } finally { exit = post }
                     return
                 }
-                val v = if (intoForm) emitInto(s.x) else s.x?.let { emitX(it) }
+                val v = if (intoForm) emitInto(s.x) else s.x?.let { fit(emitX(it), it.ty.zonk().rep(), retRepr) }
                 runDefers(0)
                 endTrace()
                 if (coroutine) br("coro.final")
@@ -874,10 +1224,10 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         is XFloat -> floatLit(x.v)
         is XBool -> if (x.v) "true" else "false"
         is XStr -> strConst(x.v)
-        is XNull -> zero(x.ty.repr())
+        is XNull -> zero(x.ty.rep())
         XUnit -> ""
         is XLocal -> {
-            val v = x.v; val r = v.ty.zonk().repr()
+            val v = x.v; val r = v.ty.zonk().rep()
             if (v.boxed) {
                 val c = t(); ins("$c = load ptr, ptr ${slotOf(v)}")
                 val w = t(); ins("$w = load i64, ptr ${wordPtr(c, Layout.CELL_VALUE)}${word(Layout.CELL_VALUE)}")
@@ -885,29 +1235,62 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
             } else if (r == "void") "" else t().also { ins("$it = load $r, ptr ${slotOf(v)}") }
         }
         is XAddr -> slotOf(x.v)
-        is XGlobal -> { val r = x.g.ty.repr(); if (r == "void") "" else t().also { ins("$it = load $r, ptr @${q(x.g.llvmName)}") } }
+        is XGlobal -> {
+            val r = x.g.ty.repr()
+            if (r == "void") "" else { val v = t(); ins("$v = load $r, ptr @${q(x.g.llvmName)}"); structOf(x.g.ty)?.let { unbox(v, it) } ?: v }
+        }
         is XCall -> {
-            val args = x.args.map { it.ty.zonk().repr() to emitX(it) }.filter { it.first != "void" }
+            val foreign = x.fn.cSymbol != null
+            val there = byAddress(x.fn)
+            var after: (() -> Unit)? = null
+            val args = x.args.mapIndexed { i, a ->
+                val c = structOf(a.ty)
+                if (i == 0 && there) {
+                    // The method works on the struct where it is; one in a box is put back if the method changes it.
+                    val owner = x.fn.owner!!
+                    val p = placeOf(a, owner)
+                    val at = enter(p, owner)
+                    if ((p is Held || p is Part) && changesSelf(x.fn)) after = { leave(p, owner) }
+                    "ptr" to at
+                }
+                // A C function is given the box, and so is a method that an interface gives the struct: its `self` is any object of the interface.
+                else if (c != null && (foreign || (i == 0 && x.fn.hasSelf))) "ptr" to box(emitX(a), c)
+                else a.ty.zonk().rep() to emitX(a)
+            }.filter { it.first != "void" }.let { given ->
+                // Each argument in the form the function's parameter has.
+                val takes = fnByInfo[x.fn]?.let { sig(it) }?.takeIf { it.size == given.size } ?: return@let given
+                given.mapIndexed { i, (r, v) -> val want = if (i == 0 && there) "ptr" else takes[i].ty.zonk().rep(); (if (want == "void") r else want) to fit(v, r, want) }
+            }
             val name = x.fn.cSymbol ?: x.fn.llvmName
             val slot = x.slot
             if (slot != null) {
                 val out = emitX(slot)
                 val a = (args.map { "${pz(it.first)} ${it.second}" } + "ptr $out").joinToString(", ")
-                return if (fnByInfo[x.fn] != null) t().also { ins("$it = call i1 @${q(name + "\$into")}($a)") }
+                val has = if (fnByInfo[x.fn] != null) t().also { ins("$it = call i1 @${q(name + "\$into")}($a)") }
                 else {
                     // Its body is not in this module: the ordinary call, and the box taken apart here.
                     declare(name, "ptr", args.map { it.first })
                     val p = t(); ins("$p = call ptr @${q(name)}(${args.joinToString(", ") { "${pz(it.first)} ${it.second}" }})")
                     unboxInto(p, out)
                 }
+                after?.invoke()
+                return has
             }
-            val ret = x.ty.zonk().repr()
+            val back = if (foreign) structOf(x.ty) else null
+            val ret = if (back != null) "ptr" else x.ty.zonk().rep()
             if (fnByInfo[x.fn] == null) declare(name, ret, args.map { it.first })
             val a = args.joinToString(", ") { "${pz(it.first)} ${it.second}" }
-            if (ret == "void") { ins("call void @${q(name)}($a)"); "" } else t().also { ins("$it = call ${rz(ret)} @${q(name)}($a)") }
+            val r = if (ret == "void") { ins("call void @${q(name)}($a)"); "" } else t().also { ins("$it = call ${rz(ret)} @${q(name)}($a)") }
+            after?.invoke()
+            if (back != null) unbox(r, back) else r
         }
         is XRt -> {
-            val args = x.args.map { it.ty.zonk().repr() to emitX(it) }.filter { it.first != "void" }
+            val made = structOf(x.ty)
+            // A struct is made of zeros and is its own copy; the runtime is given a struct in its box.
+            if (made != null && x.name == "nv_new") return "zeroinitializer"
+            if (made != null && x.name == "nv_clone") return emitX(x.args[0])
+            val args = x.args.map { a -> val c = structOf(a.ty); if (c != null) "ptr" to box(emitX(a), c) else a.ty.zonk().rep() to emitX(a) }.filter { it.first != "void" }
+            if (made != null) return unbox(call(x.name, "ptr", args, x.noreturn), made)
             // Array indexing is emitted in place, so that Clang can optimise the loop around it.
             when (x.name) {
                 "nv_yield" -> {
@@ -915,6 +1298,8 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
                     ins("store i64 ${args[0].second}, ptr %coro.promise")
                     suspend(); ""
                 }
+                "nv_array_push" -> { arrayPush(args[0].second, args[1].second); "" }
+                "nv_array_pop" -> arrayPop(args[0].second)
                 "nv_array_get" -> t().also { ins("$it = load i64, ptr ${elementOf(x, args[0].second, args[1].second)}${tbaa("elem")}") }
                 "nv_array_set" -> { ins("store i64 ${args[2].second}, ptr ${elementOf(x, args[0].second, args[1].second)}${tbaa("elem")}"); "" }
                 "nv_array_len" -> arrayLength(args[0].second)
@@ -934,29 +1319,62 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
                     startBlock(inside)
                     ""
                 }
-                else -> call(x.name, x.ty.repr(), args, x.noreturn)
+                else -> call(x.name, x.ty.rep(), args, x.noreturn)
             }
         }
         is XCallClosure -> {
             val f = emitX(x.f)
-            val args = x.args.map { toWord(emitX(it), it.ty.zonk().repr()) }
+            val args = x.args.map { toWord(emitX(it), it.ty.zonk().rep()) }
             val fp = t(); ins("$fp = load ptr, ptr ${wordPtr(f, Layout.CLOSURE_FN)}${word(Layout.CLOSURE_FN)}")
             t().also { ins("$it = call i64 $fp(${(listOf("ptr $f") + args.map { a -> "i64 $a" }).joinToString(", ")})") }
         }
         is XCallDyn -> {
             val o = emitX(x.recv)
-            val args = x.args.map { toWord(emitX(it), it.ty.zonk().repr()) }
-            val fp = call("nv_method", "ptr", listOf("ptr" to o, "ptr" to cstr(x.sel)))
-            t().also { ins("$it = call i64 $fp(${(listOf("ptr $o") + args.map { a -> "i64 $a" }).joinToString(", ")})") }
+            val args = x.args.map { toWord(emitX(it), it.ty.zonk().rep()) }
+            val passed = (listOf("ptr $o") + args.map { a -> "i64 $a" }).joinToString(", ")
+            fun looked(): String {
+                val fp = call("nv_method", "ptr", listOf("ptr" to o, "ptr" to cstr(x.sel)))
+                return t().also { ins("$it = call i64 $fp($passed)") }
+            }
+            val known = implementers(x)
+            if (known.isEmpty()) looked()
+            else {
+                // The few types the receiver can be are asked for by name, each with a call that
+                // can be inlined; anything else (nil, a type of another module) is looked up.
+                val slot = "%dyn.${uid++}".also { allocas.appendLine("  $it = alloca i64") }
+                val end = label("dyn.end"); val slow = label("dyn.any"); val some = label("dyn.some")
+                val nil = t(); ins("$nil = icmp eq ptr $o, null")
+                condBr(nil, slow, some)
+                startBlock(some)
+                val type = t(); ins("$type = load ptr, ptr ${wordPtr(o, 1)}")
+                for ((c, f) in known) {
+                    val hit = label("dyn.is"); val next = label("dyn.not")
+                    val same = t(); ins("$same = icmp eq ptr $type, @${q(c.llvmName)}")
+                    condBr(same, hit, next)
+                    startBlock(hit)
+                    val r = t(); ins("$r = call i64 ${thunkOf(f)}($passed)")
+                    ins("store i64 $r, ptr $slot"); br(end)
+                    startBlock(next)
+                }
+                br(slow)
+                startBlock(slow)
+                val r = looked(); ins("store i64 $r, ptr $slot"); br(end)
+                startBlock(end)
+                t().also { ins("$it = load i64, ptr $slot") }
+            }
         }
-        is XLoad -> { val o = emitX(x.obj); t().also { ins("$it = load i64, ptr ${wordPtr(o, x.index)}${word(x.index)}") } }
+        is XLoad -> {
+            val c = structOf(x.obj.ty)
+            if (c != null) structField(x.obj, c, x.index - Layout.FIELDS, "i64")
+            else { val o = emitX(x.obj); t().also { ins("$it = load i64, ptr ${wordPtr(o, x.index)}${word(x.index)}") } }
+        }
         is XConv -> emitConv(x)
         is XBin -> emitBin(x)
-        is XNeg -> { val v = emitX(x.x); if (x.x.ty.zonk().repr() == "double") t().also { ins("$it = fneg double $v") } else if (checksInt(x.x.ty.zonk().head())) overflowing("ssub", "0", v).first else t().also { ins("$it = sub i64 0, $v") } }
+        is XNeg -> { val v = emitX(x.x); if (x.x.ty.zonk().rep() == "double") t().also { ins("$it = fneg double $v") } else if (checksInt(x.x.ty.zonk().head())) overflowing("ssub", "0", v).first else t().also { ins("$it = sub i64 0, $v") } }
         is XNot -> { val v = emitX(x.x); t().also { ins("$it = xor i1 $v, true") } }
         is XBitNot -> { val v = emitX(x.x); t().also { ins("$it = xor i64 $v, -1") } }
         is XIf -> {
-            val r = x.ty.zonk().repr()
+            val r = x.ty.zonk().rep()
             val slot = if (r == "void") null else "%if.${uid++}".also { allocas.appendLine("  $it = alloca $r") }
             val c = emitX(x.c)
             val a = label("ift"); val b = label("iff"); val e = label("ifend")
@@ -1003,8 +1421,15 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     }
 
     private fun emitConv(x: XConv): String {
+        val to = x.ty.zonk().rep()
+        // A field of a struct, read as what it is: no word in between.
+        if (x.kind == Conv.FROM_WORD) {
+            var w = x.x
+            while (w is XLazy) w = w.force()
+            if (w is XLoad) structOf(w.obj.ty)?.let { c -> return structField(w.obj, c, w.index - Layout.FIELDS, to) }
+        }
         val v = emitX(x.x)
-        val from = x.x.ty.zonk().repr(); val to = x.ty.zonk().repr()
+        val from = x.x.ty.zonk().rep()
         return when (x.kind) {
             Conv.TO_WORD -> toWord(v, from)
             Conv.FROM_WORD -> fromWord(v, to)
@@ -1016,7 +1441,7 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
 
     private fun emitBin(x: XBin): String {
         val lt = x.l.ty.zonk().head()
-        val r = x.l.ty.zonk().repr()
+        val r = x.l.ty.zonk().rep()
         val a = emitX(x.l); val b = emitX(x.r)
         fun cmp(pred: String, ty: String = r) = t().also { ins("$it = ${if (ty == "double") "fcmp" else "icmp"} $pred $ty $a, $b") }
         fun arith(op: String) = t().also { ins("$it = $op $r $a, $b") }
@@ -1059,8 +1484,8 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
                 BinaryOp.PLUS -> if (checksInt(lt)) overflowing("sadd", a, b).first else arith("add")
                 BinaryOp.MINUS -> if (checksInt(lt)) overflowing("ssub", a, b).first else arith("sub")
                 BinaryOp.STAR -> if (checksInt(lt)) overflowing("smul", a, b).first else arith("mul")
-                BinaryOp.INT_DIV, BinaryOp.SLASH -> call("nv_idiv", "i64", listOf("i64" to a, "i64" to b))
-                BinaryOp.MOD -> call("nv_imod", "i64", listOf("i64" to a, "i64" to b))
+                BinaryOp.INT_DIV, BinaryOp.SLASH -> inlineDivision("idiv", a, b)
+                BinaryOp.MOD -> inlineDivision("imod", a, b)
                 BinaryOp.POWER -> call(if (checksInt(lt)) "nv_ipow_checked" else "nv_ipow", "i64", listOf("i64" to a, "i64" to b))
                 BinaryOp.BIT_AND -> arith("and"); BinaryOp.BIT_OR -> arith("or"); BinaryOp.BIT_XOR -> arith("xor")
                 BinaryOp.LSHIFT -> arith("shl"); BinaryOp.RSHIFT -> arith("ashr")
@@ -1069,6 +1494,50 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
                 else -> error("operator ${x.op} is not defined on int")
             }
         }
+    }
+
+    /**
+     * `÷` and `%` on `int`, as a function of the module that is always inlined: a divisor that is
+     * known becomes a shift or a multiplication, where a call into the runtime (a separate object)
+     * cost more than the division. Zero goes to the runtime function, which panics; -1 is taken
+     * apart because the least int divided by it has no answer in LLVM. `÷` rounds down, `%` truncates.
+     */
+    private fun inlineDivision(which: String, a: String, b: String): String {
+        declare("nv_$which", "i64", listOf("i64", "i64"))
+        helpers.getOrPut("nv.$which") {
+            val body = if (which == "idiv") """
+neg:
+  %n = sub i64 0, %a
+  ret i64 %n
+div:
+  %q = sdiv i64 %a, %b
+  %r = srem i64 %a, %b
+  %nz = icmp ne i64 %r, 0
+  %x = xor i64 %r, %b
+  %sd = icmp slt i64 %x, 0
+  %adj = and i1 %nz, %sd
+  %q1 = add i64 %q, -1
+  %res = select i1 %adj, i64 %q1, i64 %q
+  ret i64 %res""" else """
+neg:
+  ret i64 0
+div:
+  %r = srem i64 %a, %b
+  ret i64 %r"""
+            """define internal i64 @nv.$which(i64 %a, i64 %b) alwaysinline {
+entry:
+  %z = icmp eq i64 %b, 0
+  br i1 %z, label %zero, label %ok
+zero:
+  %p = call i64 @nv_$which(i64 %a, i64 %b)
+  unreachable
+ok:
+  %m = icmp eq i64 %b, -1
+  br i1 %m, label %neg, label %div$body
+}
+"""
+        }
+        return t().also { ins("$it = call i64 @nv.$which(i64 $a, i64 $b)") }
     }
 
     /** Pointer and SIMD operations, emitted inline. */
@@ -1216,9 +1685,9 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
      * `$out` to the result; each is bound to a register chosen by LLVM.
      */
     private fun emitAsm(x: XAsm): String {
-        val ins = x.inputs.map { (_, e) -> e.ty.zonk().repr() to emitX(e) }
+        val ins = x.inputs.map { (_, e) -> e.ty.zonk().rep() to emitX(e) }
         var template = x.template
-        val hasOut = x.output != null && x.ty.repr() != "void"
+        val hasOut = x.output != null && x.ty.rep() != "void"
         var n = 0
         // `$name` and `${name:m}` become LLVM's positional `$0` and `${0:m}`.
         fun bind(name: String) {
@@ -1231,11 +1700,11 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
         val fpReg = if (program.targetArch.contains("arm") || program.targetArch.contains("aarch")) "w" else "x"
         fun reg(r: String) = if (r == "double") fpReg else "r"
         val constraints = mutableListOf<String>()
-        if (hasOut) constraints += "=&" + reg(x.ty.repr())
+        if (hasOut) constraints += "=&" + reg(x.ty.rep())
         ins.forEach { constraints += reg(it.first) }
         x.clobbers.forEach { constraints += "~{$it}" }
         val (enc, _) = bytes(template)
-        val retTy = if (hasOut) x.ty.repr() else "void"
+        val retTy = if (hasOut) x.ty.rep() else "void"
         val args = ins.joinToString(", ") { "${it.first} ${it.second}" }
         val callee = "$retTy asm sideeffect \"$enc\", \"${constraints.joinToString(",")}\""
         return if (hasOut) t().also { ins("$it = call $callee($args)") } else { ins("call $callee($args)"); "" }
@@ -1244,10 +1713,12 @@ class LlvmEmitter(private val program: Program, private val targetTriple: String
     companion object {
         private const val DI_UNIT = 0
         private const val DI_FN_TYPE = 3
+        /** How many types a dynamic call asks for by name before it looks the method up. */
+        const val DIRECT = 4
         val RUNTIME_GLOBALS = listOf(
             "nv_type_str", "nv_type_array", "nv_type_map", "nv_type_box", "nv_type_result", "nv_type_tuple",
             "nv_type_closure", "nv_type_cell",
-            "nv_desc_int", "nv_desc_float", "nv_desc_bool", "nv_desc_unit", "nv_desc_ref", "nv_desc_char",
+            "nv_desc_int", "nv_desc_word", "nv_desc_float", "nv_desc_bool", "nv_desc_unit", "nv_desc_ref", "nv_desc_char",
             "nv_desc_struct", "nv_desc_fn", "nv_desc_opt",
         )
     }

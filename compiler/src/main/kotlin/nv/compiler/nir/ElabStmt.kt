@@ -795,13 +795,14 @@ private fun Elaborator.assign(s: AssignStmt, out: MutableList<S>) {
         }
         is MemberAccessExpr -> {
             val r = expr(t.receiver, null)
+            if (r.ty.isStruct()) { assignMember(placed(r, out, t.receiver.span), t.member, ::newValue, out, s.span); return }
             val (let, tmp) = temp(r, "recv")
             out += let
             assignMember(tmp, t.member, ::newValue, out, s.span)
         }
         is IndexExpr -> {
             val r0 = expr(t.receiver, null)
-            val (let, r) = temp(r0, "recv")
+            val (let, r) = if (r0.ty.isStruct()) SBlock(emptyList()) to placed(r0, out, t.receiver.span) else temp(r0, "recv")
             out += let
             val idx = t.indices.map { it.expr ?: err("'*' cannot be assigned through", it.span) }
             when (val rtp = r.ty.head()) {
@@ -852,6 +853,30 @@ private fun Elaborator.assign(s: AssignStmt, out: MutableList<S>) {
         else -> err("this expression cannot be assigned to", s.target.span)
     }
 }
+
+/**
+ * The struct [x] as the place it is in, for an assignment to one of its fields: a struct is a
+ * value, so a temporary that held it would be a copy, and the change would be made to that. What
+ * the place is made of (the object a field belongs to, an array and an index) is put in
+ * temporaries, so that it is worked out once though the place is read and written. A struct that
+ * is in no place (the result of a call, what a map gave) cannot be assigned through.
+ */
+internal fun Elaborator.placed(x: X, out: MutableList<S>, span: SourceSpan?): X {
+    fun kept(part: X, name: String): X { val (let, v) = temp(part, name); out += let; return v }
+    return when (x) {
+        is XLocal, is XGlobal -> x
+        is XLazy -> placed(x.force(), out, span)
+        is XConv -> XConv(x.kind, placed(x.x, out, span), x.ty)
+        is XLoad -> XLoad(if (x.obj.ty.isStruct()) placed(x.obj, out, span) else kept(x.obj, "recv"), x.index)
+        is XRt -> if (x.name == "nv_array_get") XRt(x.name, listOf(kept(x.args[0], "arr"), kept(x.args[1], "idx")), x.ty)
+            else notPlaced(span)
+        else -> notPlaced(span)
+    }
+}
+
+private fun Elaborator.notPlaced(span: SourceSpan?): Nothing = throw ElabError(
+    "this struct is a copy, and a change to its field would be made to the copy: a struct is a value, and what a call or a map gives is one of its own. " +
+        "Put it in a `var`, change that, and store it back", span, currentFile, code = "struct-copy")
 
 private fun Elaborator.assignMember(obj: X, name: String, newValue: (() -> X, Ty) -> X, out: MutableList<S>, span: SourceSpan) {
     val t = obj.ty.head() as? TClass ?: err("cannot assign to member '$name' of ${obj.ty.zonk().show()}", span)
