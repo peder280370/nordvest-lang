@@ -55,3 +55,17 @@ tasks.register<JavaExec>("vscodeFiles") {
     mainClass.set("nv.tools.VsCodeFilesKt")
     args(rootProject.file("ide/nv-vscode").path)
 }
+
+// The pictures of code in README.md: an SVG beside each .nv file of docs/readme (nv.tools.CodePictures), since
+// GitHub has no grammar for the language. CodePicturesTest fails when one is stale. The characters are drawn
+// as shapes from two fonts, which are looked for where macOS and IntelliJ IDEA keep them.
+tasks.register<JavaExec>("readmePictures") {
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("nv.tools.CodePicturesKt")
+    systemProperty("java.awt.headless", "true")
+    args(
+        rootProject.file("docs/readme").path,
+        providers.gradleProperty("codeFont").getOrElse("/Applications/IntelliJ IDEA.app/Contents/jbr/Contents/Home/lib/fonts/JetBrainsMono-Regular.ttf"),
+        providers.gradleProperty("mathsFont").getOrElse("/System/Library/Fonts/Supplemental/STIXTwoMath.otf"),
+    )
+}

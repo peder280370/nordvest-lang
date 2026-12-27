@@ -1,0 +1,3 @@
+[sum[y * width + x] + (∑ s ∈ [0, count[:
+     radiance(shapes, materials, tree, lamps, texels, view, x, y, width, height, first + s))
+ for y ∈ [0, height[ for x ∈ [0, width[ gpu]

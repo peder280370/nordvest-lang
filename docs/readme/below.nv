@@ -1,0 +1,16 @@
+fn dot(a: [float], b: [float]) → float
+    var acc = f64x4.zero()                        // four doubles in one register
+    var i = 0
+    while i + 4 ≤ a.length
+        acc = acc + f64x4.load(a, i) * f64x4.load(b, i)
+        i += 4
+    var sum = acc.sum()
+    while i < a.length
+        sum += a[i] * b[i]
+        i += 1
+    → sum
+
+fn sorted(xs: [int]) → [int]
+    @cpp                                          // C++ in place, seeing the variables it names
+        std::sort(xs.ptr, xs.ptr + xs.length);
+    → xs

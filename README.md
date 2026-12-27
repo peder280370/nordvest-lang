@@ -2,17 +2,7 @@
 
 **A compiled language in which code that implements mathematics looks like the mathematics.**
 
-```
-fn norm(v: [float]) → float
-    → (∑ x ∈ v: x^2)^0.5
-
-fn isPrime(n: int) → bool
-    → n ≥ 2 ∧ ∀ d ∈ [2, n[: d * d > n ∨ n % d ≠ 0
-
-fn main()
-    print(norm([3.0, 4.0, 12.0]))                 // 13.0
-    print([p for p ∈ [1, 30] if isPrime(p)])      // [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
-```
+[![A norm as a sum, and a test for primes as a quantifier](docs/readme/norm.svg)](docs/readme/norm.nv)
 
 Nordvest is statically typed, indentation-based and compiled to native code through LLVM. `∀ ∃ ∑ ∏ ∈` and interval notation are grammar, contracts are part of a function's signature, and the same contracts can be checked at run time, tested on arbitrary values, or proved by Lean 4.
 
@@ -40,60 +30,11 @@ Every program in this section compiles and runs with the compiler in this reposi
 
 Intervals follow the notation of mathematics: `[a, b]` includes both ends, `[a, b[` leaves `b` out. They work in loops, comprehensions, quantifiers, membership tests and `match`.
 
-```
-fn grade(score: int) → str
-    match score
-        [90, 100]: → "A"
-        [80, 90[:  → "B"
-        [70, 80[:  → "C"
-        _:         → "F"
-
-fn main()
-    print(∏ k ∈ [1, 10]: k)                       // 3628800
-    print(grade(84), 7 ÷ 2, 2^10)                 // B 3 1024
-```
+[![Intervals in a match, a product, integer division and a power](docs/readme/intervals.svg)](docs/readme/intervals.nv)
 
 ### Types that rule out mistakes
 
-```
-sealed class Shape
-    Circle(radius: float)
-    Rect(w: float, h: float)
-
-fn area(s: Shape) → float
-    match s                                       // a missing case is a compile error
-        Circle(r):  → π * r^2
-        Rect(w, h): → w * h
-
-record User(name: str, email: str?)
-
-fn contact(user: User?) → str
-    guard let u = user else
-        → "nobody"
-    → "{u.name} <{u.email ?? "no address"}>"
-
-fn port(text: str) → Result<int>
-    guard let n = text.toInt() else
-        → Err("not a number: {text}")
-    if n ∉ [1, 65535]
-        → Err("out of range: {n}")
-    → Ok(n)
-
-fn address(host: str, text: str) → Result<str>
-    let p = port(text)?                           // an Err returns from here
-    → Ok("{host}:{p}")
-
-@derive(All)
-struct Point(x: float, y: float)
-
-fn main()
-    print(contact(User("Ada", nil)), contact(nil))
-    match address("localhost", "80800")
-        Ok(a):  print("listening on {a}")
-        Err(e): print("refused: {e}")
-    print(Point(1.0, 2.0).copy(y: 9.0))
-    print([1, 2, 3, 4] ▷ _.filter(x → x % 2 == 0) ▷ _.map(x → x * 10))
-```
+[![A sealed class, a record, a nullable value and a Result](docs/readme/types.svg)](docs/readme/types.nv)
 
 ```
 Ada <no address> nobody
@@ -108,24 +49,7 @@ A `struct` is a value copied on assignment, a `class` is a reference, and a `rec
 
 A function says what it needs and what it promises, in the notation of the rest of the language.
 
-```
-/** The largest r with r² ≤ n. */
-pure fn isqrt(n: int) → int
-    requires n ≥ 0
-    ensures result^2 ≤ n ∧ n < (result + 1)^2
-    example isqrt(99) == 9
-    var r = 0
-    while (r + 1)^2 ≤ n
-        invariant r ≥ 0 ∧ r^2 ≤ n
-        decreases n - r^2
-        r = r + 1
-    → r
-
-fn main()
-    print(isqrt(99))
-    ∀ n ∈ arbitrary<int>(): n < 0 ∨ isqrt(n * n) == n
-    print(panicMessage(() → isqrt(-1)) ?? "no panic")
-```
+[![An integer square root with requires, ensures and an example](docs/readme/contracts.svg)](docs/readme/contracts.nv)
 
 Those lines are used three ways:
 
@@ -147,31 +71,7 @@ Library classes are reasoned about through a `model`: a queue is a list, whateve
 
 Functions are not split into synchronous and asynchronous kinds. A call returns when it is done, and `spawn` runs one alongside.
 
-```
-fn collatz(n: int) → int
-    var steps = 0
-    var x = n
-    while x ≠ 1
-        x = if x % 2 == 0 then x ÷ 2 else 3 * x + 1
-        steps += 1
-    → steps
-
-fn produce(ch: Channel<int>, upTo: int)
-    for i ∈ [1, upTo]
-        ch.send(i)
-    ch.close()
-
-fn main()
-    print(∑ n ∈ [1, 100000] par: collatz(n))      // the same sum, on every core
-
-    let longest = spawn collatz(837799)           // Task<int>
-    let ch = Channel<int>(8)
-    spawn produce(ch, 5)
-    var total = 0
-    for v ∈ ch
-        total += v
-    print(total, longest.wait())
-```
+[![A sum on every core, a spawned task and a channel](docs/readme/concurrency.svg)](docs/readme/concurrency.nv)
 
 ```
 10753840
@@ -184,10 +84,7 @@ fn main()
 
 The picture at the top of this page is from [`tracer`](https://github.com/peder280370/nordvest-projects/tree/main/tracer), a path tracer of under 2000 lines of Nordvest. Its whole renderer is one expression, which follows `count` more paths of light through every point of the picture:
 
-```
-[sum[y * width + x] + (∑ s ∈ [0, count[: radiance(shapes, materials, tree, lamps, texels, view, x, y, width, height, first + s))
- for y ∈ [0, height[ for x ∈ [0, width[ gpu]
-```
+[![The renderer of the path tracer: one expression that ends in gpu](docs/readme/renderer.svg)](docs/readme/renderer.nv)
 
 `radiance` is an ordinary function: rays against spheres, boxes and triangles, found through a tree of boxes, and what glass, metal, chalk and lamps do with them. Its helpers return structs (`Hit(index, distance)`), which a kernel passes by value. At 960 by 540 with 256 paths a point (132 million paths) the picture takes 1.5 seconds on the graphics processor of an Apple M2 Pro and 6.6 seconds on its ten cores. The same program runs where there is no graphics processor, or with `NV_GPU=off`: the kernels then run on every core. It is Metal on macOS today, and the CPU on Linux.
 
@@ -195,24 +92,7 @@ A graphics processor pays where there is much arithmetic for each element: a Man
 
 ### Below the language
 
-```
-fn dot(a: [float], b: [float]) → float
-    var acc = f64x4.zero()                        // four doubles in one register
-    var i = 0
-    while i + 4 ≤ a.length
-        acc = acc + f64x4.load(a, i) * f64x4.load(b, i)
-        i += 4
-    var sum = acc.sum()
-    while i < a.length
-        sum += a[i] * b[i]
-        i += 1
-    → sum
-
-fn sorted(xs: [int]) → [int]
-    @cpp                                          // C++ in place, seeing the variables it names
-        std::sort(xs.ptr, xs.ptr + xs.length);
-    → xs
-```
+[![SIMD vectors, inline C and assembly](docs/readme/below.svg)](docs/readme/below.nv)
 
 More: [`examples/`](examples/) holds programs from `hello.nv` to small applications, and [`language.md`](docs/language.md) is the specification of the language as designed. `nv guide` prints a short reference to the language as it runs.
 

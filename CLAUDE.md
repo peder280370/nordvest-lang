@@ -24,6 +24,7 @@ The spec describes the language as designed. Not all of it runs. Check `docs/sta
 ./gradlew build                 # compile everything and run all JUnit tests
 ./gradlew :tools:fatJar         # build tools/build/libs/nv.jar, which ./nv needs
 ./gradlew :tools:release        # nv-<version>.tar.gz and .zip: nv.jar with the launchers nv and nv.cmd beside it
+./gradlew :tools:readmePictures # docs/readme/*.svg, the code README.md shows, from the .nv files beside them
 tests/install/run.sh            # the archive unpacked elsewhere and used outside the checkout
 tests/packages/run.sh           # packages that depend on each other by path, from local git repositories, and compiled (kit, kitapp)
 ./gradlew :tests:test --tests 'nv.tests.ParserTest'            # one test class
@@ -152,6 +153,7 @@ All compiler tests are in `tests/unit/`, one flat folder that Gradle is pointed 
 
   Make the change when it is small and plainly right; otherwise mention the mistake and the proposed change at the end of the task. Do not let it pass unremarked: you are the kind of writer these tools are for, so each mistake is a free test of them.
 - A feature is done when its conformance program prints the right output. Parsing and type-checking alone is not done.
+- **The Nordvest code in `README.md` is pictures**, since GitHub cannot colour the language: each is `docs/readme/<name>.svg`, drawn by `tools/CodePictures.kt` from `docs/readme/<name>.nv` with the editor service's colours, every character a shape. Change the `.nv` file and run `./gradlew :tools:readmePictures` (it reads JetBrains Mono and STIX Two Math from where IntelliJ IDEA and macOS keep them; `-PcodeFont=` and `-PmathsFont=` name others); `CodePicturesTest` fails while a picture is stale. What a program printed stays a plain block.
 - If codegen cannot compile a construct, emit a compile error. Never emit a placeholder that runs.
 - Keep platform-specific code out of the compiler, and in the runtime inside the platform layer only (`docs/runtime.md`, Portability).
 - Keep `README.md`, `docs/` and this file in step with `docs/status.md` and `docs/roadmap.md` when a piece of the roadmap is finished. The counts of passing tests are written in `docs/status.md` only. A program shown in `README.md` or `docs/` must have been run, and its output taken from the run.

@@ -1,0 +1,10 @@
+fn grade(score: int) → str
+    match score
+        [90, 100]: → "A"
+        [80, 90[:  → "B"
+        [70, 80[:  → "C"
+        _:         → "F"
+
+fn main()
+    print(∏ k ∈ [1, 10]: k)                       // 3628800
+    print(grade(84), 7 ÷ 2, 2^10)                 // B 3 1024

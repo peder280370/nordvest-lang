@@ -1,0 +1,9 @@
+fn norm(v: [float]) → float
+    → (∑ x ∈ v: x^2)^0.5
+
+fn isPrime(n: int) → bool
+    → n ≥ 2 ∧ ∀ d ∈ [2, n[: d * d > n ∨ n % d ≠ 0
+
+fn main()
+    print(norm([3.0, 4.0, 12.0]))                 // 13.0
+    print([p for p ∈ [1, 30] if isPrime(p)])      // [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]

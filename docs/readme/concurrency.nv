@@ -1,0 +1,23 @@
+fn collatz(n: int) → int
+    var steps = 0
+    var x = n
+    while x ≠ 1
+        x = if x % 2 == 0 then x ÷ 2 else 3 * x + 1
+        steps += 1
+    → steps
+
+fn produce(ch: Channel<int>, upTo: int)
+    for i ∈ [1, upTo]
+        ch.send(i)
+    ch.close()
+
+fn main()
+    print(∑ n ∈ [1, 100000] par: collatz(n))      // the same sum, on every core
+
+    let longest = spawn collatz(837799)           // Task<int>
+    let ch = Channel<int>(8)
+    spawn produce(ch, 5)
+    var total = 0
+    for v ∈ ch
+        total += v
+    print(total, longest.wait())
