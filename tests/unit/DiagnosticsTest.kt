@@ -327,6 +327,6 @@ class DiagnosticsTest : NvCompilerTestBase() {
     @Test fun `an element of a tuple by its number`() =
         one("take it apart by name", body("let pairs = [(1, 2)]", "print(pairs.map(p → p.0))"))
 
-    @Test fun `a Result on the left of the nil pipeline`() =
-        one("take its value first", "fn g() → Result<str>\n    → Ok(\"a\")\n" + body("print(g() ?▷ _.length ?? 0)"))
+    @Test fun `a value of nothing with a method called on it`() =
+        one("`push` returns nothing", body("let xs = [1]", "print(xs.push(2).length)"))
 }

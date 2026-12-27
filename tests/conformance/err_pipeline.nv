@@ -1,0 +1,41 @@
+// `?▷` on a Result: an Err passes by as it is, and a value goes into the next step.
+fn parse(s: str) → Result<int, str>
+    let n = s.toInt() ?? → Err("'{s}' is not a number")
+    → Ok(n)
+
+fn half(n: int) → Result<int, str>
+    → if n % 2 == 0 then Ok(n ÷ 2) else Err("{n} is odd")
+
+fn show(r: Result<int, str>) → str
+    match r
+        Ok(n): → "Ok {n}"
+        Err(e): → "Err {e}"
+
+var steps = 0
+
+fn counted(n: int) → int
+    steps += 1
+    → n
+
+fn halved(s: str) → Result<int, str>
+    → parse(s) ?▷ half(_) ?▷ _ * 3
+
+fn main()
+    // A step that gives a value makes it the new value.
+    println(show(parse("10") ?▷ _ + 1))
+    println(show(parse("x") ?▷ _ + 1))
+    // A step that gives a Result is the result: there is no Result in a Result.
+    println(show(parse("10") ?▷ half(_)))
+    println(show(parse("7") ?▷ half(_)))
+    println(show(parse("x") ?▷ half(_)))
+    // Steps follow each other, and the first error is the one that comes out.
+    println(show(halved("8")), "|", show(halved("9")), "|", show(halved("nine")))
+    // `??` at the end gives the value or another, as for a nullable.
+    println(parse("8") ?▷ half(_) ?▷ _ * 3 ?? -1, parse("9") ?▷ half(_) ?▷ _ * 3 ?? -1)
+    // A function by its name, and a step to another type.
+    let n = parse("12") ?▷ half ?? → println("none")
+    println(n, parse("4") ?▷ "{_}!" ?? "none", parse("four") ?▷ "{_}!" ?? "none")
+    // The step is not taken for an Err.
+    _ = parse("1") ?▷ half(_) ?▷ counted(_)
+    _ = parse("4") ?▷ half(_) ?▷ counted(_)
+    println(steps)

@@ -1,0 +1,9 @@
+Ok 11
+Err 'x' is not a number
+Ok 5
+Err 7 is odd
+Err 'x' is not a number
+Ok 12 | Err 9 is odd | Err 'nine' is not a number
+12 -1
+6 4! none
+1

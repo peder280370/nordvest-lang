@@ -7,6 +7,8 @@
  *     compare two            Secret.same(a, b): how long it takes does not tell where they differ
  *     a signature, Ed25519   Ed25519.verify(key, text, signature), Ed25519.verifyBytes(key, bytes, signature)
  *     a signature, RSA       Rsa.verifySha256(modulus, exponent, text, signature)     RS256, as an identity provider signs
+ *                            Rsa.verifyPssSha256(modulus, exponent, text, signature)  PS256
+ *     a signature, ECDSA     Ecdsa.verifyP256(x, y, text, signature)                  ES256
  *
  * A keyed hash is for what the program itself hands out and takes back, a cookie or a link: only the
  * holder of the key can make the hash of a text, so a text that comes back with its hash was not changed.
@@ -22,6 +24,8 @@ module std.crypto
 
 @extern(fn: "nv_ed25519_verify")       fn _verify(key: str, message: str, signature: str) → bool
 @extern(fn: "nv_ed25519_verify_bytes") fn _verifyBytes(key: str, bytes: [int], signature: str) → bool
+@extern(fn: "nv_tls_verify_es256")     fn _ecVerify(x: str, y: str, message: str, signature: str) → bool
+@extern(fn: "nv_tls_verify_ps256")     fn _pssVerify(modulus: str, exponent: str, message: str, signature: str) → bool
 @extern(fn: "nv_crypto_hmac_sha256")       fn _hmac(key: str, message: str) → str
 @extern(fn: "nv_crypto_hmac_sha256_url")   fn _hmacUrl(key: str, message: str) → str
 @extern(fn: "nv_crypto_same")              fn _same(a: str, b: str) → bool
@@ -143,6 +147,38 @@ pub class Rsa
      */
     pub static fn verifySha256(modulus: str, exponent: str, message: str, signature: str) → bool
         → _rsaVerify(modulus, exponent, message, signature)
+
+    /**
+     * As `verifySha256`, for the other RSA signature: `PS256`, which is RSASSA-PSS with SHA-256 and a
+     * salt as long as the hash (RFC 8017). The same keys sign both ways, and a signature of one kind
+     * does not hold as the other. A program that calls this carries the TLS library, which does the check.
+     *
+     * aka: ps256, pss, verifyPs256, rsaPss
+     */
+    @since("0.2.0")
+    pub static fn verifyPssSha256(modulus: str, exponent: str, message: str, signature: str) → bool
+        → _pssVerify(modulus, exponent, message, signature)
+
+/**
+ * ECDSA signatures on the curve P-256 with SHA-256, as an identity provider makes them over a token:
+ * `ES256`. The public key is a point, its two numbers each 32 bytes in Base64, as a JWK gives them
+ * (`x` and `y`, RFC 7518); the signature is the two numbers of 32 bytes one after the other, in Base64,
+ * as a token carries it, and not the DER that certificates use. Checking only.
+ */
+@since("0.2.0")
+pub class Ecdsa
+    /**
+     * True if `signature` is the signature of `message` by the private key of this public key.
+     *
+     * False for anything else: another message or key, a point that is not on the curve, numbers of
+     * another length, and what is not Base64 (either alphabet, with or without `=`). A program that
+     * calls this carries the TLS library, which does the check.
+     *
+     * aka: es256, verify, verifyEs256, p256, secp256r1, prime256v1
+     */
+    pub static fn verifyP256(x: str, y: str, message: str, signature: str) → bool
+        → _ecVerify(x, y, message, signature)
+
 
 
 /** Ed25519 signatures (RFC 8032): a 32-byte public key and a 64-byte signature, each as Base64. */

@@ -117,7 +117,19 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
  * [x] where its text is wanted, in an interpolation or a `print`. A function has none: `"{s.size}"` is nearly
  * always a method written without its brackets, and would print `<fn>`.
  */
+/**
+ * A call of a function that returns nothing has no value to go on with. The writer usually took the function to
+ * give back the object it changed (`q.set(k, v).toString()`), and what would follow is the text "()".
+ */
+internal fun noValue(e: Expr?, use: String, span: SourceSpan? = e?.span): Nothing {
+    val callee = ((e as? CallExpr)?.callee as? MemberAccessExpr)?.member ?: ((e as? CallExpr)?.callee as? IdentExpr)?.name
+    val what = if (callee != null) "`$callee` returns nothing" else "this has no value"
+    throw ElabError("$what, so there is nothing here to be $use: a function with no `→ T` gives no value. " +
+        "If it changes an object, call it on a line of its own and use the object after it", span, code = "no-value")
+}
+
 internal fun Elaborator.shown(x: X, e: Expr): X {
+    if (x.ty.head() == TUnit) noValue(e, "shown as text")
     if (x.ty.head() !is TFn) return x
     val at = e.span
     if (e is MemberAccessExpr) throw ElabError("'${e.member}' is a method: write `${e.member}()` to call it and show what it gives", at, code = "method-not-called",
@@ -389,9 +401,22 @@ private fun Elaborator.binaryExpr(e: BinaryExpr, expected: Ty?): X {
             }
             if (e.op == BinaryOp.PIPELINE) return into(l, expected)
             // `a ?▷ f(_)`: nil passes by; a value goes into f, and what f gives is the result (a `T?` either way).
-            // A Result is not passed by `?▷`: say how its value is reached.
-            if (l.ty.head() is TResult) throw ElabError("the left side of `?▷` is a ${l.ty.zonk().show()}, which is never nil: take its value first, " +
-                "with `let v = r ?? → …` (leave when it failed), `r?` in a function that returns a Result, or a `match` on `Ok` and `Err`", e.left.span)
+            // On a Result an `Err` passes by as it is, and a value goes into f: what f gives is the new value,
+            // or, where f gives a Result itself, the result (its error being of the same type).
+            (l.ty.head() as? TResult)?.let { lt ->
+                val (let, t) = temp(l, "res")
+                val (let2, v) = temp(unword(XLoad(t, Layout.RESULT_VALUE), lt.ok), "ok")
+                val res = into(v, null)
+                val given = res.ty.head()
+                if (given is TResult) {
+                    if (!unify(given.err, lt.err)) throw ElabError("the right side of `?▷` fails with ${given.err.zonk().show()}, and the left side with ${lt.err.zonk().show()}: " +
+                        "one Result cannot hold both; take the value first with `?` or `?? → …`", e.right.span, code = "type-mismatch")
+                    val ty = TResult(given.ok, lt.err)
+                    return XBlock(listOf(let), XIf(isErr(t), retype(t, ty), XBlock(listOf(let2), res), ty))
+                }
+                val ty = TResult(res.ty, lt.err)
+                return XBlock(listOf(let), XIf(isErr(t), retype(t, ty), XBlock(listOf(let2), okOf(res, ty)), ty))
+            }
             if (l.ty.head() !is TNullable) throw ElabError("the left side of `?▷` is ${l.ty.zonk().show()}, which is never nil: write `▷`", e.left.span,
                 code = "may-be-nil".takeIf { false })
             return safeNavOf(l) { into(it, null) }

@@ -38,7 +38,10 @@ typedef struct {
 } Tls;
 
 /* Who a server is: its certificates, its own first, and the private key of that one. */
-typedef struct { mbedtls_ssl_config conf; mbedtls_x509_crt chain; mbedtls_pk_context key; } Identity;
+typedef struct {
+    mbedtls_ssl_config conf; mbedtls_x509_crt chain; mbedtls_pk_context key;
+    mbedtls_x509_crt clients;                   /* the authorities whose certificates a server asks its clients for; empty if it asks for none */
+} Identity;
 
 /* ── once for the program ─────────────────────────────────────────────────── */
 
@@ -87,9 +90,14 @@ static unsigned char *file_text(const char *path, size_t *size) {
 extern const char nv_tls_roots[];
 extern const unsigned long nv_tls_roots_size;
 
+#ifdef NV_KEYCHAIN
+static void keychain_root(const unsigned char *der, int64_t n, void *roots) { mbedtls_x509_crt_parse_der(roots, der, (size_t)n); }
+#endif
+
 /* The certificate authorities to trust. The file SSL_CERT_FILE names, if it names one, and no other.
    Else the file this system keeps, where it keeps one, and with them those the program carries: a
-   system's file may be old (macOS's is), and Windows has none. */
+   system's file may be old (macOS's is), and Windows has none. On a Mac also those added to the
+   keychain as trusted, which no file holds. */
 static mbedtls_x509_crt *system_roots(void) {
     static const char *const PLACES[] = { "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
         "/etc/ssl/ca-bundle.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", NULL };
@@ -112,6 +120,11 @@ static mbedtls_x509_crt *system_roots(void) {
             if (i < 0) break;                   /* a file that is named is the only one tried */
         }
         if (!(named && named[0]) && nv_tls_roots_size > 1) mbedtls_x509_crt_parse(&g_roots, (const unsigned char *)nv_tls_roots, nv_tls_roots_size);
+#ifdef NV_KEYCHAIN
+        /* And those that this user or this machine's administrator has added to the keychain and marked as
+           trusted: a company's own authority, or one made for development. */
+        if (!(named && named[0])) nv_plat_keychain_roots(keychain_root, &g_roots);
+#endif
         if (g_roots.raw.p) g_roots_state = 1;
         free(named);
     }
@@ -262,11 +275,14 @@ static NvNetSock *plain(NvStr *h) {
    side is. Without a pin it must show a certificate for `host`, in date, that an authority signed which
    is trusted: those of the system and the program (system_roots), and those of `trust`, PEM text, if
    that is not NULL. With a pin, 64 hex digits, it must show the one certificate whose SHA-256 that is,
-   and nothing else about it is asked: this is for a certificate of one's own making. False, with the
+   and nothing else about it is asked: this is for a certificate of one's own making. With an identity,
+   that is the certificate this side shows if the other asks for one (mutual TLS). False, with the
    reason said, if it does not; the connection is then of no more use. */
-bool nv_tls_client(NvStr *h, NvStr *host, NvStr *trust, NvStr *pin) {
+bool nv_tls_client(NvStr *h, NvStr *host, NvStr *trust, NvStr *pin, NvStr *identity) {
     NvNetSock *s = plain(h);
     if (!s || !ready()) return false;
+    Identity *id = identity ? nv_handle_get(identity) : NULL;
+    if (identity && !id) { nv_net_fail(NV_NET_OTHER, "not a TLS identity"); return false; }
     Tls *t = tls_new(s, true);
     if (pin && !pinned(pin, t->pin)) { tls_free(t); nv_net_fail(NV_NET_UNTRUSTED, "the pin is not a SHA-256: 64 hex digits"); return false; }
     mbedtls_x509_crt *roots = t->pin[0] ? NULL : system_roots();
@@ -285,6 +301,7 @@ bool nv_tls_client(NvStr *h, NvStr *host, NvStr *trust, NvStr *pin) {
     /* OPTIONAL: the certificate is checked and the handshake goes on; greet() reads the verdict and decides. */
     mbedtls_ssl_conf_authmode(&t->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     mbedtls_ssl_conf_ca_chain(&t->conf, roots, NULL);
+    if (id && (ret = mbedtls_ssl_conf_own_cert(&t->conf, &id->chain, &id->key)) != 0) { failed(t, ret, "set up TLS"); tls_free(t); return false; }
     return greet(t, s, &t->conf, host->data);
 }
 
@@ -299,12 +316,14 @@ NvStr *nv_tls_fingerprint(NvStr *identity) {
 
 /* Who a server is, from PEM text: its certificate, followed by those of whoever signed it up to an
    authority, and the private key of the first. NULL, with the reason said, if either cannot be read or
-   they do not belong together. An identity lasts as long as the program. */
-NvStr *nv_tls_identity(NvStr *certificates, NvStr *key) {
+   they do not belong together. With `clients`, PEM text of authorities, a server of this identity asks
+   whoever connects for a certificate that one of them signed, and goes no further without one.
+   An identity lasts as long as the program. */
+NvStr *nv_tls_identity(NvStr *certificates, NvStr *key, NvStr *clients) {
     char why[160], text[200];
     if (!ready()) return NULL;
     Identity *id = calloc(1, sizeof *id);
-    mbedtls_ssl_config_init(&id->conf); mbedtls_x509_crt_init(&id->chain); mbedtls_pk_init(&id->key);
+    mbedtls_ssl_config_init(&id->conf); mbedtls_x509_crt_init(&id->chain); mbedtls_pk_init(&id->key); mbedtls_x509_crt_init(&id->clients);
     const char *what = "the certificate";
     int ret = mbedtls_x509_crt_parse(&id->chain, (const unsigned char *)certificates->data, (size_t)certificates->len + 1);
     if (ret == 0) { what = "the private key"; ret = mbedtls_pk_parse_key(&id->key, (const unsigned char *)key->data, (size_t)key->len + 1, NULL, 0); }
@@ -312,9 +331,17 @@ NvStr *nv_tls_identity(NvStr *certificates, NvStr *key) {
     bool pair = true;
     if (ret == 0) { what = "the certificate and the key together"; pair = mbedtls_pk_check_pair(&id->chain.pk, &id->key) == 0; ret = pair ? 0 : -1; }
     if (ret == 0) ret = mbedtls_ssl_conf_own_cert(&id->conf, &id->chain, &id->key);
+    if (ret == 0 && clients) {
+        what = "the authorities of the clients' certificates";
+        ret = mbedtls_x509_crt_parse(&id->clients, (const unsigned char *)clients->data, (size_t)clients->len + 1);
+        if (ret == 0) {
+            mbedtls_ssl_conf_ca_chain(&id->conf, &id->clients, NULL);
+            mbedtls_ssl_conf_authmode(&id->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+        }
+    }
     if (ret != 0) {
         snprintf(text, sizeof text, "%s: %s", what, !pair ? "the key is not this certificate's" : ret > 0 ? "a part of it is not a certificate" : words(ret, why, sizeof why));
-        mbedtls_ssl_config_free(&id->conf); mbedtls_x509_crt_free(&id->chain); mbedtls_pk_free(&id->key); free(id);
+        mbedtls_ssl_config_free(&id->conf); mbedtls_x509_crt_free(&id->chain); mbedtls_pk_free(&id->key); mbedtls_x509_crt_free(&id->clients); free(id);
         return nv_net_fail(NV_NET_OTHER, text);
     }
     NvStr *h = nv_str_new("a TLS identity", 14);
@@ -338,4 +365,97 @@ NvStr *nv_tls_version(NvStr *h) {
     NvNetSock *s = nv_net_sock(h);
     const char *v = s && s->tls ? mbedtls_ssl_get_version(&((Tls *)s->tls)->ssl) : "";
     return nv_str_new(v, (int64_t)strlen(v));
+}
+
+/* Who the other side of an encrypted connection said it is: the subject of the certificate it showed,
+   as "CN=alice, O=Example"; "" if it showed none (a client that was not asked) or nothing is encrypted. */
+NvStr *nv_tls_peer_name(NvStr *h) {
+    NvNetSock *s = nv_net_sock(h);
+    char name[512] = "";
+    const mbedtls_x509_crt *crt = s && s->tls ? mbedtls_ssl_get_peer_cert(&((Tls *)s->tls)->ssl) : NULL;
+    if (crt && mbedtls_x509_dn_gets(name, sizeof name, &crt->subject) < 0) name[0] = 0;
+    return nv_str_new(name, (int64_t)strlen(name));
+}
+/* The SHA-256 of that certificate, as 64 hex digits; "" if none was shown. */
+NvStr *nv_tls_peer_fingerprint(NvStr *h) {
+    NvNetSock *s = nv_net_sock(h);
+    char hex[65] = "";
+    if (s && s->tls) shown(s->tls, hex);
+    return nv_str_new(hex, (int64_t)strlen(hex));
+}
+
+/* ── signatures that the library checks (std.crypto) ──────────────────────────
+ * ES256 and PS256, as an identity provider signs a token with them. They are here, and not with RS256
+ * and Ed25519 in nv_lib.c, because the library has them and writing them a second time would be writing
+ * an elliptic curve; a program that checks one carries the library, as one that encrypts does. */
+
+static bool verified(psa_key_type_t type, size_t bits, psa_algorithm_t alg, const unsigned char *key, size_t key_len,
+                     NvStr *message, const unsigned char *sig, size_t sig_len) {
+    lock();
+    if (!g_ready) g_ready = psa_crypto_init() == PSA_SUCCESS;
+    bool ok = g_ready;
+    unlock();
+    if (!ok) return false;
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, type);
+    if (bits) psa_set_key_bits(&attributes, bits);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_MESSAGE);
+    psa_set_key_algorithm(&attributes, alg);
+    psa_key_id_t id = 0;
+    if (psa_import_key(&attributes, key, key_len, &id) != PSA_SUCCESS) return false;
+    ok = psa_verify_message(id, alg, (const unsigned char *)message->data, (size_t)message->len, sig, sig_len) == PSA_SUCCESS;
+    psa_destroy_key(id);
+    return ok;
+}
+
+/* ES256 (ECDSA on the curve P-256 with SHA-256): the key is the point's two numbers, 32 bytes each, and
+   the signature its two, 64 bytes together, all in Base64 as a JWK and a token have them. */
+bool nv_tls_verify_es256(NvStr *x, NvStr *y, NvStr *message, NvStr *signature) {
+    int64_t xn, yn, sn; bool ok = false;
+    unsigned char *xb = nv_base64_all(x, &xn), *yb = nv_base64_all(y, &yn), *sb = nv_base64_all(signature, &sn);
+    if (xb && yb && sb && xn == 32 && yn == 32 && sn == 64) {
+        unsigned char point[65];
+        point[0] = 4; memcpy(point + 1, xb, 32); memcpy(point + 33, yb, 32);
+        ok = verified(PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1), 256, PSA_ALG_ECDSA(PSA_ALG_SHA_256), point, sizeof point, message, sb, 64);
+    }
+    free(xb); free(yb); free(sb);
+    return ok;
+}
+
+/* The length of a DER length field, written at out when it is not NULL. */
+static size_t der_len(unsigned char *out, size_t n) {
+    if (n < 128) { if (out) out[0] = (unsigned char)n; return 1; }
+    if (n < 256) { if (out) { out[0] = 0x81; out[1] = (unsigned char)n; } return 2; }
+    if (out) { out[0] = 0x82; out[1] = (unsigned char)(n >> 8); out[2] = (unsigned char)n; }
+    return 3;
+}
+/* A positive INTEGER of DER from the bytes of a number: the zeros in front taken off, and one put back if the top bit is set. */
+static size_t der_int(unsigned char *out, const unsigned char *d, size_t n) {
+    while (n > 1 && d[0] == 0) { d++; n--; }
+    size_t pad = d[0] & 0x80 ? 1 : 0, at = 0;
+    out[at++] = 0x02; at += der_len(out + at, n + pad);
+    if (pad) out[at++] = 0;
+    memcpy(out + at, d, n);
+    return at + n;
+}
+
+/* PS256 (RSASSA-PSS with SHA-256 and a salt as long as the hash): the key is its modulus and exponent in
+   Base64, as for RS256, and of 2048 to 8192 bits. */
+bool nv_tls_verify_ps256(NvStr *modulus, NvStr *exponent, NvStr *message, NvStr *signature) {
+    int64_t nn, en, sn; bool ok = false;
+    unsigned char *nb = nv_base64_all(modulus, &nn), *eb = nv_base64_all(exponent, &en), *sb = nv_base64_all(signature, &sn);
+    const unsigned char *np = nb;
+    if (nb) while (nn > 1 && *np == 0) { np++; nn--; }
+    if (nb && eb && sb && nn >= 256 && nn <= 1024 && en >= 1 && en <= 8 && sn == nn) {
+        unsigned char *body = malloc((size_t)nn + (size_t)en + 16), *key = malloc((size_t)nn + (size_t)en + 24);
+        size_t b = der_int(body, np, (size_t)nn);
+        b += der_int(body + b, eb, (size_t)en);
+        size_t k = 0;
+        key[k++] = 0x30; k += der_len(key + k, b);
+        memcpy(key + k, body, b); k += b;
+        ok = verified(PSA_KEY_TYPE_RSA_PUBLIC_KEY, 0, PSA_ALG_RSA_PSS(PSA_ALG_SHA_256), key, k, message, sb, (size_t)sn);
+        free(body); free(key);
+    }
+    free(nb); free(eb); free(sb);
+    return ok;
 }

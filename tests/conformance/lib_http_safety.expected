@@ -1,0 +1,19 @@
+file 200 css
+whole path 404 404 Not Found
+whole path, one piece 404 404 Not Found
+up 404 404 Not Found
+up, one piece 404 404 Not Found
+hidden 404 404 Not Found
+well known 200 proof
+true true 2
+HTTP/1.1 200 OK | nobody abc
+HTTP/1.1 400 Bad Request | it has both a Content-Length and a Transfer-Encoding
+HTTP/1.1 400 Bad Request | it has two different Content-Lengths
+HTTP/1.1 200 OK | nobody abc
+HTTP/1.1 400 Bad Request | its Content-Length is not a number
+HTTP/1.1 400 Bad Request | a header of the request is not `Name: value`
+HTTP/1.1 400 Bad Request | its Transfer-Encoding is not `chunked`
+HTTP/1.1 400 Bad Request | it is longer than the size it gives
+same site 200 Bearer s3cret id=7 yes
+another site 200 nobody - yes
+another site, repeated 200 nobody body

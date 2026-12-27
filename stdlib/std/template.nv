@@ -142,8 +142,17 @@ class ExReader(s: Scanner)
             Name(name): → Call(name, [left])
             _: → Pipe(left, right)
 
+    /** True if the word `not` stands here as it does in other template languages: before a name or a bracket, and so not as a name itself. */
+    fn notAsAWord() → bool
+        if ¬s.has("not ")
+            → false
+        let after = s.rest().slice(4).trim()
+        → after ≠ "" ∧ (after[0].isLetter() ∨ after.slice(0, 1) ∈ ["_", "(", "\"", "'"])
+
     fn unary() → Result<Ex>
         s.skipSpace()
+        if notAsAWord()
+            → Err(fail("`not` is no word here: write `¬x` or `!x`"))
         if s.take("¬") ∨ (¬s.has("!=") ∧ s.take("!"))
             → Ok(Unary("¬", unary()?))
         if ¬s.has("-}}") ∧ s.take("-")
@@ -754,12 +763,19 @@ class TemplateReader(text: str, name: str, escape: bool)
         close(parts, true)?
         → Ok(true)
 
+    /** What to say of text that stands where a tag should end; the words of other template languages are said by their symbols. */
+    fn unexpected(found: str) → str
+        match found.split(" ")[0]
+            "and": → "`and` is no word here: write `∧` or `&&`"
+            "or": → "`or` is no word here: write `∨` or `||`"
+            _: → "expected `}}`, found '{found}'"
+
     /** The end of a tag. A tag that writes nothing and stands alone on its line takes the line with it. */
     fn close(parts: [Part], control: bool) throws str
         s.skipSpace()
         let trim = s.take("-")
         if ¬s.take("}}")
-            throw fail(if s.atEnd() then "a tag is not closed with `}}`" else "expected `}}`, found '{s.upTo("}\n").trim()}'")
+            throw fail(if s.atEnd() then "a tag is not closed with `}}`" else unexpected(s.upTo("}\n").trim()))
         if trim
             s.skipSpace()
         else if control

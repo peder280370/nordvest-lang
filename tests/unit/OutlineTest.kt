@@ -161,6 +161,15 @@ class OutlineTest {
             pub fn findWell(x: int) → int?
                 → nil
 
+            /**
+             * Reads it.
+             *
+             * Err: the thing is not there, or it is there and
+             * cannot be read.
+             */
+            pub fn read(x: int) → Result<int, str>
+                → Ok(x)
+
             fn hidden(x: int) → int?
                 → nil
 
@@ -173,7 +182,7 @@ class OutlineTest {
         """.trimIndent() + "\n"
         val found = Outline.lint(Outline.of(src, "lintme.nv")!!).map { it.rule + " " + it.symbol }
         assertEquals(listOf("missing-summary bare", "missing-nil find", "missing-err load", "unresolved-see load", "restates-signature load",
-            "missing-err store", "missing-summary Box.get"), found)
+            "missing-err store", "field-not-read read", "missing-summary Box.get"), found)
     }
 
     @Test fun `every public declaration of the library is documented, with nil and Err where it can fail`() {

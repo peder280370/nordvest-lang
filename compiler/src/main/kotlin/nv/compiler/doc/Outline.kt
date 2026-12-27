@@ -20,7 +20,9 @@ import nv.compiler.parser.*
  * [FIELDS] and a colon; its value runs on over the lines indented past the field's name, up to a blank
  * line or the next field. Fields come last: a line of that shape before the last paragraph is prose.
  */
-class DocComment(val summary: String, val body: String, val fields: Map<String, String>) {
+class DocComment(val summary: String, val body: String, val fields: Map<String, String>, val stray: List<String> = emptyList()) {
+    // [stray]: the fields that are read as running text, because a line that follows one is not indented past it.
+
 
     /** The names in `see:` or `aka:`, which are lists separated by commas. */
     fun names(field: String): List<String> = fields[field]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
@@ -67,7 +69,7 @@ class DocComment(val summary: String, val body: String, val fields: Map<String, 
             val prose = ls.subList(0, from).dropLastWhile { it.isBlank() }
             val summary = prose.takeWhile { it.isNotBlank() }.joinToString(" ") { it.trim() }
             val body = prose.dropWhile { it.isNotBlank() }.dropWhile { it.isBlank() }.joinToString("\n")
-            return DocComment(summary, body, fields)
+            return DocComment(summary, body, fields, prose.mapNotNull { FIELD.find(it)?.groupValues?.get(1) })
         }
     }
 }
@@ -288,7 +290,7 @@ object Outline {
 
     // ── lint ──────────────────────────────────────────────────────────────
 
-    /** Something a doc comment owes: [rule] is `missing-summary`, `missing-nil`, `missing-err`, `unresolved-see` or `restates-signature`. */
+    /** Something a doc comment owes: [rule] is `missing-summary`, `missing-nil`, `missing-err`, `field-not-read`, `unresolved-see` or `restates-signature`. */
     class Finding(val file: String, val line: Int, val rule: String, val symbol: String, val message: String) {
         override fun toString() = "$file:$line: doc[$rule]: $message"
     }
@@ -311,9 +313,11 @@ object Outline {
                 if (d == null || d.summary.isEmpty()) out += Finding(o.path, e.line, "missing-summary", q, "$what has no doc comment")
                 else {
                     val fails = e.returns?.startsWith("Result<") == true || Regex("\\)\\s*throws\\s").containsMatchIn(e.signature)
-                    if (e.returns?.endsWith("?") == true && "nil" !in d.fields)
+                    for (name in d.stray)
+                        out += Finding(o.path, e.line, "field-not-read", q, "$what: its `$name:` field is read as running text, because a line after it is not indented: indent the lines that continue a field")
+                    if (e.returns?.endsWith("?") == true && "nil" !in d.fields && "nil" !in d.stray)
                         out += Finding(o.path, e.line, "missing-nil", q, "$what can give nil: say when, in a `nil:` field")
-                    if (fails && "Err" !in d.fields)
+                    if (fails && "Err" !in d.fields && "Err" !in d.stray)
                         out += Finding(o.path, e.line, "missing-err", q, "$what can fail: say when, in an `Err:` field")
                     for (n in d.names("see")) if (n !in siblings && n !in here && !known(n))
                         out += Finding(o.path, e.line, "unresolved-see", q, "$what: `see: $n` names nothing in this file or the library")

@@ -62,6 +62,10 @@ char  **nv_plat_list_dir(const char *path, int64_t *count);   /* malloc'd names,
 char    nv_plat_path_sep(void);
 
 /* processes and environment */
+/* On a Mac, built with NV_KEYCHAIN (nv_platform_keychain.c, which only a program that encrypts links): each
+   certificate that the user or the administrator has added to the keychain and marked as trusted for
+   servers, as DER; gives how many. */
+int64_t nv_plat_keychain_roots(void (*each)(const unsigned char *der, int64_t size, void *ctx), void *ctx);
 char   *nv_plat_getenv(const char *name);           /* malloc'd, or NULL */
 int     nv_plat_setenv(const char *name, const char *value);
 int64_t nv_plat_pid(void);

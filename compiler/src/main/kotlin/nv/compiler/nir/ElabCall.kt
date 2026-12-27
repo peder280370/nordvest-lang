@@ -225,6 +225,7 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
                 else -> {}
             }
             val recv = expr(c.receiver, null)
+            if (recv.ty.head() == TUnit) noValue(c.receiver, "called `${c.member}` on")
             (recv.ty.head() as? TClass)?.info?.findMethods(c.member)?.firstOrNull()?.let { recordUse(memberSpan(c.span, c.member), c.member, it) }
             return callMethod(recv, c.member, args, expected, e.span, typeArgs)
         }
@@ -234,6 +235,7 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
 }
 
 internal fun Elaborator.callMethod(recv: X, name: String, args: List<CallArg>, expected: Ty?, span: SourceSpan?, typeArgs: List<Ty>?): X {
+    if (recv.ty.head() == TUnit) noValue(null, "called `$name` on", span)
     when (val t = recv.ty.head()) {
         is TClass -> {
             t.info.findMethods(name).firstOrNull()?.let { m ->
@@ -278,6 +280,7 @@ internal fun Elaborator.callMethod(recv: X, name: String, args: List<CallArg>, e
 // ── member access ─────────────────────────────────────────────────────────
 
 internal fun Elaborator.member(obj: X, name: String, span: SourceSpan?): X {
+    if (obj.ty.head() == TUnit) noValue(null, "asked for `$name`", span)
     when (val t = obj.ty.head()) {
         is TClass -> {
             val m = classSubst(t)
@@ -375,7 +378,9 @@ internal fun Elaborator.memberAccess(e: MemberAccessExpr, expected: Ty?): X {
         }
         else -> {}
     }
-    return member(expr(e.receiver, null), e.member, e.span)
+    val obj = expr(e.receiver, null)
+    if (obj.ty.head() == TUnit) noValue(e.receiver, "asked for `${e.member}`")
+    return member(obj, e.member, e.span)
 }
 
 private fun builtinConst(name: String): X? = when (name) {
@@ -590,6 +595,7 @@ private fun Elaborator.coversWith(p: Pattern, h: Ty, all: Set<String>, open: (Pa
             else -> null
         }
     }
+    is TuplePattern -> if (h is TNullable && p.elements.all(open)) setOf("a value") else emptySet()
     else -> emptySet()
 }
 
@@ -781,6 +787,8 @@ private fun Elaborator.pattern(p: Pattern, s: X, ty: Ty, fail: String, out: Muta
             }
         }
         is TuplePattern -> {
+            // On a `(A, B)?` the pattern is the arm for a value: nil does not match, and the tuple is taken apart.
+            if (h is TNullable && h.inner.head() is TTuple) { failIf(XIsNull(s)); pattern(p, sub(unbox(s, h.inner), "some"), h.inner, fail, out); return }
             val t = h as? TTuple ?: err("a tuple pattern needs a tuple, found ${ty.zonk().show()}", p.span)
             if (t.items.size != p.elements.size) err("the tuple has ${t.items.size} elements, the pattern ${p.elements.size}", p.span)
             p.elements.forEachIndexed { i, sp -> pattern(sp, sub(unword(XLoad(s, Layout.TUPLE_ITEMS + i), t.items[i]), "e"), t.items[i], fail, out) }

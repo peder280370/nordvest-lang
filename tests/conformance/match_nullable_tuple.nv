@@ -1,0 +1,21 @@
+// A tuple that may be missing, in a match: `nil:` and an arm that takes the tuple apart.
+fn split(s: str) → (str, str)?
+    let at = s.indexOf("=")
+    → if at < 0 then nil else (s.slice(0, at), s.slice(at + 1))
+
+fn show(s: str) → str
+    match split(s)
+        nil: → "no pair in '{s}'"
+        (name, value): → "{name} is {value}"
+
+fn kind(s: str) → str
+    match split(s)
+        ("colour", value): → "a colour, {value}"
+        (name, ""): → "{name}, empty"
+        (name, value): → "something else"
+        nil: → "nothing"
+
+fn main()
+    println(show("a=1"))
+    println(show("a"))
+    println(kind("colour=red"), "|", kind("size="), "|", kind("size=3"), "|", kind("size"))

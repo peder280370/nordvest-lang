@@ -34,7 +34,7 @@ Usage:
                                     depend on a package in a zip that `nv pkg dist` wrote
   nv pkg list [--released] [--of <program>]
                                     the packages of this build and where they are; or those a built program holds
-  nv pkg licenses                   the licence each package of the build states"""
+  nv pkg licenses [--notices]       the licence each package of the build states, and of what the compiler adds to a program"""
 
 internal fun cmdPkg(given: List<String>): Int {
     val rest = given.drop(1)
@@ -50,7 +50,7 @@ internal fun cmdPkg(given: List<String>): Int {
         "sign" -> pkgSign(Args("pkg sign", rest, options = setOf("--key")))
         "verify" -> pkgVerify(Args("pkg verify", rest, options = setOf("--key", "--sig")))
         "key" -> pkgKey(Args("pkg key", rest))
-        "licenses", "licences" -> return pkgLicenses(Args("pkg licenses", rest))
+        "licenses", "licences" -> return pkgLicenses(Args("pkg licenses", rest, flags = setOf("--notices")))
         else -> stop("nv pkg: unknown subcommand '$sub'")
     }
     return 0
@@ -247,7 +247,11 @@ private fun pkgLicenses(args: Args): Int {
     val pkg = here("licenses")
     val graph = pkg.graph
     if (problems(graph)) return 1
-    val width = graph.packages.values.maxOf { it.name.length + it.version.length + 1 }
+    val carried = nv.compiler.backend.Toolchain.carried
+    if (args.has("--notices")) { for (c in carried) { println("${c.name} ${c.version}\n"); println(c.notice.trimEnd()) }; return 0 }
+    val width = (graph.packages.values.map { it.name.length + it.version.length + 1 } + carried.map { it.name.length + it.version.length + 1 }).max()
     for (p in graph.packages.values) println("${p.name} ${p.version}".padEnd(width) + "  " + (p.license ?: "none stated"))
+    // What the compiler itself puts into a program, which is not a package and has a licence all the same.
+    for (c in carried) println("${c.name} ${c.version}".padEnd(width) + "  ${c.license}, ${c.whenCarried}; its notice: nv pkg licenses --notices")
     return 0
 }

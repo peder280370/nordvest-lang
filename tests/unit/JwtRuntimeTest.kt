@@ -50,4 +50,56 @@ class JwtRuntimeTest : NvCompilerTestBase() {
         """.trimMargin()))
         assertEquals(cases.joinToString("\n") { it.third }, out.trim())
     }
+
+    @Test fun `tokens signed the other ways are taken with a key of their kind, and with no other`() {
+        assumeTrue(clangAvailable())
+        val rsa = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val ec = KeyPairGenerator.getInstance("EC").apply { initialize(java.security.spec.ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val ed = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        fun fixed(n: java.math.BigInteger) = url(n.toByteArray().let { b -> ByteArray(32).also { out -> val from = maxOf(0, b.size - 32); b.copyInto(out, 32 - (b.size - from), from) } })
+        val rsaKey = rsa.public as RSAPublicKey
+        val point = (ec.public as java.security.interfaces.ECPublicKey).w
+        val keys = "{\"keys\":[" +
+            "{\"kty\":\"RSA\",\"kid\":\"r\",\"n\":\"${number(rsaKey.modulus)}\",\"e\":\"${number(rsaKey.publicExponent)}\"}," +
+            "{\"kty\":\"EC\",\"crv\":\"P-256\",\"kid\":\"e\",\"x\":\"${fixed(point.affineX)}\",\"y\":\"${fixed(point.affineY)}\"}," +
+            "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"d\",\"x\":\"${url(ed.public.encoded.takeLast(32).toByteArray())}\"}]}"
+        val pss = java.security.spec.PSSParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA256, 32, 1)
+        fun signer(alg: String) = when (alg) {
+            "RS256" -> Signature.getInstance("SHA256withRSA").apply { initSign(rsa.private) }
+            "PS256" -> Signature.getInstance("RSASSA-PSS").apply { setParameter(pss); initSign(rsa.private) }
+            "ES256" -> Signature.getInstance("SHA256withECDSAinP1363Format").apply { initSign(ec.private) }
+            else -> Signature.getInstance("Ed25519").apply { initSign(ed.private) }
+        }
+        val claims = "{\"sub\":\"u1\",\"exp\":2000}"
+        // A token that says `says` in its header, names the key `kid`, and is signed the way `signed`.
+        fun token(says: String, kid: String, signed: String = says, body: String = claims): String {
+            val head = url("{\"alg\":\"$says\",\"kid\":\"$kid\"}") + "." + url(body)
+            return head + "." + url(signer(signed).apply { update(head.toByteArray()) }.sign())
+        }
+        val es = token("ES256", "e")
+        val cases = listOf(
+            token("RS256", "r") to "u1", token("PS256", "r") to "u1", es to "u1", token("EdDSA", "d") to "u1",
+            token("RS256", "r", signed = "PS256") to "refused",            // says one way, signed the other
+            token("PS256", "r", signed = "RS256") to "refused",
+            token("ES256", "r") to "refused", token("RS256", "e", signed = "ES256") to "refused",      // a key of another kind
+            token("EdDSA", "e", signed = "ES256") to "refused", token("ES256", "d", signed = "EdDSA") to "refused",
+            es.substringBeforeLast('.') + "." + token("ES256", "e", body = claims.replace("u1", "u2")).substringAfterLast('.') to "refused",
+            token("ES256", "e").let { it.substringBeforeLast('.') + "." + url(ByteArray(64)) } to "refused",                 // zeros for a signature
+        )
+        val lines = cases.joinToString("\n") { (t, _) -> "    println(show(Jwt.verify(\"$t\", keys, at: 1000)))" }
+        val q = "\"\"\""
+        val out = runProgramOrSkip(compileOk("""
+            |module test
+            |import std.jwt
+            |fn show(r: Result<Jwt>) → str
+            |    match r
+            |        Ok(t): → t.subject ?? "nobody"
+            |        Err(e): → "refused"
+            |fn main()
+            |    let keys = Jwks.parse(r$q$keys$q) ?? → println("no keys")
+            |    println(keys.length)
+            |$lines
+        """.trimMargin()))
+        assertEquals("3\n" + cases.joinToString("\n") { it.second }, out.trim())
+    }
 }

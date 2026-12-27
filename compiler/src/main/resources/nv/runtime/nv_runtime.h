@@ -248,6 +248,7 @@ typedef struct NvNetSock {
 NvNetSock *nv_net_sock(NvStr *handle);             /* NULL, with the failure said, if it is closed */
 bool       nv_net_hold(NvNetSock *s);              /* before a call that uses s->fd; false, and not held, if it is closed */
 void       nv_net_release(NvNetSock *s);           /* after it */
+unsigned char *nv_base64_all(NvStr *s, int64_t *count);   /* all of a Base64 text (either alphabet) as bytes, malloc'd; NULL if it is not Base64 */
 void      *nv_net_fail(int64_t code, const char *text);   /* says why a call failed (text NULL: the system's words); gives NULL */
 
 void  nv_handle_put(void *key, void *value);

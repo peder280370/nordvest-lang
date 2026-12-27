@@ -1,0 +1,134 @@
+// Certificates shown by the side that connects (mutual TLS): a server whose identity names the authority
+// of its clients lets in those with a certificate that authority signed, and knows each by name.
+import std.net
+import std.http
+import std.time
+
+// Made for this test, and their keys with them: they guard nothing.
+let CERTIFICATE = r"""-----BEGIN CERTIFICATE-----
+MIIBdTCCARqgAwIBAgIUWkfXIj9eicGVw+1oFBqCKXZ2NIkwCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNzE1MDM1OFoYDzIxMjYxMjAz
+MTUwMzU4WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAAQj6yPhMXSufgRLK7S9Tw7jXx/s0ys2DSyHWDkKPz7xtAAq9eCk/QHX
+N5zTzuCvN2CkS5fje2tETUaZXAZ5wPb+o0gwRjAdBgNVHQ4EFgQU8ENXBTs2ttRT
+YU1uBERM4SxN1VEwDwYDVR0TAQH/BAUwAwEB/zAUBgNVHREEDTALgglsb2NhbGhv
+c3QwCgYIKoZIzj0EAwIDSQAwRgIhALmFkKK/RNNT7UdVCPJq+Obobkjxcige10if
+lhg3Q4dLAiEA+zGLLpHoTf6szjTRtLOnu2b/PDjPw2z8Je1z96Qv8AA=
+-----END CERTIFICATE-----
+"""
+let KEY = r"""-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgUofZ39LVP2Z3HyDG
+e0mavs6Dx0aQxyfkfZEVGrmNkFKhRANCAAQj6yPhMXSufgRLK7S9Tw7jXx/s0ys2
+DSyHWDkKPz7xtAAq9eCk/QHXN5zTzuCvN2CkS5fje2tETUaZXAZ5wPb+
+-----END PRIVATE KEY-----
+"""
+let PIN = "01:FE:F0:FB:99:E4:E9:17:E9:53:9C:D6:E9:C0:C9:B1:E1:6F:C0:E3:E0:5A:0C:23:67:5D:CC:66:0A:7C:34:55"
+// The authority of the clients, and Alice, whose certificate it signed.
+let CLIENTS = r"""-----BEGIN CERTIFICATE-----
+MIIBlTCCATygAwIBAgIUJeDvN2mc/62vJ+PyIj6Ti8i889gwCgYIKoZIzj0EAwIw
+MDEcMBoGA1UEAwwTQ2xpZW50cyBvZiB0aGUgdGVzdDEQMA4GA1UECgwHRXhhbXBs
+ZTAgFw0yNjEyMjcxNzIzMTRaGA8yMTI2MTIwMzE3MjMxNFowMDEcMBoGA1UEAwwT
+Q2xpZW50cyBvZiB0aGUgdGVzdDEQMA4GA1UECgwHRXhhbXBsZTBZMBMGByqGSM49
+AgEGCCqGSM49AwEHA0IABDu7wu4qJX3y+pAlqUjM1b359TiQELuYoYQzP30rofFn
+ua1ZFJFPin6aJn2cgn6bdvhhXKuzWFtSrnacoBJoi1ijMjAwMB0GA1UdDgQWBBRk
+3Cs2Xaqa3QP/xNa+spCBJJXV6jAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMC
+A0cAMEQCICeu32IG1LdFKqrAxzwNETuKu0GJp1YApYtnQ3FFw0xuAiAv/Tx+hJJt
+g8QFa4OYZjnC+scrZ3wU9ysHvnZrR3gWmQ==
+-----END CERTIFICATE-----
+"""
+let ALICE = r"""-----BEGIN CERTIFICATE-----
+MIIBeDCCAR6gAwIBAgIUTLhGc8+WgrkaP9af5rU9w8Q+yb8wCgYIKoZIzj0EAwIw
+MDEcMBoGA1UEAwwTQ2xpZW50cyBvZiB0aGUgdGVzdDEQMA4GA1UECgwHRXhhbXBs
+ZTAgFw0yNjEyMjcxNzIzMTRaGA8yMTI2MTIwMzE3MjMxNFowIjEOMAwGA1UEAwwF
+YWxpY2UxEDAOBgNVBAoMB0V4YW1wbGUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC
+AAQJiPhXOhxOTpcmokfz+OIwZ6vrU/kWQSQw7+8afHA4b9YILCp4GYgHpIhyAFha
+pnGcfOu+47GAJYYxJHYURU5VoyIwIDAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsG
+AQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIQD3AqEw/6ccci2GHEWqMIWLD1XknROi
+eeGZxoAdHDnuMQIgLgHeHptiROSO9Z43whhtoc3OUCilYbZSj2bb3JAp4h8=
+-----END CERTIFICATE-----
+"""
+let ALICE_KEY = r"""-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgypu7B1RIQn68F5x6
+pmEqELwuQUa01wqR6JMx7VGqtrqhRANCAAQJiPhXOhxOTpcmokfz+OIwZ6vrU/kW
+QSQw7+8afHA4b9YILCp4GYgHpIhyAFhapnGcfOu+47GAJYYxJHYURU5V
+-----END PRIVATE KEY-----
+"""
+// A certificate that says it is Alice's too, and that nobody signed but its maker.
+let MALLORY = r"""-----BEGIN CERTIFICATE-----
+MIIBejCCASCgAwIBAgIURHbI9MsR+p5oiDDo076sbAmMpMQwCgYIKoZIzj0EAwIw
+IjEOMAwGA1UEAwwFYWxpY2UxEDAOBgNVBAoMB0V4YW1wbGUwIBcNMjYxMjI3MTcy
+MzE0WhgPMjEyNjEyMDMxNzIzMTRaMCIxDjAMBgNVBAMMBWFsaWNlMRAwDgYDVQQK
+DAdFeGFtcGxlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbdkDw7JzqiX47YiV
+HpzFIqIeH7eauH0nzmCvjD8tGbg3byq9y2lh9XLaW1xjsXGSsIgHTMK0KsZ3JVBl
+f0gM0qMyMDAwHQYDVR0OBBYEFMMwkD8DJtVvEEPGNSij1B/Z59vEMA8GA1UdEwEB
+/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIhALEWbYzbQfWzMOBfmR/zf0lMpz93
+Q/T/703//PF8LfeCAiBEGViLtFY5PEFgM6cjYSFD16F28K3cuoIPpzkdsyaboQ==
+-----END CERTIFICATE-----
+"""
+let MALLORY_KEY = r"""-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgWt8CX6R0ep23ejb3
+Jmt3cIRE/blTrE8rjagYG5Ab7GWhRANCAARt2QPDsnOqJfjtiJUenMUioh4ft5q4
+fSfOYK+MPy0ZuDdvKr3LaWH1ctpbXGOxcZKwiAdMwrQqxnclUGV/SAzS
+-----END PRIVATE KEY-----
+"""
+
+fn greeted(c: Connection, me: TlsIdentity)
+    defer c.close()
+    c.timeout(Duration.seconds(5.0))
+    if c.encryptAs(me).isErr()
+        return
+    let line = (c.readLine() ?? nil) ?? "nothing"
+    _ = c.write("{line}, '{c.peerName}' {c.peerFingerprint.length}\n")
+
+fn serving(listener: Listener, me: TlsIdentity)
+    for c in listener.connections()
+        spawn greeted(c, me)
+
+/** What a client hears that says hello, showing `identity` if it has one; "kept out" if the server will not have it. */
+fn asked(port: int, identity: TlsIdentity?) → str
+    let c = Connection.secure("localhost", port, Duration.seconds(5.0), pin: PIN, identity: identity) ?? → "kept out"
+    defer c.close()
+    if c.write("hello\n").isErr()
+        → "kept out"
+    → (c.readLine() ?? nil) ?? "kept out"
+
+fn show(label: str, result: Result<Response>)
+    match result
+        Ok(r): println(label, r.status, r.text.trim())
+        Err(m): println(label, "no answer")
+
+fn main()
+    let alice = TlsIdentity.of(ALICE, ALICE_KEY) ?? → println("no identity")
+    let mallory = TlsIdentity.of(MALLORY, MALLORY_KEY) ?? → println("no identity")
+    let guarded = TlsIdentity.of(CERTIFICATE, KEY, clients: CLIENTS) ?? → println("no identity")
+    let open = TlsIdentity.of(CERTIFICATE, KEY) ?? → println("no identity")
+
+    let listener = Listener.bind("127.0.0.1", 0) ?? → println("no port")
+    spawn serving(listener, guarded)
+    println(asked(listener.port, alice))
+    println(asked(listener.port, nil))
+    println(asked(listener.port, mallory))
+    listener.close()
+
+    // A server that asks for none gets none, whatever the client has.
+    let plain = Listener.bind("127.0.0.1", 0) ?? → println("no port")
+    spawn serving(plain, open)
+    println(asked(plain.port, alice))
+    println(asked(plain.port, nil))
+    plain.close()
+
+    println(TlsIdentity.of(CERTIFICATE, KEY, clients: "nothing").error() ?▷ _.message().split(": ")[1] ?? "an identity")
+    println(TlsIdentity.load("no-such.crt", "no-such.key", clients: "no-such.pem").isErr())
+
+    // A site: each request says whose certificate it came with.
+    let app = Router()
+    app.get("/me", req → Response.text("you are '{req.client}'"))
+    let server = Server(app.handle)
+    server.identity = guarded
+    let at = server.start("127.0.0.1", 0) ?? → println("no site")
+    let site = "https://localhost:{at}/me"
+    show("alice", Http.get(site, pin: PIN, identity: alice))
+    show("nobody", Http.get(site, pin: PIN, timeout: Duration.seconds(5.0)))
+    show("mallory", Http.get(site, pin: PIN, identity: mallory, timeout: Duration.seconds(5.0)))
+    server.stop()
+    server.wait()

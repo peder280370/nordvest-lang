@@ -45,3 +45,6 @@ failed: template:1: `for (a, b)` goes through a map, or a list of pairs, and an 
 failed: template:1: 'map' takes a function of one element: `xs.map(x → …)`
 Err("template:1: there is no 'nickname' in the data")
 Ok(true) true
+not a template: template:1: `not` is no word here: write `¬x` or `!x` at line 1, column 7
+not a template: template:1: `and` is no word here: write `∧` or `&&`
+not a template: template:1: `or` is no word here: write `∨` or `||`

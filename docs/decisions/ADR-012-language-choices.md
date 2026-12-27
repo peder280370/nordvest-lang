@@ -132,7 +132,14 @@ tests inside one another.
   inside an `if let`.
 - **`a ?▷ f(_)`** is `f(a)`, or nil when `a` is nil. Chosen over methods on `T?`
   (`opt.map(f)`), which would need lambdas, a closure for each step, and a second meaning of
-  `map`; the pipe is a test and a call.
+  `map`; the pipe is a test and a call. On a `Result` an `Err` passes by the same way, and a step
+  that gives a `Result` is not wrapped in another (first refused, with a message that said what to
+  write instead; allowed after the same writer wrote it four times in a day: one way to pass by
+  what is missing, whichever way it is missing).
+- **What a function that returns nothing gives is not used.** A method called on it, a member asked
+  of it, or the call in a string is the error `no-value`: `q.set(k, v).toString()` compiled and was
+  the text `()`. A `let` of such a call, and passing it where a type parameter stands, are left
+  alone, since generic code (a task of a function that returns nothing) needs them.
 - **A function may give `int?` where it gave -1**: a function of the program that returns
   `int?`, `float?` or `bool?` has a second entry that writes the value to a place of the
   caller's, so taking the result apart at once allocates nothing.

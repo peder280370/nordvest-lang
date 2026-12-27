@@ -1,0 +1,10 @@
+hello, 'CN=alice, O=Example' 64
+kept out
+kept out
+hello, '' 0
+hello, '' 0
+the authorities of the clients' certificates
+true
+alice 200 you are 'CN=alice, O=Example'
+nobody no answer
+mallory no answer

@@ -130,9 +130,21 @@ fn hexNumber(text: str) → int?
             → nil
     → n
 
-/** A value fit for a header: on one line. */
+/** True for a character that is no text: a line break, a tab, a NUL and the other control characters. */
+fn control(c: char) → bool
+    → c.toInt() < 32 ∨ c.toInt() == 127
+
+/** A value fit for a header, and for a line of a log: on one line, each control character in it made a space. */
 fn oneLine(text: str) → str
-    → text.replace("\r", " ").replace("\n", " ")
+    if ¬(∃ c ∈ text.chars(): control(c))
+        → text
+    → [(if control(c) then " " else c.toString()) for c in text.chars()].join("")
+
+/** The largest answer a client reads, in bytes: one that says it is longer, or goes on beyond it, is a failure. */
+let MOST = 1073741824
+
+/** The headers that say who asks, which a client that is sent on to another site does not take there. */
+let OWN = ["authorization", "cookie", "proxy-authorization"]
 
 fn plain<T>(r: Result<T, NetError>) → Result<T>
     match r
@@ -184,12 +196,12 @@ pub class Headers
     pub fn has(name: str) → bool
         → all(name).length > 0
 
-    /** Gives a header one value, in place of those it had. A line break in the value is made a space, so that a value cannot bring a header of its own. */
+    /** Gives a header one value, in place of those it had. A line break in the value, as any control character, is made a space, so that a value cannot bring a header of its own. */
     pub fn set(name: str, value: str)
         remove(name)
         add(name, value)
 
-    /** Adds a header and keeps those of the same name, as `Set-Cookie` needs. A line break in the value is made a space. */
+    /** Adds a header and keeps those of the same name, as `Set-Cookie` needs. A control character in the value is made a space. */
     pub fn add(name: str, value: str)
         entries.push((oneLine(name).trim(), oneLine(value).trim()))
 
@@ -285,12 +297,14 @@ fn partsOf(body: str, boundary: str) → Result<[Part]>
  * A request as the server read it: what is asked for, by whom, and what came with it.
  *
  * `method` is in upper case. `target` is what the first line asked for, `path` its part before the `?`
- * as written, and `query` the parameters after it. `body` is the bytes that came, as text.
+ * as written, and `query` the parameters after it. `body` is the bytes that came, as text. `remote` is
+ * the address it came from. `client` is who a certificate says it came from (`CN=alice, O=Example`),
+ * where the server's identity asks its clients for one, and "" otherwise.
  *
  * aka: HttpRequest, Req, Context
  */
 @since("0.2.0")
-pub class Request(pub method: str, pub target: str, pub headers: Headers, pub body: str = "", pub remote: str = "")
+pub class Request(pub method: str, pub target: str, pub headers: Headers, pub body: str = "", pub remote: str = "", pub client: str = "")
     var routed: [str: str] = [:]
     var kept: [str: str] = [:]
 
@@ -592,8 +606,19 @@ fn bound(pieces: [str], segments: [str]) → [str: str]?
 fn exactness(pieces: [str]) → int
     → ∑ p ∈ pieces: if p.startsWith("*") then -1 else if p.startsWith(":") then 0 else 2
 
+/**
+ * True if a piece of a path may be asked for in a directory of files: a name, and so nothing that is empty
+ * (which a `/` at the front of the rest leaves, and would make the rest a whole path), that leads up or is
+ * hidden (`..`, `.env`, `.git`), or that holds a separator or a control character. `.well-known` is the one
+ * hidden name that is there to be asked for (RFC 8615).
+ */
+fn servable(piece: str) → bool
+    if piece == "" ∨ piece.contains("\\") ∨ (∃ c ∈ piece.chars(): control(c))
+        → false
+    → ¬piece.startsWith(".") ∨ piece == ".well-known"
+
 fn served(directory: str, rest: str, request: Request) → Response
-    if ∃ piece ∈ rest.split("/"): piece == ".." ∨ piece.contains("\\") ∨ piece.contains("\0")
+    if rest ≠ "" ∧ ¬(∀ piece ∈ rest.split("/"): servable(piece))
         → Response.error(404)
     let path = joinPath(directory, rest)
     → unchanged(request, Response.file(if isDir(path) then joinPath(path, "index.html") else path))
@@ -701,7 +726,9 @@ pub class Router
     /**
      * Answers GET under a prefix with the files of a directory: `app.files("/static", "public")` answers
      * `/static/css/site.css` with `public/css/site.css`, and a directory with its `index.html`.
-     * No path leads out of the directory. Each file is given with an `ETag` of its content, and a browser
+     * No path leads out of the directory, and a file whose name begins with a dot is not given (but for
+     * what is under `.well-known`); a link in the directory is followed, so it holds none to what is not
+     * to be read. Each file is given with an `ETag` of its content, and a browser
      * that has it already is answered 304 and no content.
      *
      * aka: static, serveStatic, fileServer
@@ -779,7 +806,7 @@ pub fn logged(next: Handler) → Handler
 fn timed(next: Handler, request: Request) → Response
     let start = monotonicNs()
     let response = next(request)
-    eprintln("{request.method} {request.target} {response.status} {(monotonicNs() - start) ÷ 1000000}ms")
+    eprintln("{oneLine(request.method)} {oneLine(request.target)} {response.status} {(monotonicNs() - start) ÷ 1000000}ms")
     → response
 
 // ── Reading and writing messages ──────────────────────────────────────────────
@@ -801,7 +828,8 @@ fn headLines(c: Connection, limit: int) → Result<Headers?, NetError>
         let colon = line.indexOf(":")
         if size > limit
             → Err(Other("read the head of a message", "it is longer than {limit} bytes"))
-        if colon < 1 ∨ line.startsWith(" ") ∨ line.startsWith("\t")
+        // A name is one word: with white space in it, or before the colon, two readers would take it for two different headers.
+        if colon < 1 ∨ (∃ c ∈ line.slice(0, colon).chars(): c == ' ' ∨ control(c))
             → Ok(nil)
         headers.add(line.slice(0, colon), line.slice(colon + 1))
 
@@ -818,18 +846,29 @@ fn chunked(c: Connection, limit: int) → Result<str?, NetError>
         if total > limit
             → Ok(nil)
         pieces.push(c.readText(size)?)
-        _ = c.readLine(1024)?
+        if (c.readLine(1024)? ?? "") ≠ ""
+            → Err(Other("read a chunk", "it is longer than the size it gives"))
     while (c.readLine(8192)? ?? "") ≠ ""
         continue
     → Ok(pieces.join(""))
 
+/**
+ * The body of a request. How long it is must be said in one way only: a request that two readers could
+ * end in two places is one that carries another past the first of them, so it is refused (RFC 9112, 6.3).
+ */
 fn bodyOf(c: Connection, headers: Headers, limit: int) → Result<str?, NetError>
-    if (headers["Transfer-Encoding"] ?? "").lower().contains("chunked")
-        → chunked(c, limit)
-    let said = headers["Content-Length"] ?? → Ok("")
-    let length = said.trim().toInt() ?? → Err(Other("read a body", "its Content-Length is not a number"))
-    if length < 0
+    let encodings = headers.all("Transfer-Encoding")
+    let lengths = headers.all("Content-Length").unique()
+    if encodings.length > 0 ∧ lengths.length > 0
+        → Err(Other("read a body", "it has both a Content-Length and a Transfer-Encoding"))
+    if encodings.length > 0
+        → if encodings.map(e → e.lower()) == ["chunked"] then chunked(c, limit) else Err(Other("read a body", "its Transfer-Encoding is not `chunked`"))
+    if lengths.length > 1
+        → Err(Other("read a body", "it has two different Content-Lengths"))
+    let said = lengths.first() ?? → Ok("")
+    if said == "" ∨ said.length > 18 ∨ (∃ d ∈ said.chars(): ¬d.isDigit())
         → Err(Other("read a body", "its Content-Length is not a number"))
+    let length = said.toInt() ?? → Err(Other("read a body", "its Content-Length is not a number"))
     if length > limit
         → Ok(nil)
     → Ok(c.readText(length)?)
@@ -858,7 +897,7 @@ fn incoming(c: Connection, maxHead: int, maxBody: int) → Incoming
         Ok(text): body = text ?? → Rejected(413, "the body of the request is larger than this server takes")
         Err(Other(what, why)): → Rejected(400, why)
         Err(e): → Gone(e.message())
-    let request = Request(words[0].upper(), words[1], headers, body, c.remote)
+    let request = Request(words[0].upper(), words[1], headers, body, c.remote, c.peerName)
     request.keep("http.version", words[2])
     → Asked(request)
 
@@ -900,7 +939,7 @@ pub fn recovered(next: Handler) → Handler
 fn rescued(next: Handler, request: Request) → Response
     let slot = Answer()
     if let message = _caught(() → slot.from(next, request))
-        eprintln("http: {request.method} {request.target} panicked: {message}")
+        eprintln("http: {oneLine(request.method)} {oneLine(request.target)} panicked: {message}")
         → Response.error(500)
     → slot.response ?? Response.error(500)
 
@@ -919,7 +958,9 @@ fn running(server: Server) → Result<int, NetError>
  *     server.stop(); server.wait()               answers what is being asked, then closes
  *
  * Set `identity` (a `TlsIdentity` of `std.net`: a certificate and its key) before either and the server speaks
- * `https:` and nothing else on its port.
+ * `https:` and nothing else on its port. An identity that names its clients' authorities
+ * (`TlsIdentity.load(…, clients: "ca.pem")`) lets in only those who show a certificate one of them signed,
+ * and `request.client` says who each is.
  *
  * `listen` is `start` that returns only when the server has stopped. Set the limits before either:
  * `maxBody` and `maxHead` in bytes, `idle` (how long a connection may stay silent between requests, and
@@ -1064,15 +1105,15 @@ pub class Server(handler: Handler)
 // ── The client ────────────────────────────────────────────────────────────────
 
 /** A connection to where an address is: encrypted for `https:`, where the host must show who it is. */
-fn reached(at: Url, timeout: Duration, trust: str?, pin: str?) → Result<Connection, NetError>
+fn reached(at: Url, timeout: Duration, trust: str?, pin: str?, identity: TlsIdentity?) → Result<Connection, NetError>
     if at.scheme == "https"
-        → Connection.secure(at.host, at.portOrDefault ?? 443, timeout, trust, pin)
+        → Connection.secure(at.host, at.portOrDefault ?? 443, timeout, trust, pin, identity)
     → Connection.connect(at.host, at.portOrDefault ?? 80, timeout)
 
-fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration, trust: str?, pin: str?) → Result<Response>
+fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration, trust: str?, pin: str?, identity: TlsIdentity?) → Result<Response>
     if at.scheme ∉ ["http", "https"] ∨ at.host == ""
         → Err("http: {at} is not an http: or https: address")
-    let c = plain(reached(at, timeout, trust, pin))?
+    let c = plain(reached(at, timeout, trust, pin, identity))?
     defer c.close()
     c.timeout(timeout)
     let head = Headers.of(headers)
@@ -1100,9 +1141,11 @@ fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration,
     if method == "HEAD" ∨ status ∈ [204, 304]
         → Ok(response)
     if (found["Transfer-Encoding"] ?? "").lower().contains("chunked")
-        response.body = plain(chunked(c, 9223372036854775807))? ?? ""
+        response.body = plain(chunked(c, MOST))? ?? → Err("http: the answer from {at.origin} is longer than {MOST} bytes")
     else if let said = found["Content-Length"]
         let length = said.trim().toInt() ?? → Err("http: the Content-Length of the answer from {at.origin} is not a number")
+        if length < 0 ∨ length > MOST
+            → Err("http: the answer from {at.origin} says it is {length} bytes, and a client reads {MOST} at most")
         response.body = plain(c.readText(length))?
     else
         response.body = plain(c.readAllText())?
@@ -1118,7 +1161,8 @@ fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration,
  * An `https:` address is fetched over TLS, and the host must show a certificate for its name that an
  * authority this machine trusts has signed. For a host whose certificate is of one's own making, as in
  * development, `trust:` adds authorities (a file of PEM, or the text) and `pin:` accepts one certificate by
- * its SHA-256; `std.net` says more. Nothing accepts whatever is shown. Each request is a connection of its own.
+ * its SHA-256; `std.net` says more. Nothing accepts whatever is shown. `identity:` is the certificate
+ * this side shows to a server that asks its clients for one. Each request is a connection of its own.
  *
  * aka: HttpClient, fetch, requests, curl
  */
@@ -1131,8 +1175,8 @@ pub class Http
      *   certificate is not accepted, a wait times out, or what comes back is not HTTP. The message says which.
      * aka: fetch, request, download
      */
-    pub static fn get(url: str, headers: [str: str] = [:], timeout: Duration? = nil, trust: str? = nil, pin: str? = nil) → Result<Response>
-        → Http.send("GET", url, "", headers, timeout, trust: trust, pin: pin)
+    pub static fn get(url: str, headers: [str: str] = [:], timeout: Duration? = nil, trust: str? = nil, pin: str? = nil, identity: TlsIdentity? = nil) → Result<Response>
+        → Http.send("GET", url, "", headers, timeout, trust: trust, pin: pin, identity: identity)
 
     /**
      * Sends a body to an address with POST, as the media type given: "application/json", or
@@ -1140,31 +1184,39 @@ pub class Http
      *
      * Err: as `get`.
      */
-    pub static fn post(url: str, body: str, contentType: str, headers: [str: str] = [:], timeout: Duration? = nil, trust: str? = nil, pin: str? = nil) → Result<Response>
+    pub static fn post(url: str, body: str, contentType: str, headers: [str: str] = [:], timeout: Duration? = nil, trust: str? = nil, pin: str? = nil, identity: TlsIdentity? = nil) → Result<Response>
         let all = headers.copy()
         all["Content-Type"] = contentType
-        → Http.send("POST", url, body, all, timeout, trust: trust, pin: pin)
+        → Http.send("POST", url, body, all, timeout, trust: trust, pin: pin, identity: identity)
 
     /**
      * Sends a request of any method. A redirect is followed up to `redirects` times: with GET after 301, 302
      * and 303, as browsers do, and with the same method and body after 307 and 308. With `redirects: 0` the
-     * redirect itself is the answer.
+     * redirect itself is the answer. Where a redirect leads to another site (another scheme, host or port),
+     * the headers that say who asks (`Authorization`, `Cookie`, `Proxy-Authorization`) stay behind, and one
+     * that leads from `https:` to `http:` is not followed.
      *
-     * Err: as `get`, and more redirects than `redirects`.
+     * Err: as `get`, more redirects than `redirects`, a redirect from `https:` to `http:`, and an answer of more than a gigabyte.
      * aka: request, do, exchange
      */
-    pub static fn send(method: str, url: str, body: str = "", headers: [str: str] = [:], timeout: Duration? = nil, redirects: int = 5, trust: str? = nil, pin: str? = nil) → Result<Response>
+    pub static fn send(method: str, url: str, body: str = "", headers: [str: str] = [:], timeout: Duration? = nil, redirects: int = 5, trust: str? = nil, pin: str? = nil, identity: TlsIdentity? = nil) → Result<Response>
         var at = Url.parse(url)?
         var verb = method.upper()
         var payload = body
         let limit = timeout ?? Duration(30000)
+        var carried = headers
         for hop in [0, redirects]
-            let response = once(verb, at, payload, headers, limit, trust, pin)?
+            let response = once(verb, at, payload, carried, limit, trust, pin, identity)?
             let onward = if response.status ∈ [301, 302, 303, 307, 308] then response.header("Location") else nil
             let to = onward ?? → Ok(response)
             if redirects == 0
                 → Ok(response)
-            at = at.resolve(to)?
+            let next = at.resolve(to)?
+            if at.scheme == "https" ∧ next.scheme ≠ "https"
+                → Err("http: {at.origin} sends on to {next.origin}, which is not encrypted; ask with `redirects: 0` to follow it by hand")
+            if next.origin ≠ at.origin
+                carried = [name: value for (name, value) in carried if name.lower() ∉ OWN]
+            at = next
             if response.status ∈ [301, 302, 303] ∧ verb ∉ ["GET", "HEAD"]
                 verb = "GET"
                 payload = ""

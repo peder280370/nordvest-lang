@@ -9,13 +9,15 @@
  *
  * A token is three parts with dots between: a header, the claims, and a signature over the two, each in
  * Base64. `verify` is the one way to trust one: it checks the signature against the provider's public
- * keys (RS256), that the token has not expired, and, where they are given, that it is from the right
+ * keys, that the token has not expired, and, where they are given, that it is from the right
  * provider and for this program. Give both: a token that the same provider made for another program
  * is signed just as well.
  *
  * The caller says how a token must be signed, by which function it calls, and the token is refused if
- * it says otherwise: `verify` takes RS256 and `verifyHmac` takes HS256. A token that names no
- * algorithm (`none`) is always refused. Other signatures (ES256, PS256, EdDSA) are not read.
+ * it says otherwise: `verify` takes what a public key checks (RS256, PS256, ES256 with the curve
+ * P-256, EdDSA with Ed25519), each with a key of its own kind only, and `verifyHmac` takes HS256. A
+ * token that names no algorithm (`none`) is always refused. A program that calls `verify` carries the
+ * TLS library, which checks ES256 and PS256.
  */
 module std.jwt
 
@@ -46,29 +48,57 @@ fn seconds(v: Value?) → int?
     let value = v ?? → nil
     → value.asInt() ?? (value.asFloat() ?▷ _.toInt())
 
-/** One public key of a set: an RSA key by its two numbers, in Base64 as the set gives them. */
-class Jwk(id: str?, modulus: str, exponent: str)
+/**
+ * One public key of a set. `kind` is the family (`kty`): an RSA key by its modulus and exponent, a point of
+ * the curve P-256 by its two numbers, or an Ed25519 key, which is one; each in Base64 as the set gives them.
+ * `only` is the one algorithm the key says it is for, if it says.
+ */
+class Jwk(id: str?, kind: str, a: str, b: str, only: str?)
+    /** True if this key signed `message` with `signature` the way `algorithm` names; a key of another family did not. */
+    fn signed(algorithm: str, message: str, signature: str) → bool
+        if only ≠ nil ∧ only ≠ algorithm
+            → false
+        match "{kind} {algorithm}"
+            "RSA RS256": → Rsa.verifySha256(a, b, message, signature)
+            "RSA PS256": → Rsa.verifyPssSha256(a, b, message, signature)
+            "EC ES256": → Ecdsa.verifyP256(a, b, message, signature)
+            "OKP EdDSA": → Ed25519.verify(a, message, signature)
+            _: → false
 
-/** The key that an entry of a key set holds, if it is an RSA key for signatures. */
+/** The algorithms a key set checks. */
+let SIGNED = ["RS256", "PS256", "ES256", "EdDSA"]
+
+/** The two members of a key's entry that hold its numbers, by its family and curve. */
+fn membersOf(family: str) → (str, str)?
+    match family
+        "RSA ": → ("n", "e")
+        "EC P-256": → ("x", "y")
+        "OKP Ed25519": → ("x", "x")
+        _: → nil
+
+/** The key that an entry of a key set holds, if it is one for signatures of a kind that is read. */
 fn keyOf(entry: Value) → Jwk?
-    if entry.strAt("kty") ≠ "RSA" ∨ (entry.strAt("use") ?? "sig") ≠ "sig" ∨ (entry.strAt("alg") ?? "RS256") ≠ "RS256"
+    let kind = entry.strAt("kty") ?? → nil
+    let curve = entry.strAt("crv") ?? ""
+    if (entry.strAt("use") ?? "sig") ≠ "sig" ∨ (entry.strAt("alg") ?? "RS256") ∉ SIGNED
         → nil
-    let modulus = entry.strAt("n") ?? → nil
-    let exponent = entry.strAt("e") ?? → nil
-    → Jwk(entry.strAt("kid"), modulus, exponent)
+    let (first, second) = membersOf("{kind} {curve}") ?? → nil
+    let a = entry.strAt(first) ?? → nil
+    let b = entry.strAt(second) ?? → nil
+    → Jwk(entry.strAt("kid"), kind, a, b, entry.strAt("alg"))
 
 /**
  * The public keys of an identity provider (a JWK Set, RFC 7517): what its tokens are checked against.
  * A provider publishes them at an address that its configuration names as `jwks_uri`, and changes them
  * now and then, so a program fetches them when it starts and again when a token names a key that is
- * not among them (`has`). Only RSA keys for signatures are kept.
+ * not among them (`has`). The keys for signatures are kept: RSA, the curve P-256, and Ed25519.
  */
 @since("0.2.0")
 pub class Jwks(keys: [Jwk])
     /**
      * Reads a key set from its JSON text: `{"keys": [{"kty": "RSA", "kid": "…", "n": "…", "e": "AQAB"}]}`.
      *
-     * Err: the text is not JSON, has no `keys`, or holds no RSA key for signatures.
+     * Err: the text is not JSON, has no `keys`, or holds no key for signatures of a kind that is read.
      *
      * aka: fromJson, load, jwks
      */
@@ -77,7 +107,7 @@ pub class Jwks(keys: [Jwk])
         let entries = set.listAt("keys") ?? → Err("jwt: a key set has a list 'keys', and this has none")
         let keys = [k for k in entries.map(e → keyOf(e)) if k ≠ nil]
         if keys.isEmpty()
-            → Err("jwt: the key set holds no RSA key for signatures")
+            → Err("jwt: the key set holds no key for signatures that is read (RSA, the curve P-256, Ed25519)")
         → Ok(Jwks([k! for k in keys]))
 
     /**
@@ -102,9 +132,9 @@ pub class Jwks(keys: [Jwk])
     pub fn has(keyId: str) → bool
         → ∃ k ∈ keys: k.id == keyId
 
-    /** True if a key of the set signed `message` with `signature`: the key that is named, or any where none is. */
-    pub(pkg) fn signed(keyId: str?, message: str, signature: str) → bool
-        → ∃ k ∈ keys: (keyId == nil ∨ k.id == keyId) ∧ Rsa.verifySha256(k.modulus, k.exponent, message, signature)
+    /** True if a key of the set signed `message` with `signature` the way `algorithm` names: the key that is named, or any where none is. */
+    pub(pkg) fn signed(keyId: str?, algorithm: str, message: str, signature: str) → bool
+        → ∃ k ∈ keys: (keyId == nil ∨ k.id == keyId) ∧ k.signed(algorithm, message, signature)
 
 /**
  * A token, read into its header and its claims. One that `verify` or `verifyHmac` gave can be trusted;
@@ -130,23 +160,23 @@ pub class Jwt(pub header: Value, pub claims: Value, signedText: str, signature: 
 
     /**
      * Checks a token of an identity provider and gives it read: that a key of the set signed it
-     * (RS256), that it has not expired and is not from the future, that it is from `issuer` and that
+     * (RS256, PS256, ES256 or EdDSA, with a key of that kind), that it has not expired and is not from the future, that it is from `issuer` and that
      * `audience` is among those it is for. `leeway` is how many seconds the clocks of the two machines
      * may differ, and `at` the time to check against, in seconds since 1970, where it is not now.
      *
      * Err: with the reason, for a token that fails any of it; for one that says another algorithm
-     *     than RS256; and for one that does not say when it expires.
+     *     than those; and for one that does not say when it expires.
      *
      * aka: validate, check, decode, parse, verifyRs256
      */
     pub static fn verify(token: str, keys: Jwks, issuer: str? = nil, audience: str? = nil, leeway: int = 60, at: int? = nil) → Result<Jwt>
         let t = Jwt.read(token)?
-        if t.algorithm ≠ "RS256"
-            → Err("jwt: the token is signed with '{t.algorithm}', and a key set checks RS256")
+        if t.algorithm ∉ SIGNED
+            → Err("jwt: the token is signed with '{t.algorithm}', and a key set checks {SIGNED.join(", ")}")
         let named = t.keyId
         if named ≠ nil ∧ ¬keys.has(named)
             → Err("jwt: the token is signed with the key '{named}', which is not in the key set")
-        if ¬keys.signed(named, t.signedText, t.signature)
+        if ¬keys.signed(named, t.algorithm, t.signedText, t.signature)
             → Err("jwt: the signature of the token is not that of a key in the set")
         → t.inForce(issuer, audience, leeway, at)
 

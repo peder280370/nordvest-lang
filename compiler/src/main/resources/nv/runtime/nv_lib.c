@@ -1192,6 +1192,7 @@ static unsigned char *b64_all(NvStr *s, int64_t *count) {
     if (*count < 0) { free(out); return NULL; }
     return out;
 }
+unsigned char *nv_base64_all(NvStr *s, int64_t *count) { return b64_all(s, count); }
 
 /* RS256, which is RSASSA-PKCS1-v1_5 with SHA-256 (RFC 8017, 8.2.2): the signature to the power of the
    exponent must be the whole padded hash, byte for byte, which is built here and compared; nothing of

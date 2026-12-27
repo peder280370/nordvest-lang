@@ -65,7 +65,9 @@ else
     check "nv pkg install" $'  numbers 0.1.0  '"$GEO"$' (numbers)\n  shapes 0.1.0  '"$GEO"$' (shapes)  (fetched)\nnv pkg install: 2 packages in nv.lock' "$("$NV" pkg install 2>&1)"
     check "nv run, with a package from git" "$OUT"$'\n[]' "$("$NV" run 2>&1)"
     check "nv pkg list, with packages from git" $'app 0.1.0  .  (program, entry main.nv)\n  shapes 0.1.0  '"$GEO"$' (shapes)\n  numbers 0.1.0  '"$GEO"' (numbers)' "$("$NV" pkg list 2>&1)"
-    check "nv pkg licenses" $'app 0.1.0      MIT\nshapes 0.1.0   none stated\nnumbers 0.1.0  none stated' "$("$NV" pkg licenses 2>&1)"
+    check "nv pkg licenses" $'app 0.1.0       MIT\nshapes 0.1.0    none stated\nnumbers 0.1.0   none stated' "$("$NV" pkg licenses 2>&1 | head -3)"
+    contains "nv pkg licenses, with what the compiler adds" "$("$NV" pkg licenses 2>&1 | tail -1)" "Apache-2.0 OR GPL-2.0-or-later (taken under Apache-2.0), in a program that encrypts"
+    contains "nv pkg licenses --notices" "$("$NV" pkg licenses --notices 2>&1 | head -12)" "Apache License"
     passes "nv build, with a package from git" "$NV" build
     LISTED="$("$NV" pkg list --of ./app 2>&1)"
     contains "the program lists itself" "$LISTED" "app  0.1.0  (MIT)"
@@ -197,7 +199,7 @@ else
     check "the program, against the compiled package" "$FROM_SOURCE" "$("$NV" run 2>&1)"
     passes "nv check, against the compiled package" "$NV" check
     check "nv pkg list, with compiled packages" $'kitapp 0.1.0  .  (program, entry main.nv)\n  kit 0.3.0  ../dist/kit-0.3.0\n  numbers 0.1.0  ../dist/numbers-0.1.0' "$("$NV" pkg list 2>&1)"
-    contains "nv pkg licenses, with a compiled package" "$("$NV" pkg licenses 2>&1)" "kit 0.3.0      MIT"
+    contains "nv pkg licenses, with a compiled package" "$("$NV" pkg licenses 2>&1)" "kit 0.3.0       MIT"
     passes "nv build --release, against the compiled package" "$NV" build --release -o rel
     check "the release build" "$(echo "$FROM_SOURCE" | head -12)" "$(./rel 2>&1 | head -12)"
     check "under a collector that runs at every allocation" "$FROM_SOURCE" "$(NV_GC=stress ./rel 2>&1 | head -12; echo "$FROM_SOURCE" | tail -2)"

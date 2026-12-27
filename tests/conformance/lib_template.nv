@@ -83,3 +83,6 @@ fn main()
     strict.strict(true)
     println(strict.render(d))
     println(strict.partial("sig", "-- \{\{ name }}"), Template.parse("\{\{ include \"sig\" }}").isOk())
+    // The words of other template languages are said by their symbols.
+    for text in [r"{{ if not n }}no{{ end }}", r"{{ if n and name }}both{{ end }}", r"{{ if n or name }}one{{ end }}"]
+        show(text, d)

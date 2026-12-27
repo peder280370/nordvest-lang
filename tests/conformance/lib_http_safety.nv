@@ -1,0 +1,82 @@
+// std.http: what a server and a client refuse, so that a request cannot do more than it says.
+
+import std.http
+import std.net
+import std.fs
+
+// A request written by hand, to say what a client of ours would not; the first line of the answer.
+fn raw(port: int, text: str) → str
+    let c = Connection.connect("127.0.0.1", port) ?? → "no connection"
+    defer c.close()
+    _ = c.write(text)
+    c.finish()
+    let answer = c.readAllText() ?? → "no answer"
+    → "{answer.lines().first() ?? "nothing"} | {answer.lines().last() ?? ""}"
+
+fn asked(label: str, site: Router, path: str)
+    let r = site.handle(Request.of("GET", path))
+    println(label, r.status, r.text.trim())
+
+fn show(label: str, result: Result<Response>, port: int)
+    match result
+        Ok(r): println(label, r.status, r.text.trim())
+        Err(m): println(label, "failed:", "{m}".replace("{port}", "PORT"))
+
+fn main()
+    let directory = "nv_lib_http_safety_files"
+    mkdir(directory)
+    mkdir(joinPath(directory, ".well-known"))
+    writeText(joinPath(directory, "site.css"), "css\n")
+    writeText(joinPath(directory, ".env"), "SECRET=1\n")
+    writeText(joinPath(joinPath(directory, ".well-known"), "proof"), "proof\n")
+    let outside = joinPath(cwd(), joinPath(directory, "site.css"))
+
+    // A directory of files gives its own files and no others: no path out of it, whole or by `..`, and no hidden file.
+    let site = Router()
+    site.files("/static", directory)
+    site.get("/whoami", req → Response.text("{req.header("Authorization") ?? "nobody"} {req.header("Cookie") ?? "-"} {req.header("X-Ask") ?? "-"} {req.body}"))
+    site.post("/whoami", req → Response.text("{req.header("Authorization") ?? "nobody"} {req.body}"))
+    asked("file", site, "/static/site.css")
+    asked("whole path", site, "/static/%2F" + outside.removePrefix("/"))
+    asked("whole path, one piece", site, "/static/" + outside.replace("/", "%2F"))
+    asked("up", site, "/static/%2e%2e/lib_http_safety.nv")
+    asked("up, one piece", site, "/static/x%2F..%2F..%2Flib_http_safety.nv")
+    asked("hidden", site, "/static/.env")
+    asked("well known", site, "/static/.well-known/proof")
+
+    // A value of a header is one line of text: a control character in it is a space.
+    let sent = Response.redirect("/\t/elsewhere.example").with("X-Note", "a\r\nSet-Cookie: b=1\0c")
+    println(sent.header("Location") == "/ /elsewhere.example", sent.header("X-Note") == "a  Set-Cookie: b=1 c", sent.headers.length)
+
+    let server = Server(site.handle)
+    let port = server.start("127.0.0.1", 0) ?? → println("cannot listen")
+
+    // A request whose length can be read in two ways is refused, and its connection closed.
+    println(raw(port, "POST /whoami HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc"))
+    println(raw(port, "POST /whoami HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"))
+    println(raw(port, "POST /whoami HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd"))
+    println(raw(port, "POST /whoami HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc"))
+    println(raw(port, "POST /whoami HTTP/1.1\r\nHost: x\r\nContent-Length: +3\r\n\r\nabc"))
+    println(raw(port, "POST /whoami HTTP/1.1\r\nHost: x\r\nContent-Length : 3\r\n\r\nabc"))
+    println(raw(port, "POST /whoami HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: xchunked\r\n\r\n0\r\n\r\n"))
+    println(raw(port, "POST /whoami HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcX\r\n0\r\n\r\n"))
+
+    // A client that is sent on to another site does not tell it who it is at the first.
+    let first = Router()
+    first.get("/same", req → Response.redirect("/whoami", 302))
+    first.get("/whoami", req → Response.text("{req.header("Authorization") ?? "nobody"} {req.header("Cookie") ?? "-"} {req.header("X-Ask") ?? "-"}"))
+    first.get("/other", req → Response.redirect("http://127.0.0.1:{port}/whoami", 302))
+    first.post("/other", req → Response.redirect("http://127.0.0.1:{port}/whoami", 307))
+    let front = Server(first.handle)
+    let frontPort = front.start("127.0.0.1", 0) ?? → println("cannot listen")
+    let who = ["Authorization": "Bearer s3cret", "Cookie": "id=7", "X-Ask": "yes"]
+    show("same site", Http.get("http://127.0.0.1:{frontPort}/same", headers: who), port)
+    show("another site", Http.get("http://127.0.0.1:{frontPort}/other", headers: who), port)
+    show("another site, repeated", Http.send("POST", "http://127.0.0.1:{frontPort}/other", "body", who), port)
+
+    front.stop()
+    front.wait()
+    server.stop()
+    server.wait()
+    _ = rm(joinPath(joinPath(directory, ".well-known"), "proof")) + rm(joinPath(directory, ".well-known"))
+    _ = rm(joinPath(directory, "site.css")) + rm(joinPath(directory, ".env")) + rm(directory)

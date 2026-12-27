@@ -45,9 +45,13 @@ what is there, and `TlsRuntimeTest` holds the list to the directory.
 - **BearSSL**: smaller and easier to carry, but no TLS 1.3 and one release since 2018.
 - **The system's TLS** (Secure Transport, OpenSSL, SChannel): three implementations to write and
   keep alike, one of them deprecated, one needing headers that are not installed.
-- **The system's keychain for authorities** on macOS: right in principle (it is what the user
-  manages), and it needs the Security framework in the platform layer. It can be added to
-  `system_roots` later without changing anything else.
+- **The system's keychain as the only source of authorities** on macOS. It is read, for what no
+  file holds: the authorities that the user or the administrator has added and marked as trusted
+  (a company's own, or one made for development), by `nv_platform_keychain.c`, which is part of the
+  platform layer and is linked, with the Security framework, only into a program that encrypts.
+  The authorities that macOS ships still come from the program and the system's file, so that a
+  program trusts the same on every system; one of those that the user has since marked as never to
+  be trusted is therefore still trusted, which is a known limit.
 - **Building the library with every runtime**: it would add its compile time to the first build of
   every program, and most programs do not encrypt.
 
@@ -57,7 +61,11 @@ what is there, and `TlsRuntimeTest` holds the list to the directory.
   of the branch is copied over them (the commands are in `CLAUDE.md`), and the two configuration
   files are where anything of ours goes.
 - A program that encrypts contains Mbed TLS, whose licence asks that its notice go with what is
-  given out. `nv pkg licenses` does not say so yet (`docs/roadmap.md`).
+  given out. `nv pkg licenses` lists it after the packages, and `nv pkg licenses --notices` prints
+  the notice.
+- The checks of the signatures ES256 and PS256 (`std.crypto`, for `std.jwt`) are the library's, in
+  `nv_tls.c`: a program that checks a token of an identity provider carries the library whether or
+  not it encrypts. RS256 and Ed25519 stay the runtime's own, so `nv pkg` verifies without it.
 - The authorities a program trusts are those of the day it was compiled. One that runs for years
   without being rebuilt names a current file in `SSL_CERT_FILE`.
 - An encrypted connection is used by one task at a time: Mbed TLS does not let one task read while

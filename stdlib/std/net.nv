@@ -23,7 +23,8 @@
  * Encryption is TLS 1.2 and 1.3. The side that connects checks who it reached: the other side must
  * show a certificate for the host's name, in date, that a trusted authority has signed, or the call
  * fails with `Untrusted`. The authorities are those the program carries (the list of the JDK that
- * compiled it) with those in the system's file, where it keeps one; or the file `SSL_CERT_FILE` names
+ * compiled it) with those in the system's file, where it keeps one, and on a Mac those that the user
+ * or the administrator has added to the keychain as trusted; or the file `SSL_CERT_FILE` names
  * and no others. A certificate of one's own making, as in development, is accepted in one of two ways:
  *
  *     trust: "ca.pem"          authorities besides those: a file of PEM, or the PEM text itself. The
@@ -31,6 +32,10 @@
  *     pin: "9f86d0…"           this one certificate and no other, by its SHA-256 (64 hex digits, as
  *                              `openssl x509 -fingerprint -sha256` and `TlsIdentity.fingerprint` give it).
  *                              Nothing else about it is asked. The error of a refused certificate says its SHA-256.
+ *
+ * The side that is connected to asks for no certificate unless its identity names the authorities of
+ * its clients (`TlsIdentity.load(…, clients: "clients-ca.pem")`); the side that connects then shows one
+ * with `identity:`, and `peerName` says who came (mutual TLS).
  *
  * There is no way to accept whatever is shown. A program that encrypts carries the TLS library
  * (Mbed TLS), which is built the first time one is.
@@ -85,10 +90,12 @@ extend NetError
 @extern(fn: "nv_net_write_bytes") fn _netWriteBytes(handle: str, values: [int]) → bool
 @extern(fn: "nv_net_finish")      fn _netFinish(handle: str)
 @extern(fn: "nv_net_close")       fn _netClose(handle: str)
-@extern(fn: "nv_tls_client")      fn _tlsClient(handle: str, host: str, trust: str?, pin: str?) → bool
+@extern(fn: "nv_tls_client")      fn _tlsClient(handle: str, host: str, trust: str?, pin: str?, identity: str?) → bool
+@extern(fn: "nv_tls_peer_name")   fn _tlsPeerName(handle: str) → str
+@extern(fn: "nv_tls_peer_fingerprint") fn _tlsPeerFingerprint(handle: str) → str
 @extern(fn: "nv_tls_fingerprint") fn _tlsFingerprint(identity: str) → str
 @extern(fn: "nv_tls_server")      fn _tlsServer(handle: str, identity: str) → bool
-@extern(fn: "nv_tls_identity")    fn _tlsIdentity(certificates: str, key: str) → str?
+@extern(fn: "nv_tls_identity")    fn _tlsIdentity(certificates: str, key: str, clients: str?) → str?
 @extern(fn: "nv_tls_version")     fn _tlsVersion(handle: str) → str
 
 /** The failure of the call this task just made, as a NetError. `what` says what was being done and `address` to whom. */
@@ -148,12 +155,12 @@ pub class Connection(handle: str)
      * aka: connectTls, tls, ssl, https
      */
     @since("0.2.0")
-    pub static fn secure(host: str, port: int = 443, timeout: Duration? = nil, trust: str? = nil, pin: str? = nil) → Result<Connection, NetError>
+    pub static fn secure(host: str, port: int = 443, timeout: Duration? = nil, trust: str? = nil, pin: str? = nil, identity: TlsIdentity? = nil) → Result<Connection, NetError>
         requires 1 ≤ port ∧ port ≤ 65535
         let c = Connection.connect(host, port, timeout)?
         if let limit = timeout
             c.timeout(limit)
-        match c.encrypt(host, trust, pin)
+        match c.encrypt(host, trust, pin, identity)
             Ok(done): → Ok(c)
             Err(e):
                 c.close()
@@ -171,11 +178,11 @@ pub class Connection(handle: str)
      * aka: startTls, upgrade, handshake
      */
     @since("0.2.0")
-    pub fn encrypt(host: str, trust: str? = nil, pin: str? = nil) → Result<bool, NetError>
+    pub fn encrypt(host: str, trust: str? = nil, pin: str? = nil, identity: TlsIdentity? = nil) → Result<bool, NetError>
         var authorities = trust
         if let named = trust
             authorities = pemOf(named) ?? → Err(Untrusted(host, "the file {named} of certificates to trust cannot be read"))
-        → if _tlsClient(handle, host, authorities, pin) then Ok(true) else Err(failure("encrypt the connection to {host}", host))
+        → if _tlsClient(handle, host, authorities, pin, identity?.handle) then Ok(true) else Err(failure("encrypt the connection to {host}", host))
 
     /**
      * Encrypts a connection that a listener accepted, as the side that was connected to: it shows the
@@ -189,6 +196,28 @@ pub class Connection(handle: str)
     @since("0.2.0")
     pub fn encryptAs(identity: TlsIdentity) → Result<bool, NetError>
         → if _tlsServer(handle, identity.handle) then Ok(true) else Err(failure("encrypt the connection from {handle}", handle))
+
+    /**
+     * Who the other side said it is: the subject of the certificate it showed, as `CN=alice, O=Example`.
+     * For a server whose identity asks its clients for one (`TlsIdentity.of(…, clients:)`) this is the
+     * client, whose certificate an authority of the server's choosing has signed; "" where none was
+     * shown, and on a connection that is not encrypted.
+     *
+     * aka: peerCertificate, subject, clientCertificate, commonName
+     */
+    @since("0.2.0")
+    pub fn peerName → str
+        → _tlsPeerName(handle)
+
+    /**
+     * The SHA-256 of the certificate the other side showed, as 64 hex digits: one certificate and no
+     * other, where a name could be given twice. "" where none was shown.
+     *
+     * aka: peerThumbprint, clientFingerprint
+     */
+    @since("0.2.0")
+    pub fn peerFingerprint → str
+        → _tlsPeerFingerprint(handle)
 
     /** How the connection is encrypted: "TLSv1.3" or "TLSv1.2", and "" for one that is not. */
     @since("0.2.0")
@@ -344,23 +373,31 @@ pub class TlsIdentity(pub(pkg) handle: str)
      * signed it, up to (not including) an authority the clients know: what a certificate authority hands
      * out as the "full chain". `key` is the private key of the first, without a password.
      *
+     * With `clients`, PEM text of one or more authorities, a server of this identity asks whoever
+     * connects for a certificate that one of them signed, and refuses a connection without one (mutual
+     * TLS); `Connection.peerName` then says who it is. A client shows its own with `identity:`.
+     *
      * Err: `Other` where one of them is not PEM of that kind, or the key is not the certificate's.
      */
-    pub static fn of(certificates: str, key: str) → Result<TlsIdentity, NetError>
-        if let h = _tlsIdentity(certificates, key)
+    pub static fn of(certificates: str, key: str, clients: str? = nil) → Result<TlsIdentity, NetError>
+        if let h = _tlsIdentity(certificates, key, clients)
             → Ok(TlsIdentity(h))
         → Err(failure("read a TLS identity", ""))
 
     /**
      * An identity from two files of PEM text: `TlsIdentity.load("fullchain.pem", "privkey.pem")`.
+     * `clients` is as for `of`, and a file of PEM or the text itself.
      *
      * Err: `Other` where a file cannot be read, and as `of`.
      * aka: fromFiles, read
      */
-    pub static fn load(certificateFile: str, keyFile: str) → Result<TlsIdentity, NetError>
+    pub static fn load(certificateFile: str, keyFile: str, clients: str? = nil) → Result<TlsIdentity, NetError>
         let certificates = pemOf(certificateFile) ?? → Err(Other("read a TLS identity", "the file {certificateFile} cannot be read"))
         let key = pemOf(keyFile) ?? → Err(Other("read a TLS identity", "the file {keyFile} cannot be read"))
-        → TlsIdentity.of(certificates, key)
+        var authorities = clients
+        if let named = clients
+            authorities = pemOf(named) ?? → Err(Other("read a TLS identity", "the file {named} of the clients' authorities cannot be read"))
+        → TlsIdentity.of(certificates, key, authorities)
 
     /**
      * The SHA-256 of the identity's own certificate, as 64 hex digits: what a client gives as `pin:` to

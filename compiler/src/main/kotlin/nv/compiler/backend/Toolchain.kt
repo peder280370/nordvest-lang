@@ -39,6 +39,16 @@ object Toolchain {
         }
     }
 
+    /** What a program carries that is not ours: the name, its version, its licence, and the notice that licence asks to go with it. */
+    class Carried(val name: String, val version: String, val license: String, val notice: String, val whenCarried: String)
+
+    /** The library a program that encrypts is linked with (ADR-013), for `nv pkg licenses`. */
+    val carried: List<Carried> by lazy {
+        val version = Regex("MBEDTLS_VERSION_STRING\\s+\"([^\"]+)\"").find(String(resource("mbedtls/include/mbedtls/build_info.h")))?.groupValues?.get(1) ?: "?"
+        listOf(Carried("Mbed TLS", version, "Apache-2.0 OR GPL-2.0-or-later (taken under Apache-2.0)", String(resource("mbedtls/LICENSE")),
+            "in a program that encrypts (TLS in std.net, https in std.http) or checks a token (Jwt.verify, Ecdsa, Rsa.verifyPssSha256)"))
+    }
+
     private fun resource(name: String): ByteArray =
         Toolchain::class.java.getResourceAsStream("/nv/runtime/$name")?.readBytes() ?: error("missing runtime resource $name")
 
@@ -137,12 +147,16 @@ object Toolchain {
      */
     private const val TLS = "nv_tls_"
     private const val TLS_SOURCE = "nv_tls.c"
+    /** The authorities of a Mac's keychain: platform code, compiled on a Mac only, with the TLS library and the framework it reads them by. */
+    private const val KEYCHAIN = "nv_platform_keychain.c"
+    private val KEYCHAIN_LINK = listOf("-framework", "Security", "-framework", "CoreFoundation")
     private val TLS_INCLUDES = listOf(".", "mbedtls", "mbedtls/include", "mbedtls/library", "mbedtls/tf-psa-crypto/include",
         "mbedtls/tf-psa-crypto/core", "mbedtls/tf-psa-crypto/drivers/builtin/include", "mbedtls/tf-psa-crypto/drivers/builtin/src",
         "mbedtls/tf-psa-crypto/dispatch", "mbedtls/tf-psa-crypto/extras", "mbedtls/tf-psa-crypto/platform", "mbedtls/tf-psa-crypto/utilities")
     private val TLS_FLAGS: List<String> get() = listOf("-O2") + (if (isElf) listOf("-ffunction-sections", "-fdata-sections") else emptyList()) +
         TLS_INCLUDES.flatMap { listOf("-I", it) } +
-        listOf("-DMBEDTLS_USER_CONFIG_FILE=\"nv_mbedtls_config.h\"", "-DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"nv_crypto_config.h\"")
+        listOf("-DMBEDTLS_USER_CONFIG_FILE=\"nv_mbedtls_config.h\"", "-DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"nv_crypto_config.h\"") +
+        (if (isMac) listOf("-DNV_KEYCHAIN") else emptyList())
 
     /** The files of Mbed TLS that travel with the compiler, by their path under `runtime/`. */
     val tlsFiles: List<String> by lazy { String(resource("mbedtls.files")).lines().filter { it.isNotBlank() } }
@@ -176,7 +190,7 @@ object Toolchain {
     @Synchronized
     fun tlsLibrary(): Pair<List<String>, String?> {
         val cc = clang ?: return emptyList<String>() to "clang was not found on PATH"
-        val key = sha(runtimeFingerprint.toByteArray(), resource("mbedtls.files"), resource(TLS_SOURCE), tlsRoots.toByteArray(),
+        val key = sha(runtimeFingerprint.toByteArray(), resource("mbedtls.files"), resource(TLS_SOURCE), resource(KEYCHAIN), tlsRoots.toByteArray(),
             resource("mbedtls/nv_mbedtls_config.h"), resource("mbedtls/nv_crypto_config.h"), TLS_FLAGS.joinToString(" ").toByteArray()).take(16)
         val dir = File(cacheRoot(), "tls-$key")
         val archive = File(dir, "libnvtls.a")
@@ -184,12 +198,12 @@ object Toolchain {
         val tmp = File(cacheRoot(), "tls-$key.tmp-${ProcessHandle.current().pid()}-${System.nanoTime()}")
         tmp.mkdirs()
         try {
-            (tlsFiles + listOf(TLS_SOURCE, "nv_runtime.h", "nv_platform.h")).forEach { File(tmp, it).apply { parentFile.mkdirs() }.writeBytes(resource(it)) }
+            (tlsFiles + listOf(TLS_SOURCE, KEYCHAIN, "nv_runtime.h", "nv_platform.h")).forEach { File(tmp, it).apply { parentFile.mkdirs() }.writeBytes(resource(it)) }
             // The library's files have names of their own; an object is named by the whole path, since two directories could share one.
             File(tmp, "nv_tls_roots.c").writeText(rootsSource())
-            val sources = tlsFiles.filter { it.endsWith(".c") } + TLS_SOURCE + "nv_tls_roots.c"
+            val sources = tlsFiles.filter { it.endsWith(".c") } + TLS_SOURCE + "nv_tls_roots.c" + (if (isMac) listOf(KEYCHAIN) else emptyList())
             val failed = sources.parallelStream().map { s ->
-                val flags = if (s == TLS_SOURCE) listOf("-std=c11") else emptyList()
+                val flags = if (s == TLS_SOURCE || s == KEYCHAIN) listOf("-std=c11") else emptyList()
                 val r = run(listOf(cc) + flags + TLS_FLAGS + listOf("-c", s, "-o", s.replace('/', '_').removeSuffix(".c") + ".o"), tmp)
                 if (r.ok) null else "building TLS failed ($s):\n${r.output}"
             }.filter { it != null }.findFirst().orElse(null)
@@ -247,7 +261,7 @@ object Toolchain {
         val tls = if ((listOf(irFile) + linked).any { f -> f.useLines { ls -> ls.any { TLS in it } } }) {
             val (library, why) = tlsLibrary()
             if (why != null) return LinkResult(false, why)
-            library
+            library + (if (isMac) KEYCHAIN_LINK else emptyList())
         } else emptyList()
         @Suppress("NAME_SHADOWING") val extra = extra + gpu + tls
         try {

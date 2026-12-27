@@ -383,6 +383,8 @@ fn main()
     // `?▷` passes a value on to the next step and a nil past it; `_` is the value.
     print("{"10".toInt() ?▷ half(_) ?▷ _ + 1}")
     print("{"7".toInt() ?▷ half(_) ?▷ _ + 1 ?? 0}")
+    // On a Result an Err passes by the same way, and a step that gives a Result is not wrapped in another.
+    print("{parse("12") ?▷ _ * 2} {parse("12") ?▷ parse("{_}0") ?? 0} {parse("x") ?▷ _ * 2 ?? -1}")
     let size = match parse("x")             // a value in one arm and nil in another: an int?
         Ok(n): n
         Err(e): nil
@@ -396,6 +398,7 @@ fn main()
 Ok(12) Err("not a number: twelve")
 6
 0
+Ok(24) 120 -1
 no size
 ```
 

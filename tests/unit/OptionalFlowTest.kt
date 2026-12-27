@@ -72,6 +72,31 @@ class OptionalFlowTest : NvCompilerTestBase() {
         assertTrue(errors.any { "never nil" in it }, "got: $errors")
     }
 
+    @Test fun `the pipe on a Result passes the error by`() = assertEquals("6\n-1\n-1", prints("""
+        fn parse(s: str) → Result<int, str>
+            let n = s.toInt() ?? → Err("not a number")
+            → Ok(n)
+        fn half(n: int) → Result<int, str>
+            → if n % 2 == 0 then Ok(n ÷ 2) else Err("odd")
+        fn main()
+            print(parse("4") ?▷ half(_) ?▷ _ * 3 ?? -1)
+            print(parse("5") ?▷ half(_) ?▷ _ * 3 ?? -1)
+            print(parse("x") ?|> half(_) ?? -1)
+    """))
+
+    @Test fun `steps of a pipe on a Result fail with one type of error`() {
+        val errors = compileErrors("fn a() → Result<int, str>\n    → Ok(1)\nfn b(n: int) → Result<int, int>\n    → Ok(n)\nfn main()\n    _ = a() ?▷ b(_)\n")
+        assertTrue(errors.any { "one Result cannot hold both" in it }, "got: $errors")
+    }
+
+    @Test fun `what a function that returns nothing gives is not used`() {
+        val tally = "class Tally\n    pub var n: int = 0\n    pub fn add(k: int)\n        n += k\n"
+        for ((line, says) in listOf("print(t.add(2).toString())" to "`add` returns nothing", "print(\"{t.add(2)}\")" to "`add` returns nothing", "print(t.add(2).n)" to "to be asked for `n`")) {
+            val errors = compileErrors(tally + "fn main()\n    let t = Tally()\n    $line\n")
+            assertTrue(errors.any { says in it || "returns nothing" in it || "has no value" in it }, "$line got: $errors")
+        }
+    }
+
     @Test fun `a value and nil as arms are a nullable`() = assertEquals("3 nil", prints("""
         fn value(r: Result<int>) → int?
             let v = match r

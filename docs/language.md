@@ -436,6 +436,14 @@ Desugaring: `a ▷ f(_, b)` ≡ `f(a, b)`.
 
 `?▷` is the same pipe for a value that may be missing: `a ?▷ f(_)` is `f(a)` when `a` has a value and `nil` when it has none, and its type is nullable. It binds as `??` does, so a default may follow a chain of them. A left-hand side that can never be nil is an error.
 
+On a `Result` it does the same with a failure: `r ?▷ f(_)` is the `Err` of `r` as it is, or `f` of its value. Where `f` gives a value the outcome is `Ok` of it, and where `f` gives a `Result` itself the outcome is that `Result`, which must fail with the same type of error; so steps that can each fail follow one another, and the first error is the one that comes out. A `??` at the end gives the value or another.
+
+```
+let port = read("port") ?▷ parse(_) ?▷ _ + 1000 ?? 8080     // read and parse each give a Result
+```
+
+A call of a function that returns nothing has no value: calling a method on it, asking it for a member or putting it in a string is the error `no-value`. (`q.set(k, v).toString()` would otherwise be the text `()`, where the writer took `set` to give the object back.)
+
 ```
 let width = fields.get(2) ?▷ _.toInt() ?▷ _ * 2 ?? 80
 ```

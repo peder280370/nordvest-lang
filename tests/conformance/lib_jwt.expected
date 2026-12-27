@@ -15,17 +15,17 @@ expired, within the leeway: ok, 3f1c-alice
 expired, no leeway: jwt: the token expired 30 seconds ago
 not yet: jwt: the token is not in force yet
 no expiry: jwt: the token does not say when it expires (exp)
-unsigned: jwt: the token is signed with 'none', and a key set checks RS256
+unsigned: jwt: the token is signed with 'none', and a key set checks RS256, PS256, ES256, EdDSA
 two parts: jwt: a token is three parts with dots between, and this is 2
 not Base64 of JSON: jwt: the header of the token is not a JSON object in Base64
 ["pdftext"] none
 jwt: a key set is JSON, and this is not
 jwt: a key set has a list 'keys', and this has none
-jwt: the key set holds no RSA key for signatures
+jwt: the key set holds no key for signatures that is read (RSA, the curve P-256, Ed25519)
 eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI3IiwiZXhwIjoyMDAwLCJhdWQiOiJtZSJ9.22Wz2Jl4NTIlufoXyHEUg0O0hoNqlIPKg5nf1rjvOlw
 own: ok, 7
 own, another secret: jwt: the signature of the token is not that of the secret
 own, expired: jwt: the token expired 1000 seconds ago
-own, as the provider's: jwt: the token is signed with 'HS256', and a key set checks RS256
+own, as the provider's: jwt: the token is signed with 'HS256', and a key set checks RS256, PS256, ES256, EdDSA
 the provider's, as own: jwt: the token is signed with 'RS256', and a secret checks HS256
 own, no expiry: jwt: the token does not say when it expires (exp)
