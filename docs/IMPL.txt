@@ -605,9 +605,21 @@ TOOLS
          two sources for a name are an error unless the files are the
          same. `nv build` puts the lines of nv.lock into the program,
          and `nv pkg list --of <program>` prints them.
+         Checkouts in place of releases (D31): a line of nv.local beside
+         nv.pkg, `flate = { path = "../flate" }`, builds that package from
+         the directory wherever the build asks for it, also through
+         another package; `nv pkg local <name> <dir>` writes the line,
+         `--remove` takes it out. A directory that is not there is passed
+         over. Each build with a checkout says so on standard error;
+         `--released` (run, build, test, debug, check, pkg list) builds with
+         what nv.pkg names, as install and dist always do. nv.lock is of
+         what nv.pkg names; a checkout older than the version asked for,
+         one that is another package, and a line for no package of the
+         build are errors in nv.local.
          nv pkg init [--lib], new <name> [--lib], add <name> --path <dir>
          or --git <url> [--version v] [--dir d] (the newest tag without
-         a version), install, list [--of <program>], licenses.
+         a version), install, local, list [--released] [--of <program>],
+         licenses.
          `nv debug` with no file is the entry file, `nv prove` with none
          every file of the package. A file that does not compile under
          `nv test` shows each error with its file and line. `nv = "…"`

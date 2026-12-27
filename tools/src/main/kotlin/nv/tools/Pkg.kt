@@ -19,6 +19,9 @@ Usage:
                                     depend on a package from git: the tag v1.2.0, or <dir>/v1.2.0 for a
                                     package in a directory of the repository; the newest tag if no version
   nv pkg install                    fetch the dependencies from git and write nv.lock
+  nv pkg local <name> <dir>         build with the checkout of <name> in <dir> in place of what nv.pkg names
+                                    for it: a line in nv.local, which is passed over where <dir> is missing
+  nv pkg local <name> --remove      take that line out; `nv pkg local` alone lists them
   nv pkg dist [-o dir] [--contracts none|both] [--sign <key file>]
                                     write the package without its source, and those it depends on by path:
                                     interface files and LLVM IR in <name>-<version>/, and one zip of them
@@ -29,7 +32,8 @@ Usage:
                                     is the file what the holder of the key signed
   nv pkg add <name> --url <zip> --version 1.2.0 [--key <public key>] [--sig <url>]
                                     depend on a package in a zip that `nv pkg dist` wrote
-  nv pkg list [--of <program>]      the packages of this build and where they are; or those a built program holds
+  nv pkg list [--released] [--of <program>]
+                                    the packages of this build and where they are; or those a built program holds
   nv pkg licenses                   the licence each package of the build states"""
 
 internal fun cmdPkg(given: List<String>): Int {
@@ -39,7 +43,8 @@ internal fun cmdPkg(given: List<String>): Int {
         "init" -> pkgInit(Args("pkg init", rest, flags = setOf("--lib")))
         "new" -> pkgNew(Args("pkg new", rest, flags = setOf("--lib")))
         "add" -> pkgAdd(Args("pkg add", rest, options = setOf("--path", "--git", "--url", "--version", "--dir", "--key", "--sig")))
-        "list" -> return pkgList(Args("pkg list", rest, options = setOf("--of")))
+        "list" -> return pkgList(Args("pkg list", rest, flags = setOf("--released"), options = setOf("--of")))
+        "local" -> return pkgLocal(Args("pkg local", rest, flags = setOf("--remove")))
         "install" -> { Args("pkg install", rest); install(here("install")) }
         "dist" -> return pkgDist(Args("pkg dist", rest, BuildOptions.FLAGS, BuildOptions.OPTIONS + setOf("-o", "--sign")))
         "sign" -> pkgSign(Args("pkg sign", rest, options = setOf("--key")))
@@ -149,12 +154,51 @@ private fun pkgList(args: Args): Int {
         return 0
     }
     val pkg = here("list")
+    if (args.has("--released")) Packages.released = true
     val graph = pkg.graph
     val locked = nv.compiler.Lock.read(pkg.root)
+    val local = graph.local.associateBy { it.name }
     println("${pkg.name} ${pkg.version}  ${fromHere(pkg.root).path}  (${pkg.entry?.let { "program, entry $it" } ?: "library"})")
     for (p in graph.packages.values.drop(1)) println("  ${p.name} ${p.version}  " +
-        (if (p.root.path in graph.fetched) locked[p.name]?.where ?: p.root.path else fromHere(p.root).path))
+        (if (p.root.path in graph.fetched) locked[p.name]?.where ?: p.root.path else fromHere(p.root).path) +
+        (local[p.name]?.let { "  (nv.local" + (it.version?.let { v -> ", in place of the release $v" } ?: "") + ")" } ?: ""))
     return if (problems(graph)) 1 else 0
+}
+
+/** `nv pkg local`: the lines of nv.local, written and taken out as nv.pkg's are by `nv pkg add`. */
+private fun pkgLocal(args: Args): Int {
+    val pkg = here("local")
+    val file = File(pkg.root, nv.compiler.Local.FILE)
+    val read = nv.compiler.Local.read(pkg.root)
+    val name = args.rest.firstOrNull()
+    if (name == null) {
+        for (x in read.problems) System.err.println("${fromHere(File(x.file)).path}:${x.line}: error: ${x.message}")
+        if (read.lines.isEmpty() && read.problems.isEmpty()) println("nv pkg local: '${pkg.name}' builds with what nv.pkg names; `nv pkg local <name> <dir>` puts a checkout in place of a package")
+        for (l in read.lines) println("${l.name}  ${l.path}" + (if (File(l.dir(pkg.root), Package.FILE).isFile) "" else "  (not there: nv.pkg decides)"))
+        return if (read.problems.isEmpty()) 0 else 1
+    }
+    val lines = (if (file.isFile) file.readLines() else emptyList()).dropLastWhile { it.isBlank() }
+    val others = lines.filterNot { Regex("^\\s*" + Regex.escape(name) + "\\s*=").containsMatchIn(it) }
+    if (args.has("--remove")) {
+        if (others.size == lines.size) stop("nv pkg local: nv.local has no line for '$name'")
+        if (others.all { it.isBlank() || it.trim().startsWith("#") }) file.delete() else file.writeText(others.joinToString("\n") + "\n")
+        println("nv pkg local: '$name' is built from what nv.pkg names")
+        return 0
+    }
+    val dir = args.rest.getOrNull(1) ?: stop("nv pkg local: expected the directory of the checkout: nv pkg local $name <dir>")
+    val target = File(dir).absoluteFile.canonicalFile
+    if (!File(target, Package.FILE).isFile) stop("nv pkg local: there is no nv.pkg in $dir")
+    val found = Packages.load(target)
+    if (found.name != name) stop("nv pkg local: the package in $dir is named '${found.name}', not '$name'")
+    val named = Packages.asReleased { pkg.graph }
+    if (named.problems.isEmpty() && name !in named.packages && name !in pkg.graph.packages)
+        stop("nv pkg local: '${pkg.name}' has no package named '$name' in its build; nv.local replaces a package that nv.pkg, or the nv.pkg of a dependency, names")
+    // As written the path is from the package root, wherever the command was run.
+    val written = if (File(dir).isAbsolute) dir else target.relativeTo(pkg.root).path.replace('\\', '/')
+    val head = if (lines.isEmpty()) listOf("# Checkouts to build from in place of what nv.pkg names. A line whose directory is missing is passed over.") else emptyList()
+    file.writeText((head + others + "$name = { path = ${Packages.quoted(written)} }").joinToString("\n") + "\n")
+    println("nv pkg local: '$name' is built from $written" + (pkg.dependencies.firstOrNull { it.name == name }?.version?.let { ", in place of the release $it" } ?: ""))
+    return 0
 }
 
 private fun pkgDist(args: Args): Int {

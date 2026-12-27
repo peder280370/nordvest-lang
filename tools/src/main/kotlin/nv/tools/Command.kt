@@ -49,14 +49,19 @@ internal class Args(private val command: String, args: List<String>, flags: Set<
     fun value(option: String): String? = values[option]
 }
 
-/** How a program is built, as `run`, `build`, `debug`, `test` and `pkg dist` are told: see `--contracts` and `--checked` in the usage text. */
+/**
+ * How a program is built, as `run`, `build`, `debug`, `test` and `pkg dist` are told: see `--contracts`,
+ * `--checked` and `--released` in the usage text. `--released` is not kept here: it is said to
+ * [nv.compiler.Packages], which every reading of the packages asks, until the command ends ([run]).
+ */
 internal class BuildOptions(val contracts: String = "own", val checked: Boolean = false) {
     companion object {
-        val FLAGS = setOf("--checked")
+        val FLAGS = setOf("--checked", "--released")
         val OPTIONS = setOf("--contracts")
         fun of(args: Args, levels: Set<String> = setOf("own", "all", "none")): BuildOptions {
             val level = args.value("--contracts") ?: "own"
             if (level !in levels) stop("nv: --contracts takes ${levels.toList().let { it.dropLast(1).joinToString(", ") + " or " + it.last() }}, not '$level'", 2)
+            if (args.has("--released")) nv.compiler.Packages.released = true
             return BuildOptions(level, args.has("--checked"))
         }
     }

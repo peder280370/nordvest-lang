@@ -1162,6 +1162,40 @@ D30 Windows. DEFERRED 2026-12-27. Windows is a later addition, not
     Open, to decide when std.net comes: whether its Winsock half is
     written unrun like the rest, or left as a function that fails.
 
+D31 Checkouts in place of releases: nv.local. DECIDED 2026-12-27.
+    A package names its dependencies once, as they are released (a tag
+    in git, a zip), and the file nv.local beside its nv.pkg names
+    checkouts to build from in their place:
+        flate = { path = "../flate" }
+    A line stands for its package wherever the build asks for it, also
+    in the nv.pkg of a dependency, whatever is asked for there. A line
+    whose directory holds no package is passed over, so the file can be
+    kept with the sources: a machine without the checkout (CI, someone
+    who cloned one repository) builds with what nv.pkg names. Only the
+    nv.local of the package being built is read. nv.lock is of what the
+    nv.pkg files name and knows nothing of the file; `--released` on
+    run, build, test, debug and check builds without it, and `nv pkg install`
+    and `nv pkg dist` never read it. A build that uses a checkout says
+    so on standard error, each time.
+    Why not profiles (develop and prod sections in nv.pkg, as Maven
+    has): two graphs to resolve and lock, of which the one that ships
+    is the one least built; and where a checkout is, is a fact about a
+    machine and not about the package. Why not a `path` beside the
+    `git` on the line of nv.pkg (Cargo): that reaches only the packages
+    a package names itself, and a program that works on a library two
+    steps away (pdftext on flate, through pdf) must replace it too.
+    Precedent: go.work, Dart's pubspec_overrides.yaml, Cargo's [patch],
+    Gradle's composite builds.
+    Checked: a checkout must be the package of that name, and no older
+    than the least version asked for; a line for a name the build does
+    not have is an error (a name mistyped). Not checked: that the
+    checkout's public declarations are still those of the release, so a
+    program can come to need what is not released yet and learn it only
+    from `--released`.
+    One thing install takes from the file: a checkout may depend on a
+    package that its release did not, and that one is fetched and
+    locked, or the build with the checkout could not find it.
+
 7. OPEN FINDINGS
 --------------------------------------------------------------------------------
 

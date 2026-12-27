@@ -225,6 +225,61 @@ class PackageTest : NvCompilerTestBase() {
         assertEquals("pdf/v1.2.0", nv.compiler.Versions.tag("pdf/", "1.2.0"))
     }
 
+    // ── nv.local ──────────────────────────────────────────────────────────
+
+    /** [chain], and a checkout of `nums` that halves differently, which `app` builds from in place of the one `geo` names. */
+    private val checkout = chain + mapOf(
+        "work/nv.pkg" to pkg("nums"),
+        "work/src/nums.nv" to chain["nums/src/nums.nv"]!!,
+        "work/src/squares.nv" to chain["nums/src/squares.nv"]!!.replace("x / 2.0", "x / 4.0"),
+        "app/nv.local" to "# what is being worked on\nnums = { path = \"../work\" }\n",
+    )
+
+    @Test fun `nv_local puts a checkout in place of a package, wherever the build asks for it`() = inDir(checkout) { dir ->
+        val app = Packages.of(File(dir, "app"))!!
+        assertEquals(File(dir, "work"), app.graph.packages["nums"]!!.root)
+        assertEquals(listOf("nums ../work"), app.graph.local.map { "${it.name} ${it.path}" })
+        // A released build is of what the nv.pkg files name, and so is a build of geo: only the file of the package being built is read.
+        Packages.asReleased {
+            assertEquals(File(dir, "nums"), app.graph.packages["nums"]!!.root)
+            assertTrue(app.graph.local.isEmpty())
+        }
+        assertEquals(File(dir, "work"), app.graph.packages["nums"]!!.root, "and afterwards the checkout again")
+        File(dir, "geo/nv.local").writeText("nums = { path = \"../nowhere\" }\n")
+        assertEquals(File(dir, "nums"), Packages.of(File(dir, "geo"))!!.graph.packages["nums"]!!.root)
+        assumeTrue(clangAvailable())
+        assertEquals("area 13.0, half square 1.0\n1.0\n8", output(dir, "app/src/main.nv"))
+        assertEquals("area 13.0, half square 2.0\n1.0\n8", Packages.asReleased { output(dir, "app/src/main.nv") })
+    }
+
+    @Test fun `a checkout that is not there is passed over, until it arrives`() = inDir(checkout - "work/nv.pkg") { dir ->
+        val app = Packages.of(File(dir, "app"))!!
+        assertEquals(File(dir, "nums"), app.graph.packages["nums"]!!.root)
+        assertTrue(app.graph.problems.isEmpty() && app.graph.local.isEmpty())
+        File(dir, "work/nv.pkg").writeText(pkg("nums"))
+        assertEquals(File(dir, "work"), app.graph.packages["nums"]!!.root)
+    }
+
+    @Test fun `what is wrong in nv_local is said with its line`() {
+        fun problems(text: String) = nv.compiler.Local.parse("nv.local", text).problems.map { "${it.line}: ${it.message}" }
+        assertEquals(emptyList<String>(), problems("# mine\n\nflate = { path = \"../flate\" }  # for now\n"))
+        assertEquals(listOf("1: nv.local: a line is a package and the directory of its checkout, `flate = { path = \"../flate\" }`; found `flate = \"../flate\"`"), problems("flate = \"../flate\"\n"))
+        assertEquals(listOf("2: nv.local: 'flate' is given twice"), problems("flate = { path = \"a\" }\nflate = { path = \"b\" }\n"))
+        assertTrue(problems("flate = { git = \"https://example.com/flate\", version = \"1.0.0\" }\n").single().startsWith("1: nv.local: a line is a package and the directory"))
+        // A name that no package of the build has, and a checkout that is another package or an older one.
+        fun said(local: String, more: Map<String, String> = emptyMap()): String {
+            var out = ""
+            inDir(checkout + more + ("app/nv.local" to local)) { dir -> out = errors(dir, "app/src/main.nv").filter { it.code == "package-file" }.joinToString("\n") { "${File(it.sourcePath).name}:${it.line}: ${it.message}" } }
+            return out
+        }
+        assertEquals("nv.local:1: nv.local: no package of this build is named 'numbers'; a line of nv.local names a package that 'app' depends on, directly or through another (geo, nums)", said("numbers = { path = \"../work\" }\n"))
+        assertEquals("nv.local:1: nv.local: the package at ../geo is named 'geo', not 'nums'; a line of nv.local goes by the name the package's own nv.pkg gives it", said("nums = { path = \"../geo\" }\n"))
+        val asked = mapOf("geo/nv.pkg" to pkg("geo", "[dependencies]", "nums = { git = \"https://example.com/nums\", version = \"0.2.0\" }"))
+        assertEquals("nv.local:1: nv.local: 'nums' at ../work is 0.1.0, and 'geo' asks for 0.2.0 or later; bring the checkout up to date, or take the line out to build with what nv.pkg names", said("nums = { path = \"../work\" }\n", asked))
+        // With the checkout new enough, what geo names from git is never looked for: there is no nv.lock here.
+        assertEquals("", said("nums = { path = \"../work\" }\n", asked + ("work/nv.pkg" to "name = \"nums\"\nversion = \"0.2.0\"\n")))
+    }
+
     @Test fun `nv_lock is read back as it was written`() {
         val rows = listOf(
             nv.compiler.Locked("pdf", "0.1.0", git = "https://example.com/p", dir = "pdf", commit = "abc", hash = "sha256:00", license = "MIT"),

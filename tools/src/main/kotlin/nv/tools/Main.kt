@@ -42,6 +42,8 @@ fun run(args: List<String>): Int {
     } catch (s: Stop) {
         s.message?.let { System.err.println(it) }
         s.code
+    } finally {
+        nv.compiler.Packages.released = false      // `--released` is for the one command
     }
 }
 
@@ -57,9 +59,11 @@ private fun printUsage() {
                    --contracts own|all|none (also run, test): which requires/ensures/invariant clauses run.
                    own, the default: all in your files, only `requires` in the library and packages
                    --checked (also run, test): + - * ^ and negation on int panic on overflow instead of wrapping
+                   --released (also run, test, debug, check): build with the packages that nv.pkg names, and not
+                   with the checkouts that nv.local puts in their place
           nv debug <file.nv> [args]       build with debug information and open it in lldb
           nv debug --script               print the path of the lldb script that shows Nordvest values
-          nv check <path>… [--json]       report errors without building; a directory means every .nv file in it
+          nv check <path>… [--json] [--released]  report errors without building; a directory means every .nv file in it
           nv prove <file.nv> [--emit] [--assumptions] [--json]  prove the contracts of the pure functions with Lean
           nv explain [code]               describe an error code, or list them all
           nv guide                        print a short reference to the language as it runs
@@ -82,7 +86,8 @@ private fun printUsage() {
 // ── nv check, nv explain ──────────────────────────────────────────────────────
 
 private fun cmdCheck(given: List<String>): Int {
-    val args = Args("check", given, flags = setOf("--json"))
+    val args = Args("check", given, flags = setOf("--json", "--released"))
+    if (args.has("--released")) nv.compiler.Packages.released = true
     // With no path, the package of the working directory.
     val paths = args.rest.ifEmpty { listOfNotNull(project()?.let { fromHere(it.root).path }) }
     if (paths.isEmpty()) stop("nv check: expected a file or a directory, or a package to work in (there is no nv.pkg here or above)", 2)

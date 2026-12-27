@@ -8,7 +8,9 @@ import java.io.File
 internal fun cmdRun(given: List<String>): Int {
     val args = Args("run", given, BuildOptions.FLAGS, BuildOptions.OPTIONS, passOn = true)
     val source = Source("run", args.rest)
-    val llvmIr = Build.toIr(source.file, BuildOptions.of(args)) ?: return 1
+    val options = BuildOptions.of(args)
+    Build.local(source.file)
+    val llvmIr = Build.toIr(source.file, options) ?: return 1
     return Build.inTemp("nv_run_") { tmp ->
         val irFile = File(tmp, "out.ll"); val binFile = File(tmp, "out")
         irFile.writeText(llvmIr)
@@ -27,7 +29,9 @@ internal fun cmdBuild(given: List<String>): Int {
     if (release) println("nv: building in release mode (-O2)")
     val debug = args.has("-g")
 
-    val llvmIr = Build.toIr(source.file, BuildOptions.of(args), debug, release) ?: return 1
+    val options = BuildOptions.of(args)
+    Build.local(source.file)
+    val llvmIr = Build.toIr(source.file, options, debug, release) ?: return 1
     if (args.has("--emit-llvm")) {
         val llFile = File("$outputPath.ll")
         llFile.writeText(llvmIr)
@@ -54,7 +58,9 @@ internal fun cmdDebug(given: List<String>): Int {
     if (given.firstOrNull() == "--script") { println(script.absolutePath); return 0 }
     val args = Args("debug", given, BuildOptions.FLAGS, BuildOptions.OPTIONS, passOn = true)
     val source = Source("debug", args.rest)
-    val llvmIr = Build.toIr(source.file, BuildOptions.of(args), debugInfo = true) ?: return 1
+    val options = BuildOptions.of(args)
+    Build.local(source.file)
+    val llvmIr = Build.toIr(source.file, options, debugInfo = true) ?: return 1
     return Build.inTemp("nv_debug_") { tmp ->
         val irFile = File(tmp, "out.ll"); val binFile = File(tmp, source.file.nameWithoutExtension)
         irFile.writeText(llvmIr)

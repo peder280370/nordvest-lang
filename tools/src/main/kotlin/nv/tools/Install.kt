@@ -16,6 +16,10 @@ import java.io.File
  * machine, with nothing to solve. Version 1.2.0 is the tag `v1.2.0`, or `<dir>/v1.2.0` for a
  * package in a directory of its repository. Fetching is the `git` command's, so the hosts it
  * reaches and the credentials it uses are the user's own.
+ *
+ * The lock is of what the nv.pkg files name, so nv.local is not what is installed. One thing is
+ * taken from it: a checkout it names may depend on a package that the release it stands for did
+ * not, and that one is fetched too, or the build with the checkout would have nowhere to get it.
  */
 object Install {
     class Failed(message: String) : Exception(message)
@@ -26,8 +30,11 @@ object Install {
     class Result(val rows: List<Locked>, val fetched: Set<String>)
 
     /** Resolves the graph of [root], fetches what the cache lacks and writes nv.lock. */
-    fun run(root: Package): Result {
+    fun run(root: Package): Result = Packages.asReleased { resolve(root) }
+
+    private fun resolve(root: Package): Result {
         val old = Lock.read(root.root)
+        val local = nv.compiler.Local.read(root.root).lines.associate { it.name to it.dir(root.root) }.filterValues { File(it, Package.FILE).isFile }
         val best = LinkedHashMap<String, Dependency>()          // the highest version asked for, by name
         val askedBy = HashMap<String, Package>()
         val got = HashMap<String, Chosen>()                     // name@version -> what the tag holds
@@ -39,7 +46,9 @@ object Install {
             val row = old[d.name]?.takeIf { it.git == d.git && (it.dir ?: "") == (d.dir ?: "") && it.version == d.version && it.commit != null }
             val cached = row?.let { Packages.checkout(d.git!!, it.commit!!) }?.takeIf { File(File(it, d.dir ?: ""), Package.FILE).isFile }
             val (checkout, commit, fresh) = if (cached != null) Triple(cached, row.commit!!, false) else {
-                val (dir, commit) = clone(d)
+                val (dir, commit) = try { clone(d) } catch (e: Failed) {
+                    throw if (d.name in local) Failed(e.message + "\n  nv.local has '${d.name}' from a checkout, so builds here go on without it; a build with --released needs the tag.") else e
+                }
                 if (row != null && row.commit != commit) throw Failed(
                     "nv pkg install: the tag ${d.tag} of ${d.git} is now the commit $commit, and nv.lock has ${row.commit}: the tag was moved.\n" +
                         "  If that is intended, delete the line of '${d.name}' from nv.lock and install again.")
@@ -57,12 +66,16 @@ object Install {
             return Chosen(d, checkout, commit, pkg, fresh)
         }
 
-        fun walk(p: Package, checkout: File?) {
+        // [beside]: p is a checkout of nv.local, or reached from one by path. What it asks for that
+        // has a checkout too is not fetched, since the version it names may not be released yet.
+        fun walk(p: Package, checkout: File?, beside: Boolean = false) {
             if (!walked.add(p.root.path)) return
             for (d in p.dependencies) {
+                local[d.name]?.let { walk(Packages.load(it), null, true) }
+                if (beside && d.name in local) continue
                 if (d.path != null) {
                     val dir = (if (File(d.path!!).isAbsolute) File(d.path!!) else File(p.root, d.path!!)).let { runCatching { it.canonicalFile }.getOrDefault(it) }
-                    if (File(dir, Package.FILE).isFile) walk(Packages.load(dir), checkout)
+                    if (File(dir, Package.FILE).isFile) walk(Packages.load(dir), checkout, beside)
                     continue
                 }
                 val had = best[d.name]
@@ -177,8 +190,13 @@ object Install {
     private const val END = "nv-packages-end\n"
 
     /** The lines of nv.lock, with one for the package itself, as text to put into the program. */
-    fun record(root: Package): String =
-        (listOf(Locked(root.name, root.version, license = root.license)) + Lock.read(root.root).values.sortedBy { it.name }).joinToString("") { it.line() + "\n" }
+    fun record(root: Package): String {
+        // A package built from a checkout of nv.local is said to be from there, and not what the lock has for it.
+        val graph = root.graph
+        val local = graph.local.mapNotNull { r -> graph.packages[r.name]?.let { r.name to Locked(it.name, it.version, path = r.path, license = it.license) } }.toMap()
+        val rows = Lock.read(root.root).values.filter { it.name !in local } + local.values
+        return (listOf(Locked(root.name, root.version, license = root.license)) + rows.sortedBy { it.name }).joinToString("") { it.line() + "\n" }
+    }
 
     /** LLVM IR that keeps [record] in the program, where [recorded] finds it. */
     fun embed(ir: String, record: String): String {

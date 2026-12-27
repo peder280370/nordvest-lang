@@ -107,6 +107,58 @@ else
     contains "nv.pkg ahead of nv.lock says to install" "$("$NV" check 2>&1)" "nv.lock has 'numbers' 0.2.0, and nv.pkg asks for 0.3.0 or later"
     contains "a version without a tag" "$("$NV" pkg install 2>&1)" "cannot fetch 'numbers' 0.3.0: the tag v0.3.0"
 
+    # ── Checkouts in place of releases (nv.local) ────────────────────────────────────────────
+    # The program asks for shapes by its tag, and shapes for numbers by its. A checkout of
+    # numbers, changed, is put in place of the release by a line of nv.local: for this build
+    # only, wherever numbers is asked for, and not when the checkout is missing or with --released.
+    cp -R "$DIR/app" "$T/dev" && cd "$T/dev" && rm -rf .nv-cache
+    printf 'name = "app"\nversion = "0.1.0"\nentry = "main.nv"\n\n[dependencies]\nshapes = { git = "%s", version = "0.1.0" }\n' "file://$T/shp" > nv.pkg
+    "$NV" pkg install >/dev/null 2>&1
+    LOCK="$(cat nv.lock)"
+    check "nv run, from the releases" "$OUT"$'\n[]' "$("$NV" run 2>&1)"
+    cp -R "$T/num" "$T/work" && sed -i.bak 's|x / 2.0|x / 4.0|' "$T/work/src/squares.nv" && rm "$T/work/src/squares.nv.bak"
+    WORKED=$'circle 2.0: area 13.0, half square 1.0\n1.0\n[]'
+    NOTE="nv: numbers is built from ../work (nv.local), not from the release 0.1.0 that nv.pkg names"
+    check "nv pkg local" "nv pkg local: 'numbers' is built from ../work" "$("$NV" pkg local numbers ../work 2>&1)"
+    check "nv.local is a line for each" 'numbers = { path = "../work" }' "$(grep -v '^#' nv.local)"
+    check "nv run, with a checkout in place of a release" "$NOTE"$'\n'"$WORKED" "$("$NV" run 2>&1)"
+    check "nv run --released" "$OUT"$'\n[]' "$("$NV" run --released 2>&1)"
+    check "nv pkg list, with a checkout" $'app 0.1.0  .  (program, entry main.nv)\n  shapes 0.1.0  file://'"$T"$'/shp\n  numbers 0.2.0  ../work  (nv.local, in place of the release 0.1.0)' "$("$NV" pkg list 2>&1)"
+    contains "nv check --released" "$("$NV" check --released 2>&1)" "no errors"
+    check "nv pkg list --released" $'app 0.1.0  .  (program, entry main.nv)\n  shapes 0.1.0  file://'"$T"$'/shp\n  numbers 0.1.0  file://'"$T"'/num' "$("$NV" pkg list --released 2>&1)"
+    check "nv pkg local, alone" "numbers  ../work" "$("$NV" pkg local 2>&1)"
+    "$NV" build >/dev/null 2>&1
+    contains "the program says which checkout it was built from" "$("$NV" pkg list --of ./app 2>&1)" "numbers  0.2.0  ../work"
+    rm -f app
+    "$NV" pkg install >/dev/null 2>&1
+    check "nv pkg install is of what nv.pkg names" "$LOCK" "$(cat nv.lock)"
+    mv "$T/work" "$T/away"
+    check "a checkout that is not there: nv.pkg decides" "$OUT"$'\n[]' "$("$NV" run 2>&1)"
+    check "nv pkg local says which are not there" "numbers  ../work  (not there: nv.pkg decides)" "$("$NV" pkg local 2>&1)"
+    mv "$T/away" "$T/work"
+    sed -i.bak 's/^version = .*/version = "0.0.9"/' "$T/work/nv.pkg" && rm "$T/work/nv.pkg.bak"
+    contains "a checkout older than what is asked for" "$("$NV" check 2>&1)" "nv.local: 'numbers' at ../work is 0.0.9, and 'shapes' asks for 0.1.0 or later"
+    sed -i.bak 's/^version = .*/version = "0.2.0"/' "$T/work/nv.pkg" && rm "$T/work/nv.pkg.bak"
+
+    # The checkout comes to depend on a package that its release did not: install fetches that one too.
+    mkdir -p "$T/extra/src" && printf 'name = "extra"\nversion = "1.0.0"\n' > "$T/extra/nv.pkg"
+    printf '/** One more than `x`. */\npub fn more(x: float) → float\n    → x + 1.0\n' > "$T/extra/src/extra.nv"
+    (cd "$T/extra" && git init -q -b main . && commit one && git tag v1.0.0)
+    printf 'extra = { git = "%s", version = "1.0.0" }\n' "file://$T/extra" >> "$T/work/nv.pkg"
+    printf 'import extra\n\n/** The square of `x`. */\npub pure fn square(x: float) → float\n    → x * x\n\n/** Shared inside numbers only. */\npub(pkg) fn half(x: float) → float\n    → more(x) / 4.0\n' > "$T/work/src/squares.nv"
+    contains "what a checkout asks for and the lock does not have" "$("$NV" check 2>&1)" "the dependency 'extra' has not been fetched"
+    contains "nv pkg install fetches what a checkout asks for" "$("$NV" pkg install 2>&1)" "extra 1.0.0  file://$T/extra  (fetched)"
+    check "nv run, with what the checkout asks for" "$NOTE"$'\ncircle 2.0: area 13.0, half square 1.25\n1.0\n[]' "$("$NV" run 2>&1)"
+    check "nv run --released, still the releases" "$OUT"$'\n[]' "$("$NV" run --released 2>&1)"
+
+    check "nv pkg local --remove" "nv pkg local: 'numbers' is built from what nv.pkg names" "$("$NV" pkg local numbers --remove 2>&1)"
+    check "the last line gone, the file goes" "" "$(ls nv.local 2>/dev/null)"
+    printf 'nubmers = { path = "../work" }\n' > nv.local
+    contains "a line of nv.local for no package of the build" "$("$NV" check 2>&1)" "nv.local:1:1: error[package-file]: nv.local: no package of this build is named 'nubmers'; a line of nv.local names a package that 'app' depends on, directly or through another (shapes, numbers)"
+    printf 'numbers = "../work"\n' > nv.local
+    contains "a line of nv.local that is not one" "$("$NV" check 2>&1)" 'nv.local: a line is a package and the directory of its checkout, `numbers = { path = "../numbers" }`; found `numbers = "../work"`'
+    rm nv.local
+
     cd "$DIR"
     unset NV_CACHE_DIR
     rm -rf "$T"

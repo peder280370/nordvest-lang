@@ -34,6 +34,7 @@ internal fun cmdTest(given: List<String>): Int {
     val searchPath = if (stdDir != null) libraryModulesIn(stdDir, args) else if (args.isNotEmpty()) File(args[0]) else (project()?.let { fromHere(it.root) } ?: File("."))
     fun shown(f: File): String = if (stdDir != null) "std.${f.nameWithoutExtension}" else f.path
     if (!searchPath.exists()) stop("nv test: path not found: ${searchPath.path}")
+    if (stdDir == null) Build.local(searchPath)
 
     val nvFiles = searchPath.walkTopDown()
         .onEnter { it == searchPath || !it.name.startsWith(".") }      // not .nv-cache, .nv-packages, .git

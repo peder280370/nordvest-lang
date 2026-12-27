@@ -49,7 +49,8 @@ data class PackageProblem(val file: String, val line: Int, val message: String)
  *     img = { url = "https://example.com/img-2.0.0.zip", version = "2.0.0", key = "<public key>" }
  *
  * A dependency from git is fetched by `nv pkg install`, which writes what it chose into
- * `nv.lock` beside the file ([Lock]); reading a package never touches the network.
+ * `nv.lock` beside the file ([Lock]); reading a package never touches the network. `nv.local`
+ * beside the file names checkouts to build from in place of what these lines say ([Local]).
  *
  * The name is the one in the file, never the directory's. The sources are in `src/` beside the
  * file, and the entry is a file there. A module is named `<package>.<path from src>`:
@@ -121,21 +122,30 @@ class Package(val root: File, val name: String, val version: String, val entry: 
      * does not agree with the lock is a problem that says to run it.
      */
     val graph: Graph get() {
-        // Good for as long as the lock and the nv.pkg of every package in it are what they were when it was resolved.
+        val released = Packages.released
+        // Good for as long as the lock, nv.local and the nv.pkg of every package in it are what they were when it was resolved.
         fun stamp(files: List<File>) = files.map { Triple(it.path, it.lastModified(), it.length()) }
-        graphs?.let { (seen, g) -> if (seen == stamp(seen.map { File(it.first) })) return g }
-        return resolve().also { g ->
+        graphs?.let { (was, seen, g) -> if (was == released && seen == stamp(seen.map { File(it.first) })) return g }
+        return resolve(released).also { g ->
             // Kept only when nothing is wrong: a problem may be mended in a file that is not watched here.
-            val seen = stamp(listOf(File(root, Lock.FILE)) + g.packages.values.map { it.file })
-            if (g.problems.isEmpty() && g.packages.values.all { it.problems.isEmpty() } && seen.none { Packages.fresh(it.second) }) graphs = seen to g
+            // A checkout that nv.local names and that is not there yet is watched too: it may arrive.
+            val seen = stamp(listOf(File(root, Lock.FILE), File(root, Local.FILE)) + g.packages.values.map { it.file } +
+                (if (released) emptyList() else Local.read(root).lines.map { File(it.dir(root), FILE) }))
+            if (g.problems.isEmpty() && g.packages.values.all { it.problems.isEmpty() } && seen.none { Packages.fresh(it.second) }) graphs = Triple(released, seen, g)
         }
     }
-    @Volatile private var graphs: Pair<List<Triple<String, Long, Long>>, Graph>? = null
+    @Volatile private var graphs: Triple<Boolean, List<Triple<String, Long, Long>>, Graph>? = null
 
-    private fun resolve(): Graph {
+    private fun resolve(released: Boolean): Graph {
         val byName = LinkedHashMap<String, Package>(); val problems = ArrayList<PackageProblem>(this.problems)
         val fetched = HashMap<String, File>()                 // a package's root -> the checkout it is in
         val locked = Lock.read(root)
+        // The checkouts of nv.local that are there: each stands for its package wherever the build asks for it.
+        val local = if (released) Local.Read(emptyList(), emptyList()) else Local.read(root)
+        problems += local.problems
+        val here = local.lines.filter { File(it.dir(root), FILE).isFile }.associateBy { it.name }
+        val replaced = LinkedHashMap<String, Replaced>()
+        val refused = HashSet<String>()                       // the lines of nv.local that a problem was said of
         byName[name] = this
         val queue = ArrayDeque(listOf(this))
         while (queue.isNotEmpty()) {
@@ -145,7 +155,9 @@ class Package(val root: File, val name: String, val version: String, val entry: 
                 fun problem(text: String) { problems += PackageProblem(p.file.path, d.line, "nv.pkg: $text") }
                 val install = "run `nv pkg install` in ${root.path}"
                 val row = locked[d.name]
+                val over = here[d.name]
                 val dir: File = when {
+                    over != null -> over.dir(root)
                     d.path != null -> (if (File(d.path).isAbsolute) File(d.path) else File(p.root, d.path)).let { runCatching { it.canonicalFile }.getOrDefault(it) }.also {
                         if (checkout != null && !it.path.startsWith(checkout.path + File.separator)) {
                             problem("the dependency '${d.name}' of the fetched package '${p.name}' is at ${d.path}, outside its repository; a path in a fetched package must stay inside what was fetched")
@@ -164,6 +176,11 @@ class Package(val root: File, val name: String, val version: String, val entry: 
                 val had = byName[d.name]
                 when {
                     q == null -> problem("the dependency '${d.name}' has no package at ${d.path}: there is no ${File(dir, FILE).path}")
+                    over != null && q.name != d.name -> if (refused.add(d.name))
+                        problems += PackageProblem(local.path, over.line, "nv.local: the package at ${over.path} is named '${q.name}', not '${d.name}'; a line of nv.local goes by the name the package's own nv.pkg gives it")
+                    // A checkout older than what is asked for is one that was not brought up to date, and would fail further on, less clearly.
+                    over != null && d.version != null && Versions.compare(q.version, d.version) < 0 -> if (refused.add(d.name))
+                        problems += PackageProblem(local.path, over.line, "nv.local: '${d.name}' at ${over.path} is ${q.version}, and '${p.name}' asks for ${d.version} or later; bring the checkout up to date, or take the line out to build with what nv.pkg names")
                     q.name != d.name -> problem("the package at ${d.path ?: Locked.where(d.git, d.dir)} is named '${q.name}', not '${d.name}'; a dependency goes by the name its own nv.pkg gives it")
                     q.compiled && q.built["abi"] != ABI.toString() ->
                         problem("the compiled package '${d.name}' was built for the binary interface ${q.built["abi"] ?: "?"} (nv ${q.built["nv"] ?: "?"}), and this nv has $ABI; it needs a build made with this compiler")
@@ -172,7 +189,8 @@ class Package(val root: File, val name: String, val version: String, val entry: 
                         else "the compiled package '${d.name}' has code for ${q.built["target"]}, and this is ${host()}")
                     had == null -> {
                         byName[d.name] = q; problems += q.problems; queue += q
-                        (if (d.path != null) checkout else Packages.checkout(row!!.git!!, row.commit ?: ""))?.let { fetched[q.root.path] = it }
+                        if (over != null) replaced[d.name] = Replaced(d.name, over.path, d.version)
+                        else (if (d.path != null) checkout else Packages.checkout(row!!.git!!, row.commit ?: ""))?.let { fetched[q.root.path] = it }
                     }
                     // The same files in two places are one package: a tag of its own and a path beside another package, say.
                     had.root != q.root && Packages.treeHash(had.root) != Packages.treeHash(q.root) ->
@@ -197,11 +215,18 @@ class Package(val root: File, val name: String, val version: String, val entry: 
                     problems += PackageProblem(p.file.path, line(dep), "nv.pkg: the compiled package '${p.name}' was built against another '$dep' $version than the one here: the interface of '$dep' is not the one it saw; $rebuilt")
             }
         }
-        return Graph(byName, fetched, problems)
+        // A line for a package the build does not have replaces nothing: a name that was mistyped, most likely.
+        for (l in local.lines) if (l.name !in byName && l.name !in refused) problems += PackageProblem(local.path, l.line,
+            "nv.local: no package of this build is named '${l.name}'; a line of nv.local names a package that '$name' depends on, directly or through another" +
+                (byName.keys.drop(1).takeIf { it.isNotEmpty() }?.let { " (${it.joinToString(", ")})" } ?: ""))
+        return Graph(byName, fetched, problems, replaced.values.toList())
     }
 
-    /** The packages of a build by name, the checkout of each one that came from git, and what is wrong. */
-    class Graph(val packages: Map<String, Package>, val fetched: Map<String, File>, val problems: List<PackageProblem>) {
+    /** A package that is built from a checkout that nv.local names: the [path] as written there, and the least [version] asked for where nv.pkg names one. */
+    class Replaced(val name: String, val path: String, val version: String?)
+
+    /** The packages of a build by name, the checkout of each one that came from git, what is wrong, and which are built from a checkout of nv.local. */
+    class Graph(val packages: Map<String, Package>, val fetched: Map<String, File>, val problems: List<PackageProblem>, val local: List<Replaced> = emptyList()) {
         /** Every package of the build, each after the ones it depends on: the order in which their globals are set. */
         val order: List<Package> get() {
             val out = LinkedHashSet<Package>()
@@ -256,6 +281,19 @@ class Package(val root: File, val name: String, val version: String, val entry: 
 object Packages {
     private class Read(val stamp: Long, val size: Long, val pkg: Package)
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Read>()
+
+    /**
+     * Build with what each nv.pkg names and nv.lock records, as a machine without the checkouts
+     * of nv.local would: `--released`, and always `nv pkg install` and `nv pkg dist`.
+     */
+    @Volatile var released: Boolean = false
+
+    /** Runs [block] as a released build ([released]), and puts back what was. */
+    fun <T> asReleased(block: () -> T): T {
+        val was = released
+        released = true
+        try { return block() } finally { released = was }
+    }
 
     /** The package a file or directory belongs to: the nearest directory at or above it that holds an nv.pkg. */
     fun of(path: File): Package? = rootOf(path)?.let(::load)
@@ -316,7 +354,7 @@ object Packages {
     }
     private val NOT_HASHED = setOf(".git", ".nv-cache", ".nv-packages", Lock.FILE, ".DS_Store")
 
-    private val KEY = Regex("""^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.*)$""")
+    internal val KEY = Regex("""^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.*)$""")
     private val STRING = Regex("""^"((?:[^"\\]|\\.)*)"$""")
     private val PAIR = Regex("""\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*""")
 
@@ -441,7 +479,7 @@ object Packages {
     }
 
     /** A line without its `#` comment; a `#` inside a string stays. */
-    private fun uncommented(line: String): String {
+    internal fun uncommented(line: String): String {
         var inString = false
         for ((i, c) in line.withIndex()) {
             if (c == '"' && (i == 0 || line[i - 1] != '\\')) inString = !inString
@@ -493,4 +531,51 @@ object Lock {
     fun text(rows: Collection<Locked>): String =
         "# The packages of this build, written by `nv pkg install`. Not to be edited; kept with the sources.\n" +
             rows.sortedBy { it.name }.joinToString("") { it.line() + "\n" }
+}
+
+/**
+ * `nv.local`, beside the nv.pkg of the package that is built: checkouts to build from in place
+ * of what the nv.pkg files of the build name (PLAN.txt D31).
+ *
+ *     flate = { path = "../flate" }
+ *
+ * A line stands for its package wherever the build asks for it, in the package's own nv.pkg or
+ * in that of a dependency, and whatever is asked for there: a tag, a zip, another path. A line
+ * whose directory holds no package is passed over, so the file can be kept with the sources: a
+ * machine without the checkout builds with what nv.pkg names. Only the file of the package
+ * being built is read, never that of a dependency, and nv.lock knows nothing of it: the lock is
+ * of what nv.pkg names, and a build with `--released`, `nv pkg install` and `nv pkg dist` do
+ * not read this file.
+ */
+object Local {
+    const val FILE = "nv.local"
+
+    class Line(val name: String, val path: String, val line: Int) {
+        /** The directory the line names, from the root of the package the file is in. */
+        fun dir(root: File): File = (if (File(path).isAbsolute) File(path) else File(root, path)).let { runCatching { it.canonicalFile }.getOrDefault(it) }
+    }
+
+    class Read(val lines: List<Line>, val problems: List<PackageProblem>, val path: String = FILE)
+
+    fun read(root: File): Read {
+        val file = File(root, FILE)
+        return parse(file.path, if (file.isFile) runCatching { file.readText() }.getOrDefault("") else "")
+    }
+
+    /** Reads the text of an nv.local. Never fails: what is wrong is in [Read.problems]. */
+    fun parse(path: String, text: String): Read {
+        val lines = ArrayList<Line>(); val problems = ArrayList<PackageProblem>()
+        text.lineSequence().forEachIndexed { i, raw ->
+            val line = Packages.uncommented(raw).trim()
+            if (line.isEmpty()) return@forEachIndexed
+            val m = Packages.KEY.find(line)
+            val table = m?.let { Packages.table(it.groupValues[2].trim()) }
+            val name = m?.groupValues?.get(1) ?: ""
+            if (table == null || table.keys != setOf("path")) problems += PackageProblem(path, i + 1,
+                "nv.local: a line is a package and the directory of its checkout, `${name.ifEmpty { "name" }} = { path = \"../${name.ifEmpty { "name" }}\" }`; found `$line`")
+            else if (lines.any { it.name == name }) problems += PackageProblem(path, i + 1, "nv.local: '$name' is given twice")
+            else lines += Line(name, table["path"]!!, i + 1)
+        }
+        return Read(lines, problems, path)
+    }
 }

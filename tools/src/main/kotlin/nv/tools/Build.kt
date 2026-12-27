@@ -11,6 +11,15 @@ internal object Build {
     /** Where compiled IR is kept: in the root of the package, or in the working directory when there is none. */
     fun cacheDir(): File = File(project()?.root ?: File("."), ".nv-cache")
 
+    /**
+     * Says, on standard error, which packages of the build of [file] come from a checkout that
+     * nv.local names: a build that is not the one nv.pkg describes says so each time.
+     */
+    fun local(file: File) {
+        val pkg = nv.compiler.Packages.of(file) ?: return
+        for (r in pkg.graph.local) System.err.println("nv: ${r.name} is built from ${r.path} (nv.local)" + (r.version?.let { ", not from the release $it that nv.pkg names" } ?: ""))
+    }
+
     /** The errors as `nv check` prints them, each with the line of its file, which may be another package's. */
     fun describe(errors: List<CompileError>, known: Map<String, List<String>> = emptyMap()): List<String> {
         val sources = HashMap(known)

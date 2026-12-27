@@ -25,7 +25,10 @@ object Dist {
     /** The directory of a compiled package among its fellows: its name and version. */
     fun dirOf(p: Package) = "${p.name}-${p.version}"
 
-    fun run(pkg: Package, out: File, contracts: String, signWith: File? = null): Int {
+    /** A compiled package is of what its nv.pkg names, whatever nv.local has beside it: what is handed over is a released build. */
+    fun run(pkg: Package, out: File, contracts: String, signWith: File? = null): Int = Packages.asReleased { write(pkg, out, contracts, signWith) }
+
+    private fun write(pkg: Package, out: File, contracts: String, signWith: File?): Int {
         val graph = pkg.graph
         if (graph.problems.isNotEmpty()) {
             for (x in graph.problems) System.err.println("${x.file}:${x.line}: error: ${x.message}")
