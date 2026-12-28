@@ -1082,8 +1082,10 @@ pub class Server(handler: Handler)
             spawn conversed(self, c)
 
     fn converse(c: Connection)
-        defer _ = count(-1)
+        // Counted out before it is closed (the last defer runs first): a client that sees the end may come
+        // straight back, and must not be turned away for the place it has just left.
         defer c.close()
+        defer _ = count(-1)
         c.timeout(idle)
         // One that does not speak TLS, or does not accept the certificate, is dropped without a word.
         if (identity ?▷ c.encryptAs(_).isErr()) ?? false
