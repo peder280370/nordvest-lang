@@ -1,0 +1,52 @@
+// Fields narrower than a byte: BitWriter builds a buffer from them and BitReader takes them
+// back, the top bit of a byte first or the bottom one. And a Bytes is a byte to a byte.
+
+import std.bytes
+
+/** A header of three fields that fill two bytes: a version of 3 bits, a kind of 5, a length of 8. */
+fn header(order: BitOrder) → Bytes
+    let w = BitWriter(order)
+    w.write(5, 3)
+    w.write(17, 5)
+    w.write(200, 8)
+    → w.bytes()
+
+fn read(b: Bytes, order: BitOrder) → str
+    let r = BitReader(b, order)
+    let version = r.bits(3) ?? → "short"
+    let kind = r.bits(5) ?? → "short"
+    let length = r.bits(8) ?? → "short"
+    → "version {version}, kind {kind}, length {length}, {r.remaining} left"
+
+fn main()
+    println(header(BitOrder.HighFirst).toArray())
+    println(header(BitOrder.LowFirst).toArray())
+    println(read(header(BitOrder.HighFirst), BitOrder.HighFirst))
+    println(read(header(BitOrder.LowFirst), BitOrder.LowFirst))
+
+    // Bits, then whole bytes from the next boundary, as a stored block of DEFLATE is.
+    let w = BitWriter(BitOrder.LowFirst)
+    w.write(1, 1)
+    w.write(0, 2)
+    w.align()
+    w.append(Bytes.ofStr("hei"))
+    w.write(3, 2)
+    println("{w.length} bits: {w.bytes().toHex()}")
+
+    let r = BitReader(w.bytes(), BitOrder.LowFirst)
+    println("{r.bit() ?? -1} {r.bits(2) ?? -1} peeked {r.peek(5) ?? -1} at {r.position}")
+    r.align()
+    println("{(r.take(3) ?▷ _.toStr().value()) ?? "?"}, then {r.bits(2) ?? -1}, then {r.bits(7) == nil} at {r.position}")
+
+    // A wide field crosses bytes, and a number comes back as it went in.
+    let wide = BitWriter()
+    wide.write(0x1234567, 28)
+    wide.write(-1, 63)
+    let back = BitReader(wide.bytes())
+    println("{back.bits(28) == 0x1234567} {back.bits(63) == 0x7fffffffffffffff} {back.remaining}")
+
+    // A million bytes, changed in place and searched, and equal to their copy.
+    let big = Bytes.zeros(1000000)
+    big[999999] = 7
+    big.append(9)
+    println("{big.length} {big.indexOf([7, 9]) ?? -1} {big.slice(999998, 1000001).toArray()} {big.equals(big.slice(0, big.length))}")

@@ -38,7 +38,7 @@ internal fun Elaborator.recordUse(span: SourceSpan?, name: String, target: Any?)
         is Var -> a.uses += Analysis.Use(span, name, target.file, target.span)
         is FnInfo -> a.uses += Analysis.Use(span, name, fileOf[target], (target.decl as? Node)?.span, nv.compiler.NameKind.FUNCTION)
         is ClassInfo -> a.uses += Analysis.Use(span, name, fileOf[target], target.decl?.span, nv.compiler.NameKind.TYPE)
-        is EnumInfo -> a.uses += Analysis.Use(span, name, fileOf[target], null, nv.compiler.NameKind.TYPE)
+        is EnumInfo -> a.uses += Analysis.Use(span, name, fileOf[target], target.decl?.span, nv.compiler.NameKind.TYPE)
     }
 }
 

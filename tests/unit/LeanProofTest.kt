@@ -75,17 +75,18 @@ class LeanProofTest {
         assertTrue(report.trusted.none { it.name.startsWith("Queue") }, report.toText(true))
     }
 
-    @Test fun `Bytes is proved from its body and isBytes from its loop`() {
+    @Test fun `isBytes is proved from its loop, and Bytes, which the runtime keeps, is taken on trust`() {
         val lake = Prover.lake(); assumeTrue(lake != null, "Lean is not installed")
-        for ((file, names) in listOf("bytes" to listOf("Bytes()", "Bytes.length", "Bytes.isEmpty", "Bytes.[]", "Bytes.[]=", "Bytes.append", "Bytes.appendAll", "Bytes.toArray"), "encoding" to listOf("isBytes"))) {
-            val f = File(root, "stdlib/std/$file.nv")
-            val module = (Prover.translate(f) as LeanResult.Module).module
-            val report = Prover.check(f, module, lake!!, axioms = true)!!
-            assertTrue(report.ok, report.toText(false))
-            assertTrue(report.axioms.values.none { "sorryAx" in it }, report.toText(true))
-            val proved = report.proved.map { it.name }.toSet()
-            for (name in names) assertTrue(name in proved, "$name is not proved:\n" + report.toText(false))
-        }
+        val encoding = File(root, "stdlib/std/encoding.nv")
+        val report = Prover.check(encoding, (Prover.translate(encoding) as LeanResult.Module).module, lake!!, axioms = true)!!
+        assertTrue(report.ok, report.toText(false))
+        assertTrue(report.axioms.values.none { "sorryAx" in it }, report.toText(true))
+        assertTrue("isBytes" in report.proved.map { it.name }, report.toText(false))
+        // A Bytes is a byte to a byte in the runtime's keeping, so its body is the runtime's: nothing of it is left unproved, and nothing claimed.
+        val bytes = File(root, "stdlib/std/bytes.nv")
+        val kept = Prover.check(bytes, (Prover.translate(bytes) as LeanResult.Module).module, lake, axioms = true)!!
+        assertTrue(kept.ok, kept.toText(false))
+        assertTrue(kept.proved.none { it.name.startsWith("Bytes") }, kept.toText(false))
     }
 
     @Test fun `a name that is a word of Lean is quoted`() {

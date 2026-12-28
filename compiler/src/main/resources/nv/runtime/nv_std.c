@@ -40,6 +40,13 @@ bool nv_any_is(void *obj, const NvDesc *d) {
     return obj && ((NvHeader *)obj)->type == &nv_type_box && ((NvBox *)obj)->desc->tag == d->tag;
 }
 
+/* An `any` as the array it is, where it is one that holds words (objects, strings, boxes); NULL for anything else. */
+NvArray *nv_any_array(void *obj) {
+    if (!obj || ((NvHeader *)obj)->type != &nv_type_array) return NULL;
+    const NvDesc *e = ((NvArray *)obj)->elem;
+    return e == &nv_desc_int || e == &nv_desc_float || e == &nv_desc_bool || e == &nv_desc_char ? NULL : (NvArray *)obj;
+}
+
 void nv_sleep_ms(int64_t ms) { nv_plat_sleep_ms(ms); }
 
 /* ── characters (ASCII classes; Unicode case mapping is in std.unicode) ─── */

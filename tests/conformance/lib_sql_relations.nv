@@ -1,0 +1,209 @@
+// What an object holds of other tables: the row its column names (one), the rows that point
+// at it (many), the rows it owns, and the rows it is tied to through a table between; each
+// read with the object, as deep as the mappings say, a row that is reached twice as one object,
+// and with the way back where the mapping says one. And a session, which writes what changed.
+
+import std.sql
+import std.sql.sqlite
+import std.value
+
+@derive(Value)
+class Author(var name: str)
+    var id: int? = nil
+    var books: [Book] = []
+
+@derive(Value)
+class Tag(var label: str)
+    var id: int? = nil
+
+@derive(Value)
+class Chapter(var number: int, var title: str)
+    var bookId: int? = nil
+    weak var book: Book? = nil                  // the way back: set when it is read, and no part of its value
+
+@derive(Value)
+class Book(var title: str, var year: int)
+    var id: int? = nil
+    var author: Author? = nil
+    var chapters: [Chapter] = []
+    var tags: [Tag] = []
+
+fn authors() → Mapped<Author>
+    → Mapped<Author>("authors", a → a.toValue(), v → Author.fromValue(v)).without(["books"])
+
+fn tags() → Mapped<Tag>
+    → Mapped<Tag>("tags", t → t.toValue(), v → Tag.fromValue(v))
+
+fn chapters() → Mapped<Chapter>
+    → Mapped<Chapter>("chapters", c → c.toValue(), v → Chapter.fromValue(v)).keyedBy(["book_id", "number"])
+
+/** A book alone: its row, and nothing of what it holds of other tables. */
+fn plain() → Mapped<Book>
+    → Mapped<Book>("books", b → b.toValue(), v → Book.fromValue(v)).without(["author", "chapters", "tags"])
+
+/** A book with all it holds: its author, the chapters it owns, the tags it is tied to. */
+fn books() → Mapped<Book>
+    → plain().one("author", authors(), "author_id").owns("chapters", chapters(), "book_id", "number", "book").through("tags", tags(), "book_tags", "book_id", "tag_id")
+
+/** An author with their books, each with its chapters: two tables deep. The way back, from a book to its author, is `books()`. */
+fn shelves() → Mapped<Author>
+    → authors().many("books", plain().owns("chapters", chapters(), "book_id", "number"), "author_id", "year")
+
+let TABLES: [Sql] = [r"""
+    create table authors (id integer primary key, name text not null);
+    create table tags (id integer primary key, label text not null unique);
+    create table books (id integer primary key, title text not null, year integer not null, author_id integer references authors (id));
+    create table chapters (book_id integer not null references books (id), number integer not null, title text not null, primary key (book_id, number));
+    create table book_tags (book_id integer not null references books (id), tag_id integer not null references tags (id), primary key (book_id, tag_id))"""]
+
+fn shown(b: Book) → str
+    let author = b.author ?▷ _.name ?? "nobody"
+    → "{b.id ?? 0} {b.title} ({b.year}) by {author}; {[c.title for c in b.chapters]}; {[t.label for t in b.tags]}"
+
+fn counts(db: Database) → Result<str, SqlError>
+    let names = ["authors", "books", "chapters", "tags", "book_tags"]
+    var out: [str] = []
+    for name in names
+        out.push("{name} {len(db.query("select 1 from {Sql.name(name)}")?)}")
+    → Ok(out.join(", "))
+
+fn filled(db: Database) → Result<bool, SqlError>
+    let hamsun = Table<Author>(db, authors()).insert(Author("Knut Hamsun"))?
+    let undset = Table<Author>(db, authors()).insert(Author("Sigrid Undset"))?
+    let novel = Table<Tag>(db, tags()).insert(Tag("novel"))?
+    let norway = Table<Tag>(db, tags()).insert(Tag("Norway"))?
+    let old = Table<Tag>(db, tags()).insert(Tag("medieval"))?
+
+    let hunger = Book("Hunger", 1890)
+    hunger.author = hamsun
+    hunger.chapters = [Chapter(1, "Part one"), Chapter(2, "Part two")]
+    hunger.tags = [novel, norway]
+    let pan = Book("Pan", 1894)
+    pan.author = hamsun
+    pan.tags = [novel]
+    let kristin = Book("Kristin Lavransdatter", 1920)
+    kristin.author = undset
+    kristin.chapters = [Chapter(1, "The Wreath"), Chapter(2, "The Wife"), Chapter(3, "The Cross")]
+    kristin.tags = [novel, old, norway]
+    let table = Table<Book>(db, books())
+    for b in [hunger, pan, kristin, Book("Anonymous", 1900)]
+        _ = table.insert(b)?
+    println(counts(db)?)
+    // The objects are the ones that were made here, now with their keys: their own, their owner's, and the way back.
+    println("book {hunger.id ?? 0}: its chapters point at {[c.bookId ?? 0 for c in hunger.chapters]} and back at {hunger.chapters[0].book ?▷ _.title ?? "nothing"}")
+    → Ok(true)
+
+fn read(db: Database) → Result<bool, SqlError>
+    let table = Table<Book>(db, books())
+    for b in table.find("year < {1910} order by year")?
+        println(shown(b))
+    println(shown((table.get(3)?)!))
+    let early = table.find("year < {1900} order by year")?
+    println("two books, one author: {(early[0].author!) == (early[1].author!)}; a chapter of {early[0].chapters[1].book ?▷ _.title ?? "nothing"}")
+    // Read without, and then with: what a list shows, and what the one that is opened needs.
+    let listed = Table<Book>(db, plain()).find("year > {1890}")?
+    let opened = Table<Book>(db, books()).fetch(listed, "chapters")?
+    println("fetched: {[len(b.chapters) for b in opened]}, tags not asked for: {[len(b.tags) for b in opened]}")
+    // The other way, and two tables deep: an author, their books, each book's chapters.
+    for a in Table<Author>(db, shelves()).all()?
+        println("{a.name}: {["{b.title} ({len(b.chapters)})" for b in a.books]}")
+    → Ok(true)
+
+fn changed(db: Database) → Result<bool, SqlError>
+    let table = Table<Book>(db, books())
+    let pan = (table.get(2)?)!
+    // Another author, other tags, a chapter: the book's row, its ties and what it owns. The author and the tags stay as they are.
+    pan.author = (Table<Author>(db, authors()).get(2)?)!
+    pan.tags = [pan.tags[0], (Table<Tag>(db, tags()).get(3)?)!]
+    pan.chapters = [Chapter(1, "Glahn's papers")]
+    println("updated {table.update(pan)?}: {shown((table.get(2)?)!)}")
+    println(counts(db)?)
+    // An author's books are theirs to keep: writing the author writes no book.
+    let undset = (Table<Author>(db, shelves()).get(2)?)!
+    undset.name = "S. Undset"
+    undset.books = []
+    println("updated {Table<Author>(db, shelves()).update(undset)?}: {(Table<Author>(db, shelves()).get(2)?)!.books.map(b → b.title)}")
+    // Out: a book goes with its chapters and its ties, and the author and the tags stay.
+    println("deleted {table.delete(1)?}; {counts(db)?}")
+    println("an author who has books: {Table<Author>(db, authors()).delete(2).error() ?▷ _.message() ?? "gone"}")
+    → Ok(true)
+
+/** In a session nothing says update: what changed in the objects it gave out is written when it ends. */
+fn revised(s: Session) → Result<str, SqlError>
+    let table = s.table(books())
+    let kristin = table.get(3)? ?? → Ok("no such book")
+    kristin.year = 1922
+    kristin.chapters.push(Chapter(4, "Afterword"))
+    let again = table.find("title like {"Kristin%"}")?
+    again[0].title = "Kristin"
+    // An object is one object however it is reached: the author of a book is the author the authors' table gives.
+    let undset = s.table(authors()).get(2)? ?? → Ok("no such author")
+    undset.name = "Sigrid Undset"
+    let victoria = Book("Victoria", 1898)
+    let added = table.add(victoria)?
+    victoria.year = 1899
+    → Ok("the same book: {again[0] == kristin}, the same author: {(kristin.author!) == undset}, added as {added.id ?? 0}: {added == victoria}")
+
+fn undone(s: Session) → Result<str, SqlError>
+    let table = s.table(books())
+    let kristin = table.get(3)? ?? → Ok("no such book")
+    kristin.title = "never"
+    _ = table.remove((table.get(2)?)!)?
+    → Err(Failed(0, "changed my mind"))
+
+fn sessions(db: Database) → Result<bool, SqlError>
+    println(db.session(s → revised(s))?)
+    let table = Table<Book>(db, books())
+    println(shown((table.get(3)?)!))
+    println([shown(b) for b in table.find("year = {1899}")?])
+    println("undone: {db.session(s → undone(s)).error() ?▷ _.message() ?? "kept"}")
+    println("{(table.get(3)?)!.title}, {table.count()?} books")
+    // Nothing changed, nothing written.
+    println("idle: {db.session(s → idle(s))?} written")
+    rowByRow(db)?
+    → Ok(true)
+
+/** The rows of a book's chapters, as the database numbers them: a row that is put in again has another number. */
+fn rows(db: Database) → Result<[int], SqlError>
+    var out: [int] = []
+    for row in db.query("select rowid as r from chapters where book_id = {3} order by number")?
+        out.push(row.int("r")?)
+    → Ok(out)
+
+fn retitled(s: Session) → Result<bool, SqlError>
+    let kristin = s.table(books()).get(3)? ?? → Ok(false)
+    kristin.chapters[0].title = "The Bridal Wreath"
+    → Ok(true)
+
+/** What an object owns is written row by row: one changed, one gone, one new, and the rest left where they are. */
+fn rowByRow(db: Database) → Result<bool, SqlError>
+    let table = Table<Book>(db, books())
+    let was = rows(db)?
+    db.session(s → retitled(s))?
+    let book = (table.get(3)?)!
+    book.chapters[1].title = "The Mistress of Husaby"
+    _ = book.chapters.pop()
+    book.chapters.push(Chapter(9, "Notes"))
+    println("updated {table.update(book)?}: {[c.title for c in (table.get(3)?)!.chapters]}")
+    let now = rows(db)?
+    println("the rows that stayed are the rows they were: {now.take(3) == was.take(3)}; {len(was)} then, {len(now)} now")
+    → Ok(true)
+
+fn idle(s: Session) → Result<int, SqlError>
+    let all = s.table(books()).all()?
+    → s.flush()
+
+fn run() → Result<bool, SqlError>
+    let db = Database.open(Sqlite.memory())?
+    defer db.close()
+    db.migrate(TABLES)?
+    filled(db)?
+    read(db)?
+    changed(db)?
+    sessions(db)?
+    → Ok(true)
+
+fn main()
+    match run()
+        Ok(_):  println("done")
+        Err(e): println("failed: {e.message()}")

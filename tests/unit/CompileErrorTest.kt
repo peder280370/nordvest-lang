@@ -38,8 +38,8 @@ class CompileErrorTest : NvCompilerTestBase() {
             println(cache)
     """)
 
-    @Test fun `importing a library module that has no implementation`() = rejects("std.sql is not available yet", """
-        import std.sql
+    @Test fun `importing a library module that has no implementation`() = rejects("std.bignum is not available yet", """
+        import std.bignum
 
         fn main()
             println(1)

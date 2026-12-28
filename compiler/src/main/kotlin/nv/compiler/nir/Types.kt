@@ -122,6 +122,9 @@ class ClassInfo(val name: String, val kind: ClassKind, val typeParams: List<Stri
     val isOpen get() = kind == ClassKind.INTERFACE || kind == ClassKind.SEALED || subclasses.isNotEmpty()
 
     fun fieldIndex(n: String) = fields.indexOfFirst { it.name == n && !it.hidden }
+    /** The interfaces as the class names them, with their type arguments in terms of its own parameters. */
+    val implemented = mutableListOf<TClass>()
+
     fun isSubclassOf(other: ClassInfo): Boolean {
         var c: ClassInfo? = this
         while (c != null) {

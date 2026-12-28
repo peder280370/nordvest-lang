@@ -252,6 +252,79 @@ class EditorSupportTest {
         assertEquals(listOf(place("total = double"), place("total + c")), refs.map { it.line to it.column })
     }
 
+    @Test fun `a type named in a field goes to its class, and a derive annotation is no name`() {
+        val text = """
+            import std.value
+
+            /** One page. */
+            @derive(Value)
+            pub class Page(pub number: int, pub text: str)
+
+            @derive(Value)
+            pub class Document(pub name: str)
+                pub var pages: [Page] = []
+                pub var first: Page? = nil
+
+            fn count(d: Document) → int
+                → d.pages.length
+
+            fn main()
+                print(count(Document("a")))
+        """.trimIndent() + "\n"
+        fun at(needle: String): Pair<Int, Int> {
+            val i = text.indexOf(needle)
+            return text.substring(0, i).count { it == '\n' } + 1 to i - text.lastIndexOf('\n', i - 1)
+        }
+        val s = LanguageService()
+        assertEquals(emptyList<String>(), s.errors(text, path).map { it.message })
+        val declared = at("Page(pub number")
+        for (use in listOf("Page] = []", "Page? = nil")) {
+            val (l, c) = at(use)
+            val def = s.definition(text, path, l, c)
+            assertEquals(declared, def?.let { it.line to it.column }, use)
+        }
+        val (dl, dc) = at("Document) → int")
+        assertEquals(at("Document(pub name"), s.definition(text, path, dl, dc)?.let { it.line to it.column })
+        // What the derivation wrote is elaborated at the annotation: none of it is a name or a colour there.
+        val annotations = text.split('\n').withIndex().filter { it.value.startsWith("@derive") }.map { it.index + 1 }
+        // Except the `Value` it names, which is the type of std.value.
+        for (line in annotations) for (column in 1..14) {
+            val def = s.definition(text, path, line, column)
+            if (column in 9..13) {
+                assertEquals("<std>/value.nv", def?.file, "$line:$column")
+                assertTrue(s.sourceOf(def!!.file)!!.split('\n')[def.line - 1].substring(def.column - 1).startsWith("Value"), "$line:$column")
+            } else assertNull(def, "$line:$column")
+        }
+        assertEquals(annotations.map { "$it:9" }, s.meanings(text, path).filter { it.line in annotations && it.meaning != Meaning.WORD }.map { "${it.line}:${it.column}" })
+    }
+
+    @Test fun `a type of the library or an enum, named as a type, goes to its declaration`() {
+        val text = """
+            import std.sql
+            import std.bytes
+
+            enum Colour
+                Red
+                Green
+
+            fn open(s: Session?, m: Mapped<int>?, order: ByteOrder, c: Colour) → int
+                → 1
+
+            fn main()
+                print(1)
+        """.trimIndent() + "\n"
+        val s = LanguageService()
+        assertEquals(emptyList<String>(), s.errors(text, path).map { it.message })
+        val line = text.split('\n').indexOfFirst { it.startsWith("fn open") } + 1
+        fun declared(name: String): String {
+            val def = s.definition(text, path, line, text.split('\n')[line - 1].indexOf(name) + 1) ?: return "$name: nothing"
+            val source = if (def.file == path) text else s.sourceOf(def.file)!!
+            return def.file.substringAfterLast('/') + ": " + source.split('\n')[def.line - 1].substring(def.column - 1).take(name.length)
+        }
+        assertEquals(listOf("sql.nv: Session", "sql.nv: Mapped", "bytes.nv: ByteOrder", "prog.nv: Colour"),
+            listOf("Session", "Mapped", "ByteOrder", "Colour").map { declared(it) })
+    }
+
     @Test fun `completion after a dot gives the members of the receiver`() {
         val s = LanguageService()
         s.errors(program, path)

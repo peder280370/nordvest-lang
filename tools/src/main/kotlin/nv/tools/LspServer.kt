@@ -376,7 +376,7 @@ class LspServer(
 
     private fun publishDiagnostics(uri: String, text: String) {
         val path = uriToPath(uri)
-        val diagnostics = collectErrors(text, path).map { it.toLspDiagnostic().toJson() } + spellings(text, path).map { it.toLspDiagnostic().toJson() }
+        val diagnostics = if (isLibraryCopy(path)) emptyList() else collectErrors(text, path).map { it.toLspDiagnostic().toJson() } + spellings(text, path).map { it.toLspDiagnostic().toJson() }
         writeMessage(buildJson {
             str("jsonrpc", "2.0")
             str("method", "textDocument/publishDiagnostics")
@@ -410,9 +410,34 @@ class LspServer(
     private fun handleDefinition(params: Map<String, Any?>): Any? {
         val at = position(params) ?: return null
         val def = service.definition(at.source, at.path, at.line, at.column) ?: return null
-        if (def.file.startsWith("<")) return null          // inside the compiler's own library
+        if (def.file.startsWith("<std>/")) return libraryCopy(def.file.removePrefix("<std>/"))?.let { location(fileUri(it.path), def.line, def.column, def.length) }
+        if (def.file.startsWith("<")) return null
         return location(if (def.file == at.path) at.uri else fileUri(def.file), def.line, def.column, def.length)
     }
+
+    /** Where the copies of the library's modules are, for an editor to open: a directory of this release in the user's cache. */
+    private val libraryCopies: java.io.File by lazy { nv.compiler.backend.Toolchain.cacheDir("library/" + nv.compiler.Compiler.VERSION) }
+
+    /**
+     * A module of the library, which lives inside the compiler, as a file an editor can go to:
+     * written on first use and when this compiler's text of it is another, and not to be written to.
+     */
+    private fun libraryCopy(name: String): java.io.File? {
+        val text = service.sourceOf("<std>/$name") ?: return null
+        val file = java.io.File(libraryCopies, "std/$name")
+        return try {
+            if (!file.isFile || file.readText() != text) {
+                file.parentFile.mkdirs()
+                if (file.exists()) file.setWritable(true)
+                file.writeText(text)
+                file.setReadOnly()
+            }
+            file
+        } catch (_: java.io.IOException) { null }
+    }
+
+    /** True for a copy of a library module: it is read there, and is no program to report on. */
+    private fun isLibraryCopy(path: String) = java.io.File(path).absoluteFile.toPath().startsWith(libraryCopies.absoluteFile.toPath())
 
     /** A place in a file: [line] and [column] count from 1. */
     private fun location(uri: String, line: Int, column: Int, length: Int) = Json.obj {

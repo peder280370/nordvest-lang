@@ -13,7 +13,7 @@ private fun libraryModulesIn(dir: File, names: List<String>): File {
     wanted.firstOrNull { it !in nv.compiler.nir.Elaborator.STD_MODULES }?.let { stop("nv test: the library has no module '$it'", 2) }
     val std = File(dir, "std").also { it.mkdirs() }
     for (m in nv.compiler.nir.Elaborator.STD_MODULES) if (wanted.isEmpty() || m in wanted)
-        Compiler::class.java.getResourceAsStream("/std/$m.nv")?.use { File(std, "$m.nv").writeBytes(it.readBytes()) }
+        Compiler::class.java.getResourceAsStream("/std/${m.replace('.', '/')}.nv")?.use { File(std, "${m.replace('.', '/')}.nv").apply { parentFile.mkdirs() }.writeBytes(it.readBytes()) }
     return std
 }
 
@@ -32,7 +32,7 @@ internal fun cmdTest(given: List<String>): Int {
     val stdDir = if (all.has("--std")) Files.createTempDirectory("nv_std_").toFile() else null
     val args = all.rest
     val searchPath = if (stdDir != null) libraryModulesIn(stdDir, args) else if (args.isNotEmpty()) File(args[0]) else (project()?.let { fromHere(it.root) } ?: File("."))
-    fun shown(f: File): String = if (stdDir != null) "std.${f.nameWithoutExtension}" else f.path
+    fun shown(f: File): String = if (stdDir != null) "std." + f.relativeTo(searchPath).path.removeSuffix(".nv").replace(File.separatorChar, '.') else f.path
     if (!searchPath.exists()) stop("nv test: path not found: ${searchPath.path}")
     if (stdDir == null) Build.local(searchPath)
 

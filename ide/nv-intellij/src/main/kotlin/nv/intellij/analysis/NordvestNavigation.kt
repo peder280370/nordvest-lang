@@ -9,8 +9,8 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
-import com.intellij.psi.PsiFileFactory
 import com.intellij.psi.PsiManager
+import com.intellij.testFramework.LightVirtualFile
 import com.intellij.util.Consumer
 import nv.intellij.lang.NordvestFile
 import nv.intellij.lang.NordvestFileType
@@ -34,12 +34,23 @@ class NordvestGotoDeclarationHandler : GotoDeclarationHandler {
         return target.findElementAt(at)?.let { arrayOf(it) }
     }
 
-    /** A module of the standard library, which lives inside the compiler: shown from there, and not to be edited. */
+    /**
+     * A module of the standard library, which lives inside the compiler: shown from there, and not to
+     * be edited. It is a file in memory that the editor can open, one for each module, so that going
+     * there twice is going to one tab.
+     */
     private fun libraryFile(project: Project, name: String): PsiFile? {
-        val text = Nordvest.service.sourceOf("<std>/$name") ?: return null
-        val file = PsiFileFactory.getInstance(project).createFileFromText("std.$name", NordvestFileType, text)
-        file.virtualFile?.isWritable = false
-        return file
+        val file = synchronized(LIBRARY) {
+            LIBRARY[name] ?: run {
+                val text = Nordvest.service.sourceOf("<std>/$name") ?: return null
+                LightVirtualFile("std." + name.replace('/', '.'), NordvestFileType, text).also { it.isWritable = false; LIBRARY[name] = it }
+            }
+        }
+        return PsiManager.getInstance(project).findFile(file)
+    }
+
+    private companion object {
+        val LIBRARY = HashMap<String, LightVirtualFile>()
     }
 }
 

@@ -38,8 +38,11 @@ One program does not compile yet and waits for models on interfaces:
 `iface_collection`. `rejected/` has no Lean and nothing checks it yet; it
 records what the aliasing rule must do. `LeanProofTest` also runs `nv prove`
 on `stdlib/std/collections.nv` and requires every method of `Stack`, `Queue`
-and `Set` to be proved from its body, and on `stdlib/std/bytes.nv` and
-`stdlib/std/encoding.nv` for `Bytes` and `isBytes`.
+and `Set` to be proved from its body, and on `stdlib/std/encoding.nv` for
+`isBytes`. `Bytes` of `stdlib/std/bytes.nv` keeps its bytes in the runtime, a
+byte to a byte, so its body is the runtime's: its contract (the model and each
+`ensures`) is what a client reasons with, taken on trust, and nothing of it is
+proved or left unproved.
 
 ## Cases
 

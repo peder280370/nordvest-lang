@@ -157,7 +157,7 @@ object Outline {
     /** The outline of a library module such as `fs`, from the source packed with the compiler. */
     fun ofModule(name: String): FileOutline? {
         val text = Compiler::class.java.getResourceAsStream("/std/${name.replace('.', '/')}.nv")?.bufferedReader()?.readText() ?: return null
-        return of(text, "<std>/$name.nv")
+        return of(text, "<std>/${name.replace('.', '/')}.nv")
     }
 
     private val ANNOTATION_LINE = Regex("""^\s*(@\w+(\([^)]*\))?\s*)+$""")
@@ -256,6 +256,23 @@ object Outline {
 
         fun pub(v: Visibility) = v != Visibility.FILE_PRIVATE
 
+        /** What `@derive(Value)` adds to a type: in no line of the source, so they are said here, at the line of the type. */
+        fun derived(type: String, d: Decl, annotations: List<nv.compiler.parser.Annotation>, members: List<Decl>): List<OutlineEntry> {
+            val at = headLine(d.span.start.line)
+            fun made(name: String, signature: String, returns: String, doc: String) =
+                OutlineEntry("fn", name, at, signature, true, false, DocComment.parse(doc), doc, emptyList(), emptyList(), returns)
+            return DeriveValue.added(annotations, members, d is ClassDecl).map { name ->
+                if (name == "field") made(name, "pub fn field(name: str) → any?", "any?",
+                    "/**\n * What the field with a name holds. Written by `@derive(Value)`.\n *\n * nil: the type has no such field, or the field holds nil.\n */")
+                else if (name == "setField") made(name, "pub fn setField(name: str, to: any) → bool", "bool",
+                    "/** Sets the `var` field of the body with a name, and says whether it did: false for another name, and for a value that is not of the field's type. Written by `@derive(Value)`. */")
+                else if (name == "toValue") made(name, "pub fn toValue() → Value", "Value",
+                    "/** The object as a `Map` from the name of each field to what it holds. Written by `@derive(Value)`. */")
+                else made(name, "pub static fn fromValue(v: Value) → Result<$type, str>", "Result<$type, str>",
+                    "/**\n * The object that a `Map` of its fields describes. Written by `@derive(Value)`.\n *\n * Err: the value is no map, or a field is missing or holds another kind of value; the reason names the field.\n */")
+            }
+        }
+
         fun decl(d: Decl): List<OutlineEntry> = when (d) {
             is FunctionDecl -> listOf(entry("fn", d.name, d, pub(d.visibility), d.annotations.any { it.name == "pure" }, d.requires.size + d.ensures.size + d.examples.size, ret = d.returnType))
             is FunctionSignatureDecl -> listOf(entry("fn", d.name, d, pub(d.visibility), d.annotations.any { it.name == "pure" }, d.requires.size + d.ensures.size + d.examples.size, ret = d.returnType))
@@ -264,9 +281,9 @@ object Outline {
             is FieldDecl -> listOf(entry("field", d.name, d, pub(d.visibility)))
             is InvariantDecl -> listOf(entry("invariant", "invariant", d, true))
             is RequiresDecl -> listOf(entry("requires", "requires", d, true))
-            is ClassDecl -> listOf(entry("class", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl)))
-            is StructDecl -> listOf(entry("struct", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl)))
-            is RecordDecl -> listOf(entry("record", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl)))
+            is ClassDecl -> listOf(entry("class", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl) + derived(d.name, d, d.annotations, d.members)))
+            is StructDecl -> listOf(entry("struct", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl) + derived(d.name, d, d.annotations, d.members)))
+            is RecordDecl -> listOf(entry("record", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl) + derived(d.name, d, d.annotations, d.members)))
             is InterfaceDecl -> listOf(entry("interface", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl).map { m -> if (m.pub) m else OutlineEntry(m.kind, m.name, m.line, m.signature, true, m.pure, m.doc, m.rawDoc, m.clauses, m.members, m.returns) }))
             is SealedClassDecl -> listOf(entry("sealed", d.name, d, pub(d.visibility), members = d.variants.map { v -> OutlineEntry("case", v.name, v.span.start.line, code(line(v.span.start.line)).trim(), true, false, null, null, emptyList(), emptyList()) }))
             is EnumDecl -> listOf(entry("enum", d.name, d, pub(d.visibility), members = d.cases.map { c -> OutlineEntry("case", c.name, c.span.start.line, code(line(c.span.start.line)).trim(), true, false, null, null, emptyList(), emptyList()) }))

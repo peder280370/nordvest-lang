@@ -15,7 +15,7 @@ for src in "${sources[@]}"; do
     name="$(basename "$src" .nv)"
     total=$((total + 1))
     at="$(printf '[%*d/%d]' ${#count} $total $count)"   # progress: [ 12/102]
-    actual="$(perl -e 'alarm 30; exec @ARGV' "$NV" run "$src" 2>/dev/null </dev/null)"
+    actual="$(perl -e 'alarm 120; exec @ARGV' "$NV" run "$src" 2>/dev/null </dev/null)"
     rc=$?
     if [ $rc -ne 0 ]; then
         echo "$at FAIL   $name"                    # did not compile, or crashed

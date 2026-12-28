@@ -45,9 +45,15 @@ object Toolchain {
     /** The library a program that encrypts is linked with (ADR-013), for `nv pkg licenses`. */
     val carried: List<Carried> by lazy {
         val version = Regex("MBEDTLS_VERSION_STRING\\s+\"([^\"]+)\"").find(String(resource("mbedtls/include/mbedtls/build_info.h")))?.groupValues?.get(1) ?: "?"
+        val sqlite = Regex("SQLITE_VERSION\\s+\"([^\"]+)\"").find(String(resource("sqlite/sqlite3.h")))?.groupValues?.get(1) ?: "?"
         listOf(Carried("Mbed TLS", version, "Apache-2.0 OR GPL-2.0-or-later (taken under Apache-2.0)", String(resource("mbedtls/LICENSE")),
-            "in a program that encrypts (TLS in std.net, https in std.http) or checks a token (Jwt.verify, Ecdsa, Rsa.verifyPssSha256)"))
+            "in a program that encrypts (TLS in std.net, https in std.http) or checks a token (Jwt.verify, Ecdsa, Rsa.verifyPssSha256)"),
+            Carried("SQLite", sqlite, "Public domain", SQLITE_NOTICE, "in a program that opens a database of std.sql.sqlite"))
     }
+
+    /** What SQLite's authors say in place of a licence, at the head of each of its files. */
+    private const val SQLITE_NOTICE = "The author disclaims copyright to this source code. In place of a legal notice, here is a blessing:\n\n" +
+        "    May you do good and not evil.\n    May you find forgiveness for yourself and forgive others.\n    May you share freely, never taking more than you give.\n"
 
     private fun resource(name: String): ByteArray =
         Toolchain::class.java.getResourceAsStream("/nv/runtime/$name")?.readBytes() ?: error("missing runtime resource $name")
@@ -219,6 +225,52 @@ object Toolchain {
         return listOf(archive.absolutePath) to null
     }
 
+    /**
+     * SQLite, for a program that opens a database (std.sql.sqlite): `nv_sqlite.c` and the amalgamation,
+     * which travels with the compiler as it was released (`runtime/sqlite`, ADR-014). As TLS is, it is
+     * compiled the first time such a program is linked, into one archive in the cache, and linked only
+     * into programs whose code names a function of [SQLITE].
+     *
+     * The flags are what the database is built to refuse and to hold: no extension is loaded, a string
+     * in double quotes is not taken for a name, foreign keys are held, a new file is its owner's alone.
+     * FTS5 is the search of text.
+     */
+    private const val SQLITE = "nv_sqlite_"
+    private const val SQLITE_SOURCE = "nv_sqlite.c"
+    private val SQLITE_FILES = listOf("sqlite/sqlite3.c", "sqlite/sqlite3.h")
+    private val SQLITE_FLAGS: List<String> get() = listOf("-O2") + (if (isElf) listOf("-ffunction-sections", "-fdata-sections") else emptyList()) +
+        listOf("-I", ".", "-I", "sqlite", "-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_OMIT_DEPRECATED",
+            "-DSQLITE_OMIT_SHARED_CACHE", "-DSQLITE_DEFAULT_FOREIGN_KEYS=1", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_DEFAULT_FILE_PERMISSIONS=0600",
+            "-DSQLITE_USE_ALLOCA", "-DSQLITE_DEFAULT_MEMSTATUS=0", "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS", "-DSQLITE_TEMP_STORE=2")
+
+    /** What to add to the link of a program that opens a database: the archive, built if this compiler has not built it here. */
+    @Synchronized
+    fun sqliteLibrary(): Pair<List<String>, String?> {
+        val cc = clang ?: return emptyList<String>() to "clang was not found on PATH"
+        val key = sha(runtimeFingerprint.toByteArray(), resource(SQLITE_SOURCE), resource(SQLITE_FILES[0]), resource(SQLITE_FILES[1]), SQLITE_FLAGS.joinToString(" ").toByteArray()).take(16)
+        val dir = File(cacheRoot(), "sqlite-$key")
+        val archive = File(dir, "libnvsqlite.a")
+        if (File(dir, "ok").exists() && archive.exists()) return listOf(archive.absolutePath) to null
+        val tmp = File(cacheRoot(), "sqlite-$key.tmp-${ProcessHandle.current().pid()}-${System.nanoTime()}")
+        tmp.mkdirs()
+        try {
+            (SQLITE_FILES + listOf(SQLITE_SOURCE, "nv_runtime.h", "nv_platform.h")).forEach { File(tmp, it).apply { parentFile.mkdirs() }.writeBytes(resource(it)) }
+            val sources = listOf(SQLITE_FILES[0], SQLITE_SOURCE)
+            val failed = sources.parallelStream().map { s ->
+                val flags = if (s == SQLITE_SOURCE) listOf("-std=c11") else emptyList()
+                val r = run(listOf(cc) + flags + SQLITE_FLAGS + listOf("-c", s, "-o", File(s).name.removeSuffix(".c") + ".o"), tmp)
+                if (r.ok) null else "building SQLite failed ($s):\n${r.output}"
+            }.filter { it != null }.findFirst().orElse(null)
+            if (failed != null) return emptyList<String>() to failed
+            val r = try { run(listOf("ar", "rcs", archive.name) + sources.map { File(it).name.removeSuffix(".c") + ".o" }, tmp) } catch (e: java.io.IOException) { LinkResult(false, "ar was not found on PATH: ${e.message}") }
+            if (!r.ok) return emptyList<String>() to "building SQLite failed (the archive):\n${r.output}"
+            dir.mkdirs()
+            File(tmp, archive.name).copyTo(archive, overwrite = true)
+            File(dir, "ok").writeText("")
+        } finally { if (tmp.exists()) tmp.deleteRecursively() }
+        return listOf(archive.absolutePath) to null
+    }
+
     /** In front of each line, at the top of a module, that names the code file of a compiled package to link with it. */
     const val LINKED = "; nv-link: "
 
@@ -263,7 +315,13 @@ object Toolchain {
             if (why != null) return LinkResult(false, why)
             library + (if (isMac) KEYCHAIN_LINK else emptyList())
         } else emptyList()
-        @Suppress("NAME_SHADOWING") val extra = extra + gpu + tls
+        // And one that opens a database takes SQLite, built the same way.
+        val sqlite = if ((listOf(irFile) + linked).any { f -> f.useLines { ls -> ls.any { SQLITE in it } } }) {
+            val (library, why) = sqliteLibrary()
+            if (why != null) return LinkResult(false, why)
+            library
+        } else emptyList()
+        @Suppress("NAME_SHADOWING") val extra = extra + gpu + tls + sqlite
         try {
             // The code of a compiled package is compiled once and kept. An optimised build first asks for
             // optimisation across the modules, which gives back the inlining that separate modules cost;

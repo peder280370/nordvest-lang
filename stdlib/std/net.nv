@@ -82,12 +82,12 @@ extend NetError
 @extern(fn: "nv_net_port")        fn _netPort(handle: str) → int
 @extern(fn: "nv_net_local")       fn _netLocal(handle: str) → str
 @extern(fn: "nv_net_set_timeout") fn _netSetTimeout(handle: str, ms: int)
-@extern(fn: "nv_net_read")        fn _netRead(handle: str, count: int) → [int]?
+@extern(fn: "nv_net_read")        fn _netRead(handle: str, count: int) → any?
 @extern(fn: "nv_net_read_text")   fn _netReadText(handle: str, count: int) → str?
 @extern(fn: "nv_net_read_all_text") fn _netReadAllText(handle: str) → str?
 @extern(fn: "nv_net_read_line")   fn _netReadLine(handle: str, limit: int) → str?
 @extern(fn: "nv_net_write")       fn _netWrite(handle: str, text: str) → bool
-@extern(fn: "nv_net_write_bytes") fn _netWriteBytes(handle: str, values: [int]) → bool
+@extern(fn: "nv_net_write_bytes") fn _netWriteBytes(handle: str, values: any) → bool
 @extern(fn: "nv_net_finish")      fn _netFinish(handle: str)
 @extern(fn: "nv_net_close")       fn _netClose(handle: str)
 @extern(fn: "nv_tls_client")      fn _tlsClient(handle: str, host: str, trust: str?, pin: str?, identity: str?) → bool
@@ -253,7 +253,7 @@ pub class Connection(handle: str)
     pub fn read(count: int) → Result<Bytes?, NetError>
         requires count ≥ 1
         if let values = _netRead(handle, count)
-            → Ok(Bytes.of(values))
+            → Ok(Bytes.held(values))
         if _netError() == 0
             → Ok(nil)
         → Err(failure("read from {handle}", handle))
@@ -344,7 +344,7 @@ pub class Connection(handle: str)
      * aka: send
      */
     pub fn writeBytes(bytes: Bytes) → Result<int, NetError>
-        if _netWriteBytes(handle, bytes.toArray())
+        if _netWriteBytes(handle, bytes.kept())
             → Ok(bytes.length)
         → Err(failure("write to {handle}", handle))
 

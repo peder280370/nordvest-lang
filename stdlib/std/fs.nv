@@ -67,8 +67,8 @@ import std.bytes
 @extern(fn: "nv_fs_mkdir") fn _mkdir(path: str) → int
 @extern(fn: "nv_fs_rename") fn _rename(src: str, dst: str) → int
 @extern(fn: "nv_fs_cwd") fn _cwd() → str
-@extern(fn: "nv_fs_read_bytes") fn _readByteValues(path: str) → [int]?
-@extern(fn: "nv_fs_write_bytes") fn _writeByteValues(path: str, values: [int]) → bool
+@extern(fn: "nv_fs_read_bytes") fn _readByteValues(path: str) → any?
+@extern(fn: "nv_fs_write_bytes") fn _writeByteValues(path: str, values: any) → bool
 
 /**
  * The contents of a file as bytes, for a file that is not text.
@@ -78,7 +78,7 @@ import std.bytes
  */
 pub fn readBytes(path: str) → Bytes?
     if let values = _readByteValues(path)
-        → Bytes.of(values)
+        → Bytes.held(values)
     → nil
 
 /**
@@ -88,7 +88,7 @@ pub fn readBytes(path: str) → Bytes?
  * aka: writeBinary, writeAllBytes
  */
 pub fn writeBytes(path: str, bytes: Bytes) → bool
-    → _writeByteValues(path, bytes.toArray())
+    → _writeByteValues(path, bytes.kept())
 
 // ── Path ──────────────────────────────────────────────────────────────────────
 

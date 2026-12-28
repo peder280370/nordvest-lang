@@ -337,3 +337,215 @@ fn jsonOf(v: Value, indent: int, line: str) → str
             if len(entries) == 0
                 → "\{}"
             → "\{" + open + entries.keys().map(k → jsonQuoted(k) + colon + jsonOf(entries[k]!, indent, inner)).join("," + open) + close + "}"
+
+@extern(fn: "nv_any_array")
+fn _anyArray(given: any) → [any]?
+
+/**
+ * An object whose fields can be read and set by their names: what a class that says `@derive(Value)`
+ * is. It is how a library reaches the objects that an object holds, and gives it what it read for
+ * it elsewhere (the rows of another table, say) as objects of their own classes and not as a `Value`.
+ *
+ *     @derive(Value)
+ *     class Page(number: int)
+ *         weak var document: Document? = nil      a way back: no part of the page's value
+ *
+ *     page.field("number")                        4, as an any?; nil for a name that is no field
+ *     page.setField("document", d)                true; false for a name that is no `var` of the body,
+ *                                                 and for a value that is not of the field's type
+ *
+ * A field of the body that is `weak` or `unowned` is left out of `toValue` and `fromValue`: it is a
+ * reference to an object this one belongs to.
+ *
+ * aka: reflection, getter, setter, getattr, setattr, property, Settable
+ */
+@since("0.2.0")
+pub interface Fielded
+    /**
+     * What the field with a name holds: a field of the constructor or of the body.
+     *
+     * nil: there is no such field, or it holds nil.
+     */
+    fn field(name: str) → any?
+
+    /**
+     * Sets the field with a name, and says whether it did: a `var` of the body that is a str, int,
+     * float or bool, a `Value`, an object, a list of objects or strings, or one of those with `?`.
+     */
+    fn setField(name: str, to: any) → bool
+
+/**
+ * The conversions between the fields of a type and a `Value`, as `@derive(Value)` writes calls to them.
+ *
+ *     @derive(Value)
+ *     class Point(var x: int, var y: int)
+ *
+ *     Point(1, 2).toValue()                     Map(["x": Int(1), "y": Int(2)])
+ *     Point.fromValue(v)                        → Result<Point, str>
+ *
+ * A type that writes `toValue` and `fromValue` by hand uses the same ones: `Fields.toInt(Fields.value(v, "x")?, "x")?`.
+ * Reading is lenient where nothing is lost: a float takes a whole number, a bool takes 0 and 1 (as a
+ * database keeps one), and a text takes a date.
+ *
+ * aka: Serialize, Deserialize, Codable, Encoder, Decoder
+ */
+@since("0.2.0")
+pub class Fields
+    /**
+     * What a setter was given, as the elements of an array of objects or strings.
+     *
+     * nil: it is no array, or an array of numbers.
+     */
+    @since("0.2.0")
+    pub static fn items(given: any) → [any]?
+        → _anyArray(given)
+
+    /** An int as a Value; `Nil` for nil. */
+    @since("0.2.0")
+    pub static fn ofInt(x: int?) → Value
+        example Fields.ofInt(3) == Int(3)
+        example Fields.ofInt(nil) == Nil
+        if let n = x
+            → Int(n)
+        → Nil
+
+    /** A float as a Value; `Nil` for nil. */
+    @since("0.2.0")
+    pub static fn ofFloat(x: float?) → Value
+        example Fields.ofFloat(0.5) == Float(0.5)
+        if let n = x
+            → Float(n)
+        → Nil
+
+    /** A bool as a Value; `Nil` for nil. */
+    @since("0.2.0")
+    pub static fn ofBool(x: bool?) → Value
+        example Fields.ofBool(true) == Bool(true)
+        if let n = x
+            → Bool(n)
+        → Nil
+
+    /** A text as a Value; `Nil` for nil. */
+    @since("0.2.0")
+    pub static fn ofStr(x: str?) → Value
+        example Fields.ofStr("a") == Str("a")
+        if let n = x
+            → Str(n)
+        → Nil
+
+    /** `Nil`: what a field that holds nil is written as. */
+    @since("0.2.0")
+    pub static fn none() → Value
+        → Nil
+
+    /** A `List` of the values. */
+    @since("0.2.0")
+    pub static fn list(items: [Value]) → Value
+        → List(items)
+
+    /** A `Map` of the entries. */
+    @since("0.2.0")
+    pub static fn map(entries: [str: Value]) → Value
+        → Map(entries)
+
+    /** True if the map `v` has an entry named `key`, whatever it holds. */
+    @since("0.2.0")
+    pub static fn has(v: Value, key: str) → bool
+        example Fields.has(Map(["a": Nil]), "a")
+        example ¬Fields.has(Int(1), "a")
+        → v.get(key) ≠ nil
+
+    /** What the map `v` holds under `key`; `Nil` where it has no such entry, or is no map. */
+    @since("0.2.0")
+    pub static fn at(v: Value, key: str) → Value
+        example Fields.at(Map(["a": Int(1)]), "b") == Nil
+        → v.get(key) ?? Nil
+
+    /**
+     * What the map `v` holds under `key`, for a field that must be there.
+     *
+     * Err: `v` has no entry of that name, or is no map; the message names the key.
+     */
+    @since("0.2.0")
+    pub static fn value(v: Value, key: str) → Result<Value, str>
+        if let found = v.get(key)
+            → Ok(found)
+        → Err(if v.asMap() == nil then "expected a map with '{key}', found {v.kind()}" else "'{key}' is missing")
+
+    /**
+     * The value itself where it holds something.
+     *
+     * nil: the value is `Nil`.
+     */
+    @since("0.2.0")
+    pub static fn some(v: Value) → Value?
+        → if v.isNil() then nil else v
+
+    /**
+     * The whole number a value holds. `what` names the field, for the message.
+     *
+     * Err: the value is not an `Int`.
+     */
+    @since("0.2.0")
+    pub static fn toInt(v: Value, what: str) → Result<int, str>
+        if let n = v.asInt()
+            → Ok(n)
+        → Err("'{what}' is {v.kind()}, where a whole number was expected")
+
+    /**
+     * The number a value holds: a `Float`, or an `Int` as one.
+     *
+     * Err: the value is not a number.
+     */
+    @since("0.2.0")
+    pub static fn toFloat(v: Value, what: str) → Result<float, str>
+        if let x = v.asFloat()
+            → Ok(x)
+        → Err("'{what}' is {v.kind()}, where a number was expected")
+
+    /**
+     * The bool a value holds: a `Bool`, or the `Int` 0 or 1, which is how a database keeps one.
+     *
+     * Err: the value is neither.
+     */
+    @since("0.2.0")
+    pub static fn toBool(v: Value, what: str) → Result<bool, str>
+        if let b = v.asBool()
+            → Ok(b)
+        let n = v.asInt() ?? -1
+        if n == 0 ∨ n == 1
+            → Ok(n == 1)
+        → Err("'{what}' is {v.kind()}, where true or false was expected")
+
+    /**
+     * The text a value holds: a `Str`, or a `Date` as it is written.
+     *
+     * Err: the value is neither.
+     */
+    @since("0.2.0")
+    pub static fn toStr(v: Value, what: str) → Result<str, str>
+        if let s = v.asStr() ?? v.asDate()
+            → Ok(s)
+        → Err("'{what}' is {v.kind()}, where text was expected")
+
+    /**
+     * The values of a `List`.
+     *
+     * Err: the value is not a list.
+     */
+    @since("0.2.0")
+    pub static fn toList(v: Value, what: str) → Result<[Value], str>
+        if let items = v.asList()
+            → Ok(items)
+        → Err("'{what}' is {v.kind()}, where a list was expected")
+
+    /**
+     * The entries of a `Map`.
+     *
+     * Err: the value is not a map.
+     */
+    @since("0.2.0")
+    pub static fn toMap(v: Value, what: str) → Result<[str: Value], str>
+        if let entries = v.asMap()
+            → Ok(entries)
+        → Err("'{what}' is {v.kind()}, where a map was expected")

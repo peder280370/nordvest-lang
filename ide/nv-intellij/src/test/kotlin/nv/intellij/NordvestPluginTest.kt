@@ -129,6 +129,46 @@ class NordvestPluginTest : BasePlatformTestCase() {
         assertEquals("std.math.nv", target.containingFile.name)
     }
 
+    fun testGoToDeclarationOfATypeWhereItIsNamed() {
+        val text = "import std.sql\nimport std.value\n\n@derive(Value)\npub class Page(pub number: int)\n\n@derive(Value)\npub class Book(pub name: str)\n    pub var pages: [Page] = []\n\n" +
+            "fn pages() → Mapped<Page>\n    → Mapped<Page>(\"pages\", p → p.toValue(), v → Page.fromValue(v))\n\nfn main()\n    print(Book(\"a\").pages.length)\n"
+        open(text)
+        fun target(needle: String) = GotoDeclarationAction.findTargetElement(project, myFixture.editor, text.indexOf(needle) + 1)
+        val page = target("Page] = []")
+        assertNotNull(page)
+        assertEquals(text.indexOf("Page(pub number"), page!!.textRange.startOffset)
+        val mapped = target("Mapped<Page>\n")
+        assertNotNull(mapped)
+        assertEquals("Mapped", mapped!!.text)
+        assertEquals("std.sql.nv", mapped.containingFile.name)
+        val value = target("Value)\npub class Book")
+        assertNotNull(value)
+        assertEquals("Value", value!!.text)
+        assertEquals("std.value.nv", value.containingFile.name)
+    }
+
+    fun testTheActionGoesToATypeAndAFunction() {
+        val text = "import std.value\n\n@derive(Value)\npub class Page(pub number: int)\n\n@derive(Value)\npub class Book(pub name: str)\n    pub var pages: [Page] = []\n\n" +
+            "fn twice(n: int) → int\n    → n * 2\n\nfn main()\n    print(Book(\"a\").pages.length + twice(2))\n"
+        open(text)
+        fun landed(needle: String): Int {
+            myFixture.editor.caretModel.moveToOffset(text.indexOf(needle) + 1)
+            myFixture.performEditorAction("GotoDeclaration")
+            com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+            return myFixture.editor.caretModel.offset
+        }
+        assertEquals(text.indexOf("twice(n"), landed("twice(2)"))
+        assertEquals(text.indexOf("Page(pub number"), landed("Page] = []"))
+        // Into the library: the module opens, with the caret on the name.
+        myFixture.editor.caretModel.moveToOffset(text.indexOf("Value)\npub class Book") + 1)
+        myFixture.performEditorAction("GotoDeclaration")
+        com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        val manager = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
+        assertEquals("std.value.nv", manager.selectedFiles.firstOrNull()?.name)
+        val there = manager.selectedTextEditor!!
+        assertTrue(there.document.text.substring(there.caretModel.offset).startsWith("Value"))
+    }
+
     fun testUsagesInTheFile() {
         val file = open()
         myFixture.editor.caretModel.moveToOffset(program.indexOf("total + c") + 1)

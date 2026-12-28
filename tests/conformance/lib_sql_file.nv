@@ -1,0 +1,63 @@
+// A database in a file: made for its owner alone, written by several tasks at once through
+// the connections the database keeps, there again when it is opened again, and opened to read only.
+
+import std.concurrent
+import std.fs
+import std.sql
+import std.sql.sqlite
+
+fn added(db: Database, worker: int, count: int) → int
+    var done = 0
+    for i in [0, count[
+        if db.run("insert into hits (worker, n) values ({worker}, {i})").isOk()
+            done += 1
+    → done
+
+fn twice(tx: Transaction, worker: int) → Result<int, SqlError>
+    tx.run("update totals set n = n + 1 where worker = {worker}")?
+    → tx.run("update totals set n = n + 1 where worker = {worker}")
+
+fn counted(db: Database, worker: int, count: int) → int
+    var done = 0
+    for i in [0, count[
+        if db.transaction(tx → twice(tx, worker)).isOk()
+            done += 1
+    → done
+
+fn run(path: str) → Result<bool, SqlError>
+    let db = Database.open(Sqlite.file(path), connections: 3)?
+    db.script("create table hits (worker integer, n integer); create table totals (worker integer primary key, n integer); insert into totals values (0, 0), (1, 0), (2, 0), (3, 0)")?
+    println("mode: {((db.first("pragma journal_mode")?)!).text("journal_mode")?}")
+
+    // Four tasks, three connections: each call waits its turn for one.
+    let tasks = [spawn added(db, w, 25) for w in [0, 4[]
+    println("inserted: {∑ t ∈ tasks: t.wait()}")
+    let counters = [spawn counted(db, w, 10) for w in [0, 4[]
+    println("transactions: {∑ t ∈ counters: t.wait()}")
+    println("rows: {((db.first("select count(*) as n from hits")?)!).int("n")?}, totals: {[r.int("n")? for r in db.query("select n from totals order by worker")?]}")
+    db.close()
+
+    // There again, and read only.
+    let again = Database.open(Sqlite.file(path, readOnly: true))?
+    println("again: {((again.first("select count(*) as n from hits")?)!).int("n")?}")
+    match again.run("delete from hits")
+        Ok(n): println("deleted {n}")
+        Err(e): println("read only: {e.message()}")
+    again.close()
+
+    // A file that is not there is not made unless asked, and one that is no database is not one.
+    println("missing: {Database.open(Sqlite.file(path + ".none", create: false)).isErr()}")
+    Path.of(path + ".txt").writeText("this is not a database, whatever its name says, and it is long enough to be read as one")
+    let other = Database.open(Sqlite.file(path + ".txt"))
+    println("not a database: {other.isErr()}")
+    → Ok(true)
+
+fn main()
+    let path = "conformance_sql.db"
+    for suffix in ["", "-wal", "-shm", ".txt"]
+        _ = Path.of(path + suffix).delete()
+    match run(path)
+        Ok(done): println("done")
+        Err(e): println("failed: {e.message()}")
+    for suffix in ["", "-wal", "-shm", ".txt"]
+        _ = Path.of(path + suffix).delete()

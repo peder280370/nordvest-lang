@@ -262,7 +262,7 @@ pub class Cookie(pub name: str, pub value: str, pub path: str = "/", pub maxAge:
 pub class Part(pub name: str, pub filename: str?, pub contentType: str?, pub content: str)
     /** The content as bytes: what a file that was sent holds. */
     pub fn bytes → Bytes
-        → Bytes.of(content.bytes())
+        → Bytes.ofStr(content)
 
 /** The parts of a multipart body, which the boundary of its Content-Type separates. */
 fn partsOf(body: str, boundary: str) → Result<[Part]>
@@ -402,7 +402,7 @@ pub class Request(pub method: str, pub target: str, pub headers: Headers, pub bo
 
     /** The body as bytes. */
     pub fn bytes → Bytes
-        → Bytes.of(body.bytes())
+        → Bytes.ofStr(body)
 
     /**
      * The body read as JSON.
@@ -565,7 +565,7 @@ pub class Response(pub var status: int = 200, pub var body: str = "")
 
     /** The body as bytes. */
     pub fn bytes → Bytes
-        → data ?? Bytes.of(body.bytes())
+        → data ?? Bytes.ofStr(body)
 
     /**
      * The body read as JSON.

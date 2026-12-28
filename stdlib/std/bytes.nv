@@ -2,13 +2,16 @@
  * A byte buffer: binary data that is built, searched, sliced and read as integers.
  *
  * A byte is an `int` from 0 to 255. `Bytes` holds a sequence of them that can
- * grow; `ByteReader` walks one from the front.
+ * grow, a byte to a byte; `ByteReader` walks one from the front, and `BitReader`
+ * and `BitWriter` read and write fields that are not whole bytes.
  *
  *     make                  Bytes(), Bytes.of([1, 2, 3]), Bytes.ofStr("text")
  *     one byte              b[i], b[i] = 255, b.append(7), b.length
  *     integers              b.appendU16(n), b.appendU32(n, ByteOrder.Little), b.u32(at)
  *     parts                 b.slice(2, 6), b.indexOf([13, 10]) → int?, b.startsWith(magic)
  *     read front to back    let r = ByteReader(b); r.u8() → int?, r.u32(), r.take(n) → Bytes?
+ *     fields of bits        let r = BitReader(b); r.bits(5) → int?, r.bit(), r.align()
+ *                           let w = BitWriter(); w.write(value, 5); w.bytes()
  *     out                   b.toArray(), b.toStr()? → str, b.toHex()
  *
  * Integers are written most significant byte first (`ByteOrder.Big`, the order of
@@ -22,15 +25,44 @@ import std.encoding
 pub enum ByteOrder
     Big, Little
 
-/** A sequence of bytes that can grow. Two buffers are equal when `a.toArray() == b.toArray()`. */
+@extern(fn: "nv_bytes_new")         pure fn _store() → any
+@extern(fn: "nv_bytes_zeros")       pure fn _zeros(count: int) → any
+@extern(fn: "nv_bytes_len")         pure fn _count(store: any) → int
+@extern(fn: "nv_bytes_get")         pure fn _byte(store: any, i: int) → int
+@extern(fn: "nv_bytes_set")         pure fn _setByte(store: any, i: int, value: int)
+@extern(fn: "nv_bytes_push")        pure fn _push(store: any, value: int)
+@extern(fn: "nv_bytes_push_array")  pure fn _pushAll(store: any, values: [int])
+@extern(fn: "nv_bytes_push_bytes")  pure fn _pushStore(store: any, other: any)
+@extern(fn: "nv_bytes_push_str")    pure fn _pushStr(store: any, text: str)
+@extern(fn: "nv_bytes_to_array")    pure fn _values(store: any) → [int]
+@extern(fn: "nv_bytes_slice")       pure fn _slice(store: any, start: int, end: int) → any
+@extern(fn: "nv_bytes_find")        pure fn _find(store: any, pattern: [int], start: int) → int
+@extern(fn: "nv_bytes_same")        pure fn _same(store: any, other: any) → bool
+@extern(fn: "nv_bytes_text")        pure fn _text(store: any) → str?
+@extern(fn: "nv_bytes_bits")        pure fn _bits(store: any, at: int, count: int, low: bool) → int
+@extern(fn: "nv_bytes_put_bits")    pure fn _putBits(store: any, at: int, value: int, count: int, low: bool)
+
+/**
+ * A sequence of bytes that can grow, kept a byte to a byte. Two buffers are equal when they hold
+ * the same bytes: `a.equals(b)`.
+ */
 pub class Bytes
-    var data: [int] = []
+    /** The bytes, in the runtime's keeping: an array of ints would spend a word on each. */
+    var store: any = _store()
 
     /** A buffer is the list of its bytes. */
     model → [int]
-        → data
+        → _values(store)
 
-    invariant ∀ b ∈ data: 0 ≤ b ∧ b ≤ 255
+    /** A buffer over bytes that the runtime read: a file's, a socket's, a column's. */
+    pub(pkg) static fn held(store: any) → Bytes
+        let b = Bytes()
+        b.store = store
+        → b
+
+    /** The bytes as the runtime keeps them, for what it writes. */
+    pub(pkg) fn kept() → any
+        → store
 
     /**
      * A buffer holding the given bytes.
@@ -48,24 +80,32 @@ pub class Bytes
     /** The UTF-8 bytes of a string. */
     pub static fn ofStr(s: str) → Bytes
         example Bytes.ofStr("hi").toArray() == [104, 105]
-        → Bytes.of(s.bytes())
+        let b = Bytes()
+        b.appendStr(s)
+        → b
 
     /** A buffer of count bytes, all zero. */
     pub static fn zeros(count: int) → Bytes
         requires count ≥ 0
         example Bytes.zeros(3).toArray() == [0, 0, 0]
-        → Bytes.of([0 for i in [0, count[])
+        → Bytes.held(_zeros(count))
 
     /** The number of bytes. */
     pub pure fn length → int
         ensures result == len(model)
-        → len(data)
+        → _count(store)
 
     /** True if there are no bytes. */
     pub pure fn isEmpty() → bool
         ensures model == old(model)
         ensures result == (len(model) == 0)
-        → len(data) == 0
+        → _count(store) == 0
+
+    /** True where the other buffer holds the same bytes. */
+    @since("0.2.0")
+    pub fn equals(other: Bytes) → bool
+        example Bytes.of([1, 2]).equals(Bytes.of([1, 2])) ∧ ¬Bytes.of([1]).equals(Bytes.of([2]))
+        → _same(store, other.store)
 
     /**
      * The byte at index i.
@@ -73,10 +113,10 @@ pub class Bytes
      * panics: i is outside [0, length[.
      */
     pub pure fn [](i: int) → int
-        requires 0 ≤ i ∧ i < len(data)
+        requires 0 ≤ i ∧ i < length
         ensures model == old(model)
         ensures result == model[i]
-        → data[i]
+        → _byte(store, i)
 
     /**
      * Replace the byte at index i.
@@ -84,10 +124,10 @@ pub class Bytes
      * panics: i is outside [0, length[, or value is outside [0, 255].
      */
     pub pure fn []=(i: int, value: int)
-        requires 0 ≤ i ∧ i < len(data)
+        requires 0 ≤ i ∧ i < length
         requires 0 ≤ value ∧ value ≤ 255
         ensures model == old(model).take(i) + [value] + old(model).drop(i + 1)
-        data[i] = value
+        _setByte(store, i, value)
 
     /**
      * Add one byte at the end.
@@ -97,7 +137,7 @@ pub class Bytes
     pub pure fn append(value: int)
         requires 0 ≤ value ∧ value ≤ 255
         ensures model == old(model) + [value]
-        data.push(value)
+        _push(store, value)
 
     /**
      * Add bytes at the end.
@@ -107,19 +147,15 @@ pub class Bytes
     pub pure fn appendAll(values: [int])
         requires isBytes(values)
         ensures model == old(model) + values
-        for v in values
-            invariant data == old(data) + seen
-            data.push(v)
+        _pushAll(store, values)
 
     /** Add the bytes of another buffer at the end. */
     pub fn appendBytes(other: Bytes)
-        for v in other.toArray()
-            data.push(v)
+        _pushStore(store, other.store)
 
     /** Add the UTF-8 bytes of a string at the end. */
     pub fn appendStr(s: str)
-        for v in s.bytes()
-            data.push(v)
+        _pushStr(store, s)
 
     /**
      * Add the low `width` bytes of value at the end. A negative value is
@@ -136,7 +172,7 @@ pub class Bytes
             b.toArray() == [255, 254, 2, 1]
         for k in [0, width[
             let shift = if order == ByteOrder.Big then 8 * (width - 1 - k) else 8 * k
-            data.push((value >> shift) & 255)
+            _push(store, (value >> shift) & 255)
 
     /** Add value as 2 bytes. */
     pub fn appendU16(value: int, order: ByteOrder = ByteOrder.Big)
@@ -158,12 +194,12 @@ pub class Bytes
      */
     pub fn unsigned(at: int, width: int, order: ByteOrder = ByteOrder.Big) → int
         requires 1 ≤ width ∧ width ≤ 8
-        requires 0 ≤ at ∧ at + width ≤ len(data)
+        requires 0 ≤ at ∧ at + width ≤ length
         example Bytes.of([1, 2]).unsigned(0, 2) == 258
         example Bytes.of([1, 2]).unsigned(0, 2, ByteOrder.Little) == 513
         var v = 0
         for k in [0, width[
-            let b = if order == ByteOrder.Big then data[at + k] else data[at + width - 1 - k]
+            let b = _byte(store, if order == ByteOrder.Big then at + k else at + width - 1 - k)
             v = (v << 8) | b
         → v
 
@@ -174,7 +210,7 @@ pub class Bytes
      */
     pub fn signed(at: int, width: int, order: ByteOrder = ByteOrder.Big) → int
         requires 1 ≤ width ∧ width ≤ 8
-        requires 0 ≤ at ∧ at + width ≤ len(data)
+        requires 0 ≤ at ∧ at + width ≤ length
         example Bytes.of([255, 254]).signed(0, 2) == -2
         example Bytes.of([127]).signed(0, 1) == 127
         let v = unsigned(at, width, order)
@@ -238,12 +274,7 @@ pub class Bytes
     pub fn slice(start: int, end: int) → Bytes
         example Bytes.of([1, 2, 3, 4]).slice(1, 3).toArray() == [2, 3]
         example Bytes.of([1, 2]).slice(1, 9).toArray() == [2]
-        let out = Bytes()
-        var i = if start < 0 then 0 else start
-        while i < end ∧ i < len(data)
-            out.append(data[i])
-            i += 1
-        → out
+        → Bytes.held(_slice(store, start, end))
 
     /**
      * The index of the first place at or after `start` where the pattern occurs.
@@ -254,16 +285,8 @@ pub class Bytes
     pub fn indexOf(pattern: [int], start: int = 0) → int?
         example Bytes.of([1, 13, 10, 2]).indexOf([13, 10]) == 1
         example Bytes.of([1, 2]).indexOf([3]) == nil
-        let n = len(pattern)
-        var i = if start < 0 then 0 else start
-        while i + n ≤ len(data)
-            var k = 0
-            while k < n ∧ data[i + k] == pattern[k]
-                k += 1
-            if k == n
-                → i
-            i += 1
-        → nil
+        let at = _find(store, pattern, start)
+        → if at < 0 then nil else at
 
     /** True if the pattern occurs somewhere in the buffer. */
     pub fn contains(pattern: [int]) → bool
@@ -272,18 +295,13 @@ pub class Bytes
     /** True if the buffer begins with the bytes of prefix. */
     pub fn startsWith(prefix: [int]) → bool
         example Bytes.of([137, 80, 78, 71]).startsWith([137, 80])
-        if len(prefix) > len(data)
-            → false
-        for k in [0, len(prefix)[
-            if data[k] ≠ prefix[k]
-                → false
-        → true
+        → len(prefix) ≤ _count(store) ∧ _find(_slice(store, 0, len(prefix)), prefix, 0) == 0
 
     /** A copy of the bytes as an array. */
     pub pure fn toArray() → [int]
         ensures model == old(model)
         ensures result == model
-        → data.copy()
+        → _values(store)
 
     /**
      * The bytes read as UTF-8.
@@ -292,12 +310,14 @@ pub class Bytes
      */
     pub fn toStr() → Result<str>
         example Bytes.ofStr("blåbær").toStr() == Ok("blåbær")
-        → Utf8.decode(data)
+        if let text = _text(store)
+            → Ok(text)
+        → Utf8.decode(_values(store))
 
     /** Two lower-case hexadecimal digits for each byte. */
     pub fn toHex() → str
         example Bytes.of([0, 255]).toHex() == "00ff"
-        → Hex.encode(data)
+        → Hex.encode(_values(store))
 
 /**
  * Reads a `Bytes` from the front: each call gives the next value and moves past
@@ -415,3 +435,172 @@ pub class ByteReader(source: Bytes, pub order: ByteOrder = ByteOrder.Big)
     pub fn skip(count: int)
         requires 0 ≤ count ∧ count ≤ source.length - position
         position += count
+
+/**
+ * Which bit of a byte comes first where fields are narrower than a byte. `HighFirst` takes the top
+ * bit of each byte first, and a field's first bit is its most significant: the order of JPEG, MPEG
+ * and most protocols. `LowFirst` takes the bottom bit first, and a field's first bit is its least
+ * significant: the order of DEFLATE and GIF.
+ *
+ * aka: msb, lsb, bit endianness
+ */
+@since("0.2.0")
+pub enum BitOrder
+    HighFirst, LowFirst
+
+/**
+ * Reads a buffer from the front as fields of bits.
+ *
+ *     let r = BitReader(Bytes.of([0b10110000]))
+ *     r.bits(3) → 5, r.bit() → 1, r.remaining → 4, r.align()
+ *
+ * Each read gives nil, and reads nothing, once fewer bits are left than it wants.
+ *
+ * aka: bitstream, BitInputStream, getbits
+ */
+@since("0.2.0")
+pub class BitReader(source: Bytes, pub order: BitOrder = BitOrder.HighFirst)
+    /** How many bits have been read. */
+    pub var position: int = 0
+
+    /** How many bits are left. */
+    @since("0.2.0")
+    pub fn remaining → int
+        → source.length * 8 - position
+
+    /**
+     * The next `count` bits as a number, without reading them.
+     *
+     * nil: fewer than `count` bits are left.
+     * panics: `count` is outside [0, 63].
+     */
+    @since("0.2.0")
+    pub fn peek(count: int) → int?
+        requires 0 ≤ count ∧ count ≤ 63
+        example BitReader(Bytes.of([0b10110000])).peek(4) == 11
+        if remaining < count
+            → nil
+        → _bits(source.kept(), position, count, order == BitOrder.LowFirst)
+
+    /**
+     * The next `count` bits as a number.
+     *
+     * nil: fewer than `count` bits are left; none is read.
+     * panics: `count` is outside [0, 63].
+     * aka: read, readBits, getBits
+     */
+    @since("0.2.0")
+    pub fn bits(count: int) → int?
+        requires 0 ≤ count ∧ count ≤ 63
+        example
+            let r = BitReader(Bytes.of([0b10110000, 0xff]))
+            r.bits(3) == 5 ∧ r.bits(5) == 16 ∧ r.bits(9) == nil ∧ r.bits(8) == 255
+        example BitReader(Bytes.of([0b00000101]), BitOrder.LowFirst).bits(3) == 5
+        let v = peek(count) ?? → nil
+        position += count
+        → v
+
+    /**
+     * The next bit, 0 or 1.
+     *
+     * nil: no bit is left.
+     */
+    @since("0.2.0")
+    pub fn bit() → int?
+        → bits(1)
+
+    /**
+     * Passes over `count` bits.
+     *
+     * panics: `count` is negative, or more than are left.
+     */
+    @since("0.2.0")
+    pub fn skip(count: int)
+        requires 0 ≤ count ∧ count ≤ remaining
+        position += count
+
+    /** Passes over what is left of the byte that reading stands in, so that the next bit is the first of a byte. */
+    @since("0.2.0")
+    pub fn align()
+        example
+            let r = BitReader(Bytes.of([255, 7]))
+            r.skip(3)
+            r.align()
+            r.bits(8) == 7
+        position = (position + 7) ÷ 8 * 8
+
+    /**
+     * The next `count` whole bytes, where reading stands at the first bit of a byte.
+     *
+     * nil: fewer than `count` bytes are left.
+     * panics: `count` is negative, or reading stands inside a byte: `align()` first.
+     */
+    @since("0.2.0")
+    pub fn take(count: int) → Bytes?
+        requires count ≥ 0
+        requires position % 8 == 0
+        if remaining < count * 8
+            → nil
+        let out = source.slice(position ÷ 8, position ÷ 8 + count)
+        position += count * 8
+        → out
+
+/**
+ * Builds a buffer from fields of bits.
+ *
+ *     let w = BitWriter()
+ *     w.write(5, 3)                  the low three bits of 5: 101
+ *     w.write(1, 1)
+ *     w.bytes().toArray() → [0b10110000]        the last byte is filled out with zeros
+ *
+ * aka: bitstream, BitOutputStream, putbits
+ */
+@since("0.2.0")
+pub class BitWriter(pub order: BitOrder = BitOrder.HighFirst)
+    var out: Bytes = Bytes()
+
+    /** How many bits have been written. */
+    pub var length: int = 0
+
+    /**
+     * Adds the low `count` bits of a value.
+     *
+     * panics: `count` is outside [0, 63].
+     * aka: put, writeBits, putBits
+     */
+    @since("0.2.0")
+    pub fn write(value: int, count: int)
+        requires 0 ≤ count ∧ count ≤ 63
+        example
+            let w = BitWriter(BitOrder.LowFirst)
+            w.write(5, 3)
+            w.write(0x1ff, 9)
+            w.bytes().toArray() == [0b11111101, 0b00001111]
+        _putBits(out.kept(), length, value, count, order == BitOrder.LowFirst)
+        length += count
+
+    /** Fills what is left of the last byte with zeros, so that the next bit is the first of a byte. */
+    @since("0.2.0")
+    pub fn align()
+        length = out.length * 8
+
+    /**
+     * Adds whole bytes, where writing stands at the first bit of a byte.
+     *
+     * panics: writing stands inside a byte: `align()` first.
+     */
+    @since("0.2.0")
+    pub fn append(bytes: Bytes)
+        requires length % 8 == 0
+        out.appendBytes(bytes)
+        length = out.length * 8
+
+    /** What has been written, the last byte filled out with zeros. The writer may be written to further. */
+    @since("0.2.0")
+    pub fn bytes() → Bytes
+        example
+            let w = BitWriter()
+            w.write(5, 3)
+            w.write(1, 1)
+            w.bytes().toArray() == [0b10110000]
+        → out.slice(0, out.length)

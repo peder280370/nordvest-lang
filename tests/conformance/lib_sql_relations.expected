@@ -1,0 +1,24 @@
+authors 2, books 4, chapters 5, tags 3, book_tags 6
+book 1: its chapters point at [1, 1] and back at Hunger
+1 Hunger (1890) by Knut Hamsun; ["Part one", "Part two"]; ["novel", "Norway"]
+2 Pan (1894) by Knut Hamsun; []; ["novel"]
+4 Anonymous (1900) by nobody; []; []
+3 Kristin Lavransdatter (1920) by Sigrid Undset; ["The Wreath", "The Wife", "The Cross"]; ["novel", "Norway", "medieval"]
+two books, one author: true; a chapter of Hunger
+fetched: [0, 3, 0], tags not asked for: [0, 0, 0]
+Knut Hamsun: ["Hunger (2)", "Pan (0)"]
+Sigrid Undset: ["Kristin Lavransdatter (3)"]
+updated true: 2 Pan (1894) by Sigrid Undset; ["Glahn's papers"]; ["novel", "medieval"]
+authors 2, books 4, chapters 6, tags 3, book_tags 7
+updated true: ["Pan", "Kristin Lavransdatter"]
+deleted true; authors 2, books 3, chapters 4, tags 3, book_tags 5
+an author who has books: foreign key: FOREIGN KEY constraint failed
+the same book: true, the same author: true, added as 5: true
+3 Kristin (1922) by Sigrid Undset; ["The Wreath", "The Wife", "The Cross", "Afterword"]; ["novel", "Norway", "medieval"]
+["5 Victoria (1899) by nobody; []; []"]
+undone: changed my mind (0)
+Kristin, 4 books
+idle: 0 written
+updated true: ["The Bridal Wreath", "The Mistress of Husaby", "The Cross", "Notes"]
+the rows that stayed are the rows they were: true; 4 then, 4 now
+done

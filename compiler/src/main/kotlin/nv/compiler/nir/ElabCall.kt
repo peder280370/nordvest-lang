@@ -183,7 +183,7 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
             if (name == "old" && oldSink != null && (clause == "ensures" || clause == "invariant" || clause == "assert") && args.size == 1 && lookupVar(name) == null && fns[name]?.takeIf { it in userFns } == null)
                 return oldValue(args[0].expr, e.span)
             lookupVar(name)?.let { recordUse(c.span, name, it); return callClosure(readVar(it), args, e.span) }
-            fns[name]?.takeIf { it in userFns }?.let { recordUse(c.span, name, it); return callFn(it, null, args, expected, e.span, emptyMap(), typeArgs) }
+            // Inside a type a bare name is the type's own before it is a function of the file: the nearest scope, in a program as in the library.
             val sc = cur.selfClass
             if (sc != null) {
                 val self = lookupVar("self")
@@ -191,6 +191,7 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
                     return callMethod(XLocal(self), name, args, expected, e.span, typeArgs)
                 sc.statics[name]?.firstOrNull()?.let { return callFn(it, null, args, expected, e.span, emptyMap(), typeArgs) }
             }
+            fns[name]?.takeIf { it in userFns }?.let { recordUse(c.span, name, it); return callFn(it, null, args, expected, e.span, emptyMap(), typeArgs) }
             classes[name]?.let { recordUse(c.span, name, it); return construct(it, args, expected, e.span, typeArgs) }
             vecType(name)?.let { return vecConstruct(it, args, e.span) }
             builtinCall(name, args, typeArgs, expected, e.span)?.let { return it }

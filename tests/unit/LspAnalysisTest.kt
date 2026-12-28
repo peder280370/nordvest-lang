@@ -109,6 +109,21 @@ class LspAnalysisTest {
     }
 
     @Test
+    fun `definition of a library type is in a copy of the module, which gets no diagnostics`() {
+        val text = "import std.value\n\n@derive(Value)\nclass Page(number: int)\n\nfn main()\n    print(Page(1).toValue())\n"
+        val r = session(text, request(1, "textDocument/definition", 2, 9))
+        val found = parseJson(r[1]!!).asMap()!!
+        val copy = java.io.File(java.net.URI(found["uri"] as String))
+        assertTrue(copy.path.endsWith("std/value.nv") && copy.isFile && !copy.canWrite(), copy.path)
+        val start = found["range"].asMap()!!["start"].asMap()!!
+        val line = copy.readText().split('\n')[(start["line"] as Number).toInt()]
+        assertTrue(line.substring((start["character"] as Number).toInt()).startsWith("Value"), line)
+        notifications.clear()
+        session(copy.readText(), uri = found["uri"] as String)
+        assertTrue(notifications.isNotEmpty() && notifications.all { it.contains("\"diagnostics\":[]") }, notifications.toString())
+    }
+
+    @Test
     fun `definition of a local is its let, of a parameter its declaration, of a constructor its class`() {
         val r = session(program, request(1, "textDocument/definition", 12, 10), request(2, "textDocument/definition", 1, 6),
             request(3, "textDocument/definition", 11, 13))

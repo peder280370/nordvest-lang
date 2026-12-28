@@ -1,0 +1,13 @@
+3 books; a second Hunger: unique: UNIQUE constraint failed: books.title, books.author
+loan 1
+refused (check)
+loan 2
+refused: no book is called Sult
+loan 3
+3 loans
+1890 Hunger: 0 left
+1920 Kristin Lavransdatter: 0 left
+Astrid has Kristin Lavransdatter
+Bjørn has Hunger
+x'); delete from loans; -- has Hunger
+done

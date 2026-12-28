@@ -1,0 +1,9 @@
+mode: wal
+inserted: 100
+transactions: 40
+rows: 100, totals: [20, 20, 20, 20]
+again: 100
+read only: attempt to write a readonly database (8)
+missing: true
+not a database: true
+done

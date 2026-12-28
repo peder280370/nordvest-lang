@@ -68,9 +68,9 @@ sealed class IOError
 @extern(fn: "nv_file_read_line")   pub fn fileReadLine(file: str) → str?
 /** Read everything that is left. */
 @extern(fn: "nv_file_read_all")    pub fn fileReadAll(file: str) → str
-@extern(fn: "nv_file_read_bytes")  fn _fileReadBytes(file: str, count: int) → [int]?
+@extern(fn: "nv_file_read_bytes")  fn _fileReadBytes(file: str, count: int) → any?
 @extern(fn: "nv_file_read_text")   fn _fileReadText(file: str, count: int) → str?
-@extern(fn: "nv_file_write_bytes") fn _fileWriteBytes(file: str, values: [int]) → bool
+@extern(fn: "nv_file_write_bytes") fn _fileWriteBytes(file: str, values: any) → bool
 /** True if the path exists. */
 @extern(fn: "nv_file_exists")      pub fn fileExists(path: str) → bool
 
@@ -153,7 +153,7 @@ pub class File(handle: str, pub path: str)
     @since("0.2.0")
     pub fn readBytes(count: int) → Bytes?
         requires count ≥ 1
-        → _fileReadBytes(handle, count) ?▷ Bytes.of(_)
+        → _fileReadBytes(handle, count) ?▷ Bytes.held(_)
 
     /**
      * The rest of the file in pieces of `size` bytes, the last one shorter, each read when it is asked for.
@@ -173,7 +173,7 @@ pub class File(handle: str, pub path: str)
     /** Write bytes. False if the file is closed or the write fails. */
     @since("0.2.0")
     pub fn writeBytes(bytes: Bytes) → bool
-        → _fileWriteBytes(handle, bytes.toArray())
+        → _fileWriteBytes(handle, bytes.kept())
 
     /** Write a string. Nothing is reported if the file is closed or the write fails. */
     pub fn write(s: str)

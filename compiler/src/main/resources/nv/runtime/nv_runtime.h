@@ -49,6 +49,8 @@ typedef struct NvHeader { int64_t rc; const NvType *type; } NvHeader;
 typedef struct NvObj     { NvHeader h; nv_word fields[]; } NvObj;
 typedef struct NvStr     { NvHeader h; int64_t len; char data[]; } NvStr;
 typedef struct NvArray   { NvHeader h; int64_t len; int64_t cap; nv_word *data; const NvDesc *elem; } NvArray;
+/* Bytes, one to a byte: what a Bytes of std.bytes keeps. The bytes are in memory of their own, which holds no reference. */
+typedef struct NvBytes   { NvHeader h; int64_t len; int64_t cap; unsigned char *data; } NvBytes;
 typedef struct NvBox     { NvHeader h; nv_word value; const NvDesc *desc; } NvBox;
 typedef struct NvResult  { NvHeader h; int64_t is_err; nv_word value; const NvDesc *desc; } NvResult;
 typedef struct NvTuple   { NvHeader h; int64_t n; const NvDesc **descs; nv_word items[]; } NvTuple;
@@ -81,6 +83,9 @@ NvObj  *nv_clone(const NvObj *src);                 /* value copy; nested struct
 
 /* ── panic ──────────────────────────────────────────────────────────────── */
 _Noreturn void nv_panic(NvStr *msg);
+NvBytes *nv_bytes_new(void);
+NvBytes *nv_bytes_from(const void *data, int64_t n);
+void     nv_bytes_add(NvBytes *b, const void *data, int64_t n);
 _Noreturn void nv_panic_c(const char *msg);
 
 /* A call in progress, as the compiled program records it (LlvmEmitter.beginTrace): the frame of

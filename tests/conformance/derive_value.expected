@@ -1,0 +1,10 @@
+{"name":"a.pdf","pages":3,"tags":[{"label":"x"},{"label":"y"}],"note":null,"sizes":{"a4":2},"id":7,"best":{"label":"z"},"ratio":1.0,"open":false,"kind":"pdf"}
+true
+b.pdf, 1 pages, ratio 1.0, id 0
+'pages' is missing
+'pages' is str, where a whole number was expected
+b.pdf, 1 pages, ratio 2.0, id 9
+expected a map with 'name', found int
+1 2
+Str(s: "12.05")
+5

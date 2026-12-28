@@ -154,6 +154,11 @@ pub struct Point(pub x: int, pub y: int)
 
 pub record Pair(pub left: str, pub right: int)
 
+/** A type that is a Value and back: the two methods are written by the compiler, on both sides of a compiled package. */
+@derive(Value)
+pub class Label(pub text: str, pub weight: int)
+    pub var seen: int? = nil
+
 /** A box of one value. */
 pub class Box<T>(pub item: T)
     var opened: int = 0

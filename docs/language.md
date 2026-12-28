@@ -604,6 +604,14 @@ Nested braces inside the interpolated expression are matched by the lexer's inte
 
 ## 5. Statements
 
+**A literal as a query.** Where the type `Sql` of `std.sql` is wanted (a parameter, a variable declared with it, a returned value), a string literal is not a `str`: its text is SQL, each `{expr}` is a place in it, and the value is bound to the place and never written into the text. A raw string is a query without places. A value is an `int`, `float`, `bool`, `str`, `Bytes`, `Value` or nil (anything else is the error `sql-value`, and a place takes no format); an `Sql` in a place is put in as a part of the query. A `str` where an `Sql` is wanted is the error `sql-text`, so text that was put together elsewhere cannot be a query ([ADR-014](decisions/ADR-014-sql.md)).
+
+```
+db.query("select * from docs where owner = {who} and pages > {n}")    // select * from docs where owner = ? and pages > ?
+let mine: Sql = "owner = {who}"
+db.query("select * from {Sql.name(table)} where {mine}")
+```
+
 ### 5.1 Variable Declarations
 
 ```
@@ -1041,6 +1049,8 @@ See §15 for full concurrency documentation.
 ---
 
 ## 7. Classes and Objects
+
+Inside a class, struct or record a bare name is the type's own method, field or property where it has one of that name, and only then a function of the file or of a file it imports.
 
 ### 7.1 Primary Constructors
 
@@ -1897,6 +1907,7 @@ The annotations are those of this chapter and of chapter 14. A program cannot de
 | `Compare` | `compareTo()` based on field order |
 | `Copy` | `.copy(field: val)` method for shallow-copy-with-override |
 | `All` | All five of the above |
+| `Value` | `toValue() → Value` and `static fromValue(v: Value) → Result<T, str>`: the type as a `Value` of `std.value` and back |
 
 ```
 @derive(All)
@@ -1907,6 +1918,17 @@ let p2 = p1.copy(y: 9.0)    // Point(x: 1.0, y: 9.0)
 
 @derive(Show, Eq, Hash)
 class Color(pub r: int, pub g: int, pub b: int)
+```
+
+`@derive(Value)` is for a class, struct or record that is not generic. `toValue()` gives a map from the name of each field to what it holds, and `fromValue` the object such a map describes, or the reason it describes none. A field is an `int`, `float`, `bool` or `str`, a `Value`, a type that has the two methods itself, an array or a map from `str` of those, or any of them with `?`; another type is the error `derive-value`. The fields are those of the constructor and of the body. Reading wants every field of the constructor that is not nullable; a `var` of the body keeps what its initialiser gave where the map does not name it. A type that writes one of the two methods itself keeps its own. A class is also given `field(name: str) → any?`, which is what the field of that name holds (nil for no such field, and for one that holds nil), and `setField(name: str, to: any) → bool`, which sets a `var` of its body by name from a value of its type (false for another name or another type), and is a `Fielded` of `std.value`: that is how a library reaches what an object holds and gives it what it read for it. A field of the body that is `weak` or `unowned` is a reference to what the object belongs to: it is in neither `toValue` nor `fromValue`, and can be set. `Json`, a row of `std.sql` (`Mapped`) and a template read and write a `Value`, so the one derivation serves each.
+
+```
+@derive(Value)
+class Doc(var name: str, var pageCount: int)
+    var id: int? = nil
+
+Doc("a.pdf", 3).toValue().toJson()          // {"name":"a.pdf","pageCount":3,"id":null}
+Doc.fromValue(Map(["name": Str("b.pdf")]))  // Err("'pageCount' is missing")
 ```
 
 ### 17.2 @builder

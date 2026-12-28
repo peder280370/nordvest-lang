@@ -1,0 +1,52 @@
+// @derive(Value): a type as a Value of std.value and back, written from its fields.
+
+@derive(Value)
+class Tag(var label: str)
+
+@derive(Value)
+class Doc(var name: str, var pages: int, var tags: [Tag], var note: str?, var sizes: [str: int])
+    var id: int? = nil
+    var best: Tag? = nil
+    var ratio: float = 1.0
+    var open: bool = false
+    let kind: str = "pdf"
+
+@derive(Value)
+struct Point(x: int, y: int)
+
+// A type that writes one of the two itself keeps its own.
+@derive(Value)
+record Money(cents: int)
+    pub fn toValue() → Value
+        → Str("{cents ÷ 100}.{(cents % 100).toString().padLeft(2, "0")}")
+
+fn tried(v: Value) → str
+    match Doc.fromValue(v)
+        Ok(d): → "{d.name}, {d.pages} pages, ratio {d.ratio}, id {d.id ?? 0}"
+        Err(why): → why
+
+fn main()
+    let d = Doc("a.pdf", 3, [Tag("x"), Tag("y")], nil, ["a4": 2])
+    d.id = 7
+    d.best = Tag("z")
+    let v = d.toValue()
+    println(v.toJson())
+    match Doc.fromValue(v)
+        Ok(back): println(back.toValue() == v)
+        Err(why): println(why)
+
+    // What must be there, and what need not: a field with `?`, and a field of the body.
+    let least = Map(["name": Str("b.pdf"), "pages": Int(1), "tags": List([]), "sizes": Map([:])])
+    println(tried(least))
+    println(tried(Map(["name": Str("b.pdf")])))
+    println(tried(least.merged(Map(["pages": Str("many")]))))
+    println(tried(least.merged(Map(["ratio": Int(2), "id": Int(9), "kind": Str("ignored")]))))
+    println(tried(Int(3)))
+
+    match Point.fromValue(Point(1, 2).toValue())
+        Ok(p): println("{p.x} {p.y}")
+        Err(why): println(why)
+    println(Money(1205).toValue())
+    match Money.fromValue(Map(["cents": Int(5)]))
+        Ok(m): println(m.cents)
+        Err(why): println(why)

@@ -1,0 +1,122 @@
+// std.sql over SQLite in memory: queries whose values are bound, rows, errors by kind,
+// transactions, what a connection refuses, and migrations.
+
+import std.bytes
+import std.sql
+import std.sql.sqlite
+import std.time
+
+fn show(what: str, r: Result<int, SqlError>)
+    match r
+        Ok(n): println("{what}: {n}")
+        Err(e): println("{what}: failed: {e.message()}")
+
+fn kind(e: SqlError) → str
+    match e
+        BadQuery(reason, sql): → "BadQuery"
+        Violation(rule, reason): → "Violation({rule})"
+        Locked(reason): → "Locked"
+        TooSlow(reason): → "TooSlow"
+        NotOpen(what): → "NotOpen({what})"
+        BadRow(reason): → "BadRow"
+        Failed(code, reason): → "Failed"
+
+fn refused(what: str, r: Result<int, SqlError>)
+    match r
+        Ok(n): println("{what}: ran")
+        Err(e): println("{what}: {kind(e)}")
+
+fn moved(tx: Transaction, from: str, to: str, amount: int) → Result<int, SqlError>
+    tx.run("update accounts set balance = balance - {amount} where name = {from}")?
+    tx.run("update accounts set balance = balance + {amount} where name = {to}")?
+    let left = (tx.first("select balance from accounts where name = {from}")? ?? → Err(BadRow("no account {from}"))).int("balance")?
+    if left < 0
+        → Err(BadRow("{from} has not got {amount}"))
+    → Ok(left)
+
+fn balances(db: Database) → Result<str, SqlError>
+    let rows = db.query("select name, balance from accounts order by name")?
+    var parts: [str] = []
+    for row in rows
+        parts.push("{row.text("name")?}={row.int("balance")?}")
+    → Ok(parts.join(" "))
+
+fn partly(tx: Transaction) → Result<int, SqlError>
+    tx.run("update accounts set balance = 1 where name = 'ada'")?
+    let inner = tx.transaction(t → moved(t, "bob", "ada", 1000))
+    println("inner undone: {inner.isErr()}")
+    → Ok(1)
+
+fn run() → Result<bool, SqlError>
+    let db = Database.open(Sqlite.memory())?
+    db.script("create table docs (id integer primary key, name text not null unique, pages integer, ratio real, open integer, body blob, title text)")?
+
+    // Values are bound to their places, whatever they hold.
+    let name = "a'; drop table docs; --"
+    let first = db.insert("insert into docs (name, pages, ratio, open, body) values ({name}, {3}, {0.5}, {true}, {Bytes.of([1, 2, 255])})")?
+    let title: str? = nil
+    let second = db.insert("insert into docs (name, pages, title) values ({"b.pdf"}, {12}, {title})")?
+    println("keys {first} {second}")
+    let row = (db.first("select * from docs where name = {name}")?)!
+    println("{row.text("name")?} | {row.int("pages")?} | {row.float("ratio")?} | {row.bool("open")?} | {(row.bytes("body")?).toArray()} | {row.optText("title")? ?? "no title"}")
+    println(row.columns.join(","))
+
+    // A part of a query is an Sql; a name and a list are made, never pasted.
+    let wanted: Sql = "pages > {2}"
+    let rows = db.query("select {Sql.name("name")} from {Sql.name("docs")} where {wanted} and id in ({Sql.ints([first, second, 99])}) order by id desc")?
+    println([r.text("name")? for r in rows])
+    println(Sql.joined([wanted, "id < {9}"], " and ").text())
+
+    // What a row is asked for must be what it holds.
+    match row.int("name")
+        Ok(n): println("?")
+        Err(e): println(e.message())
+    match row.text("nothing")
+        Ok(s): println("?")
+        Err(e): println(e.message())
+
+    // Errors by kind.
+    refused("the same name again", db.run("insert into docs (name) values ({"b.pdf"})"))
+    refused("no name", db.run("insert into docs (pages) values (1)"))
+    refused("not SQL", db.run("selekt 1"))
+    refused("two statements", db.run("delete from docs where id = 99; drop table docs"))
+    refused("a string in double quotes", db.run(Sql.trusted("update docs set title = \"x\"")))
+    refused("attach", db.run("attach database 'other.db' as other"))
+    println("a value in a script: {db.script("select {1}").isErr()}")
+    show("docs still there", db.run("update docs set pages = pages + 1"))
+
+    // Many rows, one at a time.
+    let seen = db.each("select pages from docs order by id", r → (r.int("pages") ?? 0) > 100)?
+    println("visited {seen}")
+
+    // Transactions: all of it, or none.
+    db.script("create table accounts (name text primary key, balance integer not null); insert into accounts values ('ada', 100), ('bob', 20)")?
+    show("moved 30, ada has", db.transaction(tx → moved(tx, "ada", "bob", 30)))
+    println(balances(db)?)
+    show("moved 500", db.transaction(tx → moved(tx, "ada", "bob", 500)))
+    println(balances(db)?)
+    show("a part undone, the rest kept", db.transaction(tx → partly(tx)))
+    println(balances(db)?)
+
+    // A statement that runs too long is stopped.
+    db.close()
+    let slow = Database.open(Sqlite.memory())?
+    slow.close()
+    refused("closed", slow.run("select 1"))
+    let timed = Database(Sqlite.memory(), 1, 100)
+    timed.timeLimit = Duration.millis(50)
+    refused("endless", timed.run("with recursive n(i) as (select 1 union all select i + 1 from n) select count(*) from n"))
+    show("and the connection is still good", timed.run("select 1"))
+
+    // Migrations: each step once.
+    let steps: [Sql] = ["create table notes (id integer primary key, text text)", "alter table notes add column at text"]
+    let longer: [Sql] = ["create table notes (id integer primary key, text text)", "alter table notes add column at text", "create index notes_at on notes (at)"]
+    println("steps run: {timed.migrate(steps)?}")
+    println("steps run: {timed.migrate(longer)?}")
+    println("steps run: {timed.migrate(steps)?}")
+    → Ok(true)
+
+fn main()
+    match run()
+        Ok(done): println("done")
+        Err(e): println("failed: {e.message()}")

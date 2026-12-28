@@ -102,6 +102,7 @@ object ErrorCodes {
     /** The code of an error that was raised with only [message]. */
     fun of(message: String): String = byMessage.firstOrNull { it.first.containsMatchIn(message) }?.second ?: OTHER
 
+    private const val SQL_HEAD = "import std.sql\nimport std.sql.sqlite\n\nfn named(db: Database, name: str) → Result<[Row], SqlError>\n"
     private fun main(vararg lines: String) = "fn main()\n" + lines.joinToString("\n") { "    $it" } + "\n"
 
     val explanations: List<Explanation> = listOf(
@@ -227,6 +228,18 @@ object ErrorCodes {
             "fn f(a: int) → int\n    → a\n" + main("print(f(1, a: 2))"), "fn f(a: int) → int\n    → a\n" + main("print(f(a: 2))")),
         Explanation("not-pure", "A `pure fn` has no effect outside what it is given: it does not print or read, use a global that can change, start tasks, or call a function that is not declared `pure`. It may change objects it made or was passed.",
             "pure fn f(x: int) → int\n    print(x)\n    → x\n" + main("print(f(1))"), "pure fn f(x: int) → int\n    → x\n" + main("print(f(1))")),
+        Explanation("sql-text", "A query is an `Sql` of std.sql, and a `str` was given: text that was put together somewhere else, with its values already part of it. That is how what a stranger typed becomes SQL (injection), so it does not compile. Write the query as a string literal where the `Sql` is wanted: each `{value}` in it is then a place, and the value is bound to the place and never written into the text. A part of a query that is kept in a variable is given the type, `let part: Sql = \"owner = {who}\"`, and is put into another query as `{part}`. `Sql.name(table)` is a name known only as the program runs, and `Sql.trusted(text)` is for text the program itself vouches for.",
+            "$SQL_HEAD    let text = \"select * from docs where name = '\" + name + \"'\"\n    → db.query(text)\n" + main("print(1)"),
+            "$SQL_HEAD    → db.query(\"select * from docs where name = {name}\")\n" + main("print(1)")),
+        Explanation("sql-value", "A `{value}` in a query is bound to its place, and only an int, float, bool, str, `Bytes`, `Value` or nil can be bound; an `Sql` in a place is a part of the query. Anything else (an array, an object, a char) has no one form in a database: bind a field of it, or its text. A place takes no format either (`{x:.2}`), since nothing is written into the text.",
+            "$SQL_HEAD    → db.query(\"select * from docs where name in ({[name]})\")\n" + main("print(1)"),
+            "$SQL_HEAD    → db.query(\"select * from docs where name in ({Sql.texts([name])})\")\n" + main("print(1)")),
+        Explanation("untestable-type", "`x is [T]` and `x as? [T]` on a value of type `any` have no answer: an array or a map does not say, as the program runs, what its elements are. Ask for the array itself with `Fields.items(x)` of std.value, which gives `[any]?` (nil where it is no array of objects or strings), and then ask each element.",
+            "fn count(x: any) → int\n    if x is [str]\n        → 1\n    → 0\n" + main("print(count(1))"),
+            "fn count(x: any) → int\n    → len(Fields.items(x) ?? [])\n" + main("print(count(1))")),
+        Explanation("derive-value", "`@derive(Value)` writes `toValue` and `fromValue` for a type from its fields, and one of them has a type it has no form for, or the type is generic. A field is an int, float, bool or str, a `Value`, a type that has the two methods itself, an array or a map from str of those, or any of them with `?`. Write the two methods in the type by hand, and the derivation leaves them alone. A `weak` or `unowned` field of the body is no part of the value, whatever its type: it is a reference back, and a class's derived `setField(name, to)` sets it.",
+            "@derive(Value)\nclass Reading(at: (int, int))\n" + main("print(1)"),
+            "@derive(Value)\nclass Reading(x: int, y: int)\n" + main("print(Reading(1, 2).toValue().toJson())")),
         Explanation("gpu", "`gpu` after the collection of a comprehension or of ∑, ∏, ∀ and ∃ computes the elements or terms on the graphics processor, and on every core of a machine without one. It ranges over one interval of whole numbers, or two in a comprehension, and gives a `Buffer<f32>`, `Buffer<i32>` or `Buffer<f32x4>`. The body is a kernel: it computes with int, float, bool, f64x2 and f64x4, uses `if` and loops, calls functions that do the same, and reads Buffers and plain values from outside. It cannot use strings, arrays, objects, lambdas or recursion, and it changes nothing outside itself. Inside it a `float` has 32 bits. An array becomes a Buffer with `Buffer.from(xs)`.",
             main("let xs = [1.0, 2.0, 3.0]", "let ys = [xs[i] * 2.0 for i in [0, 3[ gpu]", "print(ys)"), main("let xs = Buffer.from([1.0, 2.0, 3.0])", "let ys = [xs[i] * 2.0 for i in [0, 3[ gpu]", "print(ys)")),
         Explanation("hole", "From `nv check`: a note, not an error. `todo()` stands where code is still to be written. It takes whatever type its place needs, so everything around it is checked, and the note says which type that is. Reaching it when the program runs is a panic, `not implemented`; `todo(\"why\")` adds the text."),

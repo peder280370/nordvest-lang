@@ -14,7 +14,7 @@ Nordvest is statically typed, indentation-based and compiled to native code thro
 
 ## Highlights
 
-- **Mathematical notation is syntax.** Quantifiers, sums and products, `∈`, `∧ ∨ ¬ ⇒`, intervals such as `[a, b[`, `^` for powers, `π` and `∞`. Every symbol has an ASCII spelling (`forall`, `sum`, `in`, `->`), and `nv fmt` turns it into the symbol.
+- **Mathematical notation is syntax.** Quantifiers, sums and products, `∈`, `∧ ∨ ¬ ⇒`, intervals such as `[a, b[`, `^` for powers, `π` and `∞`. Every symbol has an ASCII spelling (`forall`, `sum`, `in`, `->`), and `nv fmt` turns it into the symbol. The [IntelliJ plugin](ide/nv-intellij/README.md) and the [Visual Studio Code extension](ide/nv-vscode/README.md) write the symbols as you type: `->` becomes `→`, and `\forall` becomes `∀`.
 - **Mistakes ruled out by the types.** No null dereference (`T?`, `?.`, `??`, `if let`, `guard let`), exhaustive `match` over sealed classes, and errors as values: a `Result` that is dropped is a compile error.
 - **Contracts, claims and proofs.** `requires`, `ensures` and `invariant` are checked while the program runs. A `∀` over `arbitrary<T>()` is a property test with shrinking. `nv prove` hands the contracts of pure functions to Lean 4.
 - **The graphics processor is one word.** `[escape(x, y) for y ∈ [0, h[ for x ∈ [0, w[ gpu]` runs the expression as a kernel: through Metal on macOS, 22 times faster than C on ten cores for a Mandelbrot picture, and on all cores of any other system, with the same answer.

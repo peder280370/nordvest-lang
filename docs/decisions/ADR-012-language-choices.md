@@ -109,6 +109,18 @@ there was one table for the program: the function declared last took every call 
 two files that each had `make()` ran one of them from both, without an error. Left as it was:
 the library's modules still share their names first come, first served.
 
+## Inside a type, its own names first
+
+Inside a class, struct or record a bare `name(…)` is the type's method, field or property of that
+name where it has one, and only then a function of the file or of what it imports: the nearest
+scope, as in Kotlin, Swift, Java and C#. Before, that was so in the library's files alone; in a
+program a function of the file took the call from the method, so the same file meant one thing as
+a module of the library and another as a program (std.sql met it twice, under `nv test --std`),
+and a function added at the top of a file could quietly take the calls inside a class below it.
+Declined: an error wherever both exist, which would let a function in an imported file break a
+class that never meant it. A method that means the function of the same name calls it by its
+module, or one of the two is renamed.
+
 ## Top-level lets are set in the order they read each other
 
 A `let` or `var` at the top level is set after the ones its initialiser reads, directly or through the functions it reaches, and among those that are ready in the order written. This is Go's rule for package variables. Functions and types are already used above their declarations, so a rule by position would make values the one thing whose place in the file matters; and before this a `let` that read one declared below it got an empty array or a zero with no error, which is how a table in `std.html` came to be empty.

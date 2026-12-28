@@ -1,0 +1,30 @@
+keys 1 2
+a'; drop table docs; -- | 3 | 0.5 | true | [1, 2, 255] | no title
+id,name,pages,ratio,open,body,title
+["b.pdf", "a'; drop table docs; --"]
+pages > ? and id < ?
+the column 'name' holds text, where a whole number was asked for
+the row has no column 'nothing': it has id, name, pages, ratio, open, body, title
+the same name again: Violation(unique)
+no name: Violation(not null)
+not SQL: BadQuery
+two statements: BadQuery
+a string in double quotes: BadQuery
+attach: BadQuery
+a value in a script: true
+docs still there: 2
+visited 1
+moved 30, ada has: 70
+ada=70 bob=50
+moved 500: failed: ada has not got 500
+ada=70 bob=50
+inner undone: true
+a part undone, the rest kept: 1
+ada=1 bob=50
+closed: NotOpen(the database)
+endless: TooSlow
+and the connection is still good: 0
+steps run: 2
+steps run: 1
+steps run: 0
+done

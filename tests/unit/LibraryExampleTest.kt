@@ -16,14 +16,14 @@ import java.io.File
  */
 class LibraryExampleTest : NvCompilerTestBase() {
 
-    private fun source(module: String): String = File(projectDir(), "stdlib/std/$module.nv").readText()
+    private fun source(module: String): String = File(projectDir(), "stdlib/std/${module.replace('.', '/')}.nv").readText()
 
     private fun hasExamples(src: String) = Regex("(?m)^[ \\t]+example\\b").containsMatchIn(src)
 
     @TestFactory fun `the examples of every library module hold`(): List<DynamicTest> =
         Elaborator.STD_MODULES.filter { hasExamples(source(it)) }.map { m ->
             DynamicTest.dynamicTest("std.$m") {
-                val result = Compiler.compile(source(m), "stdlib/std/$m.nv", testMode = true)
+                val result = Compiler.compile(source(m), "stdlib/std/${m.replace('.', '/')}.nv", testMode = true)
                 assertTrue(result is CompileResult.IrSuccess, "std.$m: " + (result as? CompileResult.Failure)?.errors?.map { it.message })
                 assumeTrue(clangAvailable(), "clang not available")
                 val out = runProgram((result as CompileResult.IrSuccess).llvmIr)

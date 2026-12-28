@@ -1,0 +1,222 @@
+/**
+ * SQLite: a database in one file, or in memory, as a driver of std.sql.
+ *
+ *     a file                Database.open(Sqlite.file("app.db"))?           made if it is not there
+ *     only to read          Database.open(Sqlite.file("app.db", readOnly: true))?
+ *     in memory             Database.open(Sqlite.memory())?                 gone when it is closed
+ *
+ * Everything else is `Database` of std.sql. The SQL is SQLite's: `integer primary key` is the key
+ * the database gives, a bool is kept as 1 or 0, and FTS5 is there for searching text.
+ *
+ * The library (SQLite, in the public domain) travels with the compiler and is built the first time a
+ * program that opens a database is linked; no other program carries it.
+ *
+ * What a connection refuses, whoever wrote the SQL:
+ *
+ *     a second statement in one query      `…; drop table docs` after a statement is an error, not a second run
+ *     a string in double quotes            "x" is a name and never a text, so a slip is an error
+ *     ATTACH                               another file is not opened from SQL, unless `attach: true`
+ *     an extension                         none is loaded: the code for it is not in the library
+ *     the schema's own tables              `sqlite_master` is not written, nor is a function trusted that a schema names
+ *
+ * Foreign keys are held. A file is made for its owner alone (rw-------), and is kept in write-ahead
+ * mode, so readers do not wait for a writer. One writer writes at a time: another waits as long
+ * as `busy` (5 seconds unless said) and then fails with `Locked`. A transaction takes the write lock
+ * as it begins, so that two cannot each wait for the other. The file is not encrypted.
+ *
+ * A database in memory is one connection's own, so it is opened with one connection whatever was asked.
+ */
+module std.sql.sqlite
+
+import std.bytes
+import std.sql
+import std.time
+
+@extern(fn: "nv_sqlite_error")        fn _error() → int
+@extern(fn: "nv_sqlite_error_text")   fn _errorText() → str
+@extern(fn: "nv_sqlite_version")      fn _version() → str
+@extern(fn: "nv_sqlite_open")         fn _open(path: str, flags: int, busyMs: int) → str?
+@extern(fn: "nv_sqlite_close")        fn _close(db: str)
+@extern(fn: "nv_sqlite_set_limit")    fn _setLimit(db: str, ms: int)
+@extern(fn: "nv_sqlite_script")       fn _script(db: str, sql: str) → bool
+@extern(fn: "nv_sqlite_prepare")      fn _prepare(db: str, sql: str) → str?
+@extern(fn: "nv_sqlite_finalize")     fn _finalize(statement: str)
+@extern(fn: "nv_sqlite_reset")        fn _reset(statement: str)
+@extern(fn: "nv_sqlite_places")       fn _places(statement: str) → int
+@extern(fn: "nv_sqlite_bind_null")    fn _bindNull(statement: str, place: int) → bool
+@extern(fn: "nv_sqlite_bind_int")     fn _bindInt(statement: str, place: int, v: int) → bool
+@extern(fn: "nv_sqlite_bind_float")   fn _bindFloat(statement: str, place: int, v: float) → bool
+@extern(fn: "nv_sqlite_bind_text")    fn _bindText(statement: str, place: int, v: str) → bool
+@extern(fn: "nv_sqlite_bind_blob")    fn _bindBlob(statement: str, place: int, v: any) → bool
+@extern(fn: "nv_sqlite_step")         fn _step(statement: str) → int
+@extern(fn: "nv_sqlite_columns")      fn _columns(statement: str) → int
+@extern(fn: "nv_sqlite_column_name")  fn _columnName(statement: str, column: int) → str
+@extern(fn: "nv_sqlite_column_type")  fn _columnType(statement: str, column: int) → str
+@extern(fn: "nv_sqlite_column_kind")  fn _columnKind(statement: str, column: int) → int
+@extern(fn: "nv_sqlite_column_int")   fn _columnInt(statement: str, column: int) → int
+@extern(fn: "nv_sqlite_column_float") fn _columnFloat(statement: str, column: int) → float
+@extern(fn: "nv_sqlite_column_text")  fn _columnText(statement: str, column: int) → str
+@extern(fn: "nv_sqlite_column_blob")  fn _columnBlob(statement: str, column: int) → any
+@extern(fn: "nv_sqlite_changes")      fn _changes(db: str) → int
+@extern(fn: "nv_sqlite_last_id")      fn _lastId(db: str) → int
+
+/** The rule a constraint failure names, from SQLite's number for it. */
+fn ruleOf(code: int) → str
+    match code
+        2067: → "unique"
+        1555 | 2579: → "primary key"
+        787 | 1811: → "foreign key"
+        1299: → "not null"
+        275: → "check"
+        _: → "constraint"
+
+/** The failure of the call this task just made, as an SqlError. `sql` is the statement, where there was one. */
+fn failure(sql: str) → SqlError
+    let code = _error()
+    let reason = _errorText()
+    match code % 256
+        19: → Violation(ruleOf(code), reason)
+        5 | 6: → Locked("the database is in use by another connection: {reason}")
+        9: → TooSlow(reason)
+        1: → BadQuery(reason, sql)
+        21: → if reason.endsWith("is closed") then NotOpen(reason.removeSuffix(" is closed")) else BadQuery(reason, sql)
+        _: → Failed(code, reason)
+
+/** A statement of SQLite. */
+class SqliteStatement(handle: str, sql: str) : SqlStatement
+    fn bindOne(place: int, v: SqlValue) → bool
+        match v
+            SqlNull: → _bindNull(handle, place)
+            SqlInt(n): → _bindInt(handle, place, n)
+            SqlFloat(x): → _bindFloat(handle, place, x)
+            SqlText(s): → _bindText(handle, place, s)
+            SqlBlob(bytes): → _bindBlob(handle, place, bytes.kept())
+
+    fn bind(values: [SqlValue]) → Result<bool, SqlError>
+        _reset(handle)
+        let places = _places(handle)
+        if places ≠ len(values)
+            → Err(BadQuery("the statement has {places} places and was given {len(values)} values", sql))
+        for (i, v) in values.enumerate()
+            if ¬bindOne(i + 1, v)
+                → Err(failure(sql))
+        → Ok(true)
+
+    fn columns() → [str]
+        → [_columnName(handle, i) for i in [0, _columns(handle)[]
+
+    fn types() → [str]
+        → [_columnType(handle, i).lower() for i in [0, _columns(handle)[]
+
+    fn cell(i: int) → SqlValue
+        match _columnKind(handle, i)
+            1: → SqlInt(_columnInt(handle, i))
+            2: → SqlFloat(_columnFloat(handle, i))
+            3: → SqlText(_columnText(handle, i))
+            4: → SqlBlob(Bytes.held(_columnBlob(handle, i)))
+            _: → SqlNull
+
+    fn step() → Result<[SqlValue]?, SqlError>
+        match _step(handle)
+            1: → Ok([cell(i) for i in [0, _columns(handle)[])
+            0: → Ok(nil)
+            _: → Err(failure(sql))
+
+    fn reset()
+        _reset(handle)
+
+    fn close()
+        _finalize(handle)
+
+/** A connection to a database of SQLite. */
+class SqliteConnection(handle: str) : SqlConnection
+    fn prepare(sql: str) → Result<SqlStatement, SqlError>
+        let statement = _prepare(handle, sql) ?? → Err(failure(sql))
+        → Ok(SqliteStatement(statement, sql))
+
+    fn script(sql: str) → Result<bool, SqlError>
+        → if _script(handle, sql) then Ok(true) else Err(failure(sql))
+
+    fn begin() → Result<bool, SqlError>
+        → script("begin immediate")
+
+    fn commit() → Result<bool, SqlError>
+        → script("commit")
+
+    fn rollback() → Result<bool, SqlError>
+        → script("rollback")
+
+    fn changes() → int
+        → _changes(handle)
+
+    fn lastId() → int
+        → _lastId(handle)
+
+    fn timeLimit(ms: int)
+        _setLimit(handle, ms)
+
+    fn close()
+        _close(handle)
+
+/**
+ * A database of SQLite, as `Database.open` takes it: `Sqlite.file(path)` or `Sqlite.memory()`.
+ *
+ * aka: SQLite, Sqlite3, SqliteDriver
+ */
+@since("0.2.0")
+pub class Sqlite(path: str, flags: int, busyMs: int) : SqlDriver
+    /**
+     * The database in a file. It is made if it is not there, unless `create` is false or it is
+     * opened `readOnly`. `busy` is how long a statement waits for another connection that is writing
+     * (5 seconds unless said). `attach` lets SQL open other files with ATTACH, which is otherwise refused.
+     *
+     * Nothing is opened here: `Database.open` does that, and gives the Err where the file cannot be.
+     *
+     * aka: open, connect
+     */
+    @since("0.2.0")
+    pub static fn file(path: str, readOnly: bool = false, create: bool = true, busy: Duration? = nil, attach: bool = false) → Sqlite
+        requires path ≠ "" ∧ path ≠ ":memory:"
+        var busyMs = 5000
+        if let b = busy
+            busyMs = max(b.ms, 0)
+        let flags = (if readOnly then 1 else 0) + (if create then 0 else 2) + (if attach then 4 else 0)
+        → Sqlite(path, flags, busyMs)
+
+    /**
+     * A database in memory, empty, which is gone when it is closed: for a test, or for working
+     * something out in SQL. It has one connection.
+     *
+     * aka: inMemory, temporary
+     */
+    @since("0.2.0")
+    pub static fn memory() → Sqlite
+        → Sqlite(":memory:", 0, 0)
+
+    /** The version of SQLite the program carries: "3.55.0". */
+    @since("0.2.0")
+    pub static fn version() → str
+        → _version()
+
+    /**
+     * A new connection to the database.
+     *
+     * Err: `Failed` where the file cannot be opened or made, or is not a database.
+     */
+    @since("0.2.0")
+    pub fn connect() → Result<SqlConnection, SqlError>
+        let handle = _open(path, flags, busyMs) ?? → Err(failure(""))
+        let conn = SqliteConnection(handle)
+        if path ≠ ":memory:" ∧ flags % 2 == 0
+            conn.script("pragma journal_mode = wal; pragma synchronous = normal")?
+        → Ok(conn)
+
+    /** `?`, which is how SQLite writes a place. */
+    @since("0.2.0")
+    pub fn place(n: int) → str
+        → "?"
+
+    /** 1 for a database in memory, which is one connection's own; else 0, for no limit. */
+    @since("0.2.0")
+    pub fn most() → int
+        → if path == ":memory:" then 1 else 0

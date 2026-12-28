@@ -10,6 +10,7 @@
 const NvType nv_type_str     = { "str",     NULL, NV_T_BUILTIN, 0, NULL, NULL, NULL, 0, NULL };
 const NvType nv_type_array   = { "Array",   NULL, NV_T_BUILTIN, 0, NULL, NULL, NULL, 0, NULL };
 const NvType nv_type_map     = { "Map",     NULL, NV_T_BUILTIN, 0, NULL, NULL, NULL, 0, NULL };
+const NvType nv_type_bytes   = { "ByteStore", NULL, NV_T_BUILTIN, 0, NULL, NULL, NULL, 0, NULL };
 const NvType nv_type_box     = { "Box",     NULL, NV_T_BUILTIN, 0, NULL, NULL, NULL, 0, NULL };
 const NvType nv_type_result  = { "Result",  NULL, NV_T_BUILTIN, 0, NULL, NULL, NULL, 0, NULL };
 const NvType nv_type_tuple   = { "Tuple",   NULL, NV_T_BUILTIN, 0, NULL, NULL, NULL, 0, NULL };
@@ -213,6 +214,106 @@ bool nv_is_a(const void *obj, const NvType *type) {
     return false;
 }
 NvStr *nv_type_name(const void *obj) { return nv_str_from_c(obj ? ((const NvHeader *)obj)->type->name : "nil"); }
+
+/* ── bytes ──────────────────────────────────────────────────────────────── */
+
+/* A Bytes of std.bytes keeps one of these: a byte to a byte, where an array of ints has a word. */
+NvBytes *nv_bytes_new(void) { NvBytes *b = alloc_obj(&nv_type_bytes, sizeof(NvBytes)); b->len = 0; b->cap = 0; b->data = NULL; return b; }
+static void bytes_room(NvBytes *b, int64_t more) {
+    if (b->len + more <= b->cap) return;
+    int64_t cap = b->cap < 16 ? 16 : b->cap * 2;
+    while (cap < b->len + more) cap *= 2;
+    unsigned char *data = nv_alloc_atomic(cap);
+    if (b->len > 0) memcpy(data, b->data, (size_t)b->len);
+    b->data = data; b->cap = cap;
+}
+void nv_bytes_add(NvBytes *b, const void *data, int64_t n) {
+    if (n <= 0) return;
+    bytes_room(b, n); memcpy(b->data + b->len, data, (size_t)n); b->len += n;
+}
+NvBytes *nv_bytes_from(const void *data, int64_t n) { NvBytes *b = nv_bytes_new(); nv_bytes_add(b, data, n); return b; }
+NvBytes *nv_bytes_zeros(int64_t n) {
+    NvBytes *b = nv_bytes_new();
+    if (n > 0) { bytes_room(b, n); memset(b->data, 0, (size_t)n); b->len = n; }
+    return b;
+}
+int64_t nv_bytes_len(NvBytes *b) { return b->len; }
+int64_t nv_bytes_get(NvBytes *b, int64_t i) {
+    if (i < 0 || i >= b->len) nv_panic_c("a byte was asked for outside the buffer");
+    return b->data[i];
+}
+void nv_bytes_set(NvBytes *b, int64_t i, int64_t v) {
+    if (i < 0 || i >= b->len) nv_panic_c("a byte was set outside the buffer");
+    b->data[i] = (unsigned char)v;
+}
+void nv_bytes_push(NvBytes *b, int64_t v) { bytes_room(b, 1); b->data[b->len++] = (unsigned char)v; }
+void nv_bytes_push_array(NvBytes *b, NvArray *a) {
+    bytes_room(b, a->len);
+    for (int64_t i = 0; i < a->len; i++) b->data[b->len + i] = (unsigned char)a->data[i];
+    b->len += a->len;
+}
+void nv_bytes_push_bytes(NvBytes *b, NvBytes *o) { int64_t n = o->len; bytes_room(b, n); memmove(b->data + b->len, o->data, (size_t)n); b->len += n; }
+void nv_bytes_push_str(NvBytes *b, NvStr *s) { nv_bytes_add(b, s->data, s->len); }
+NvArray *nv_bytes_to_array(NvBytes *b) {
+    NvArray *a = nv_array_new(b->len, &nv_desc_int);
+    for (int64_t i = 0; i < b->len; i++) nv_array_push(a, b->data[i]);
+    return a;
+}
+/* The bytes from start up to end, both held to the buffer. */
+NvBytes *nv_bytes_slice(NvBytes *b, int64_t start, int64_t end) {
+    if (start < 0) start = 0;
+    if (end > b->len) end = b->len;
+    return end > start ? nv_bytes_from(b->data + start, end - start) : nv_bytes_new();
+}
+/* Where the bytes of an array first are, at or after a place; -1 where they are not. */
+int64_t nv_bytes_find(NvBytes *b, NvArray *pattern, int64_t from) {
+    int64_t n = pattern->len;
+    for (int64_t i = from < 0 ? 0 : from; i + n <= b->len; i++) {
+        int64_t k = 0;
+        while (k < n && b->data[i + k] == (unsigned char)pattern->data[k] && pattern->data[k] >= 0 && pattern->data[k] <= 255) k++;
+        if (k == n) return i;
+    }
+    return -1;
+}
+/* `count` bits from bit `at` of the buffer as a number: the first bit is the top of the first byte and of the
+   number, or with `low` the bottom of both. The caller has seen that the bits are there. */
+int64_t nv_bytes_bits(NvBytes *b, int64_t at, int64_t count, bool low) {
+    if (at < 0 || count < 0 || count > 64 || at + count > b->len * 8) nv_panic_c("bits were asked for outside the buffer");
+    uint64_t v = 0;
+    for (int64_t k = 0; k < count; k++, at++) {
+        unsigned char byte = b->data[at >> 3];
+        if (low) v |= (uint64_t)((byte >> (at & 7)) & 1) << k;
+        else v = (v << 1) | ((byte >> (7 - (at & 7))) & 1);
+    }
+    return (int64_t)v;
+}
+/* Adds the low `count` bits of a value after bit `at`, which is how many bits the buffer holds: in the order `nv_bytes_bits` reads. */
+void nv_bytes_put_bits(NvBytes *b, int64_t at, int64_t value, int64_t count, bool low) {
+    if (at < 0 || count < 0 || count > 64 || at > b->len * 8) nv_panic_c("bits were written outside the buffer");
+    for (int64_t k = 0; k < count; k++, at++) {
+        if ((at >> 3) == b->len) nv_bytes_push(b, 0);
+        int bit = (int)(((uint64_t)value >> (low ? k : count - 1 - k)) & 1);
+        if (bit) b->data[at >> 3] |= (unsigned char)(1 << (low ? (at & 7) : 7 - (at & 7)));
+    }
+}
+bool nv_bytes_same(NvBytes *a, NvBytes *b) { return a->len == b->len && (a->len == 0 || memcmp(a->data, b->data, (size_t)a->len) == 0); }
+/* The bytes as the string they spell; NULL where they are not well-formed UTF-8 (the library then says where). */
+NvStr *nv_bytes_text(NvBytes *b) {
+    const unsigned char *p = b->data; int64_t n = b->len, i = 0;
+    while (i < n) {
+        unsigned char c = p[i];
+        if (c < 0x80) { i++; continue; }
+        int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC2 ? 1 : -1;
+        if (more < 0 || c > 0xF4 || i + more >= n) return NULL;
+        for (int k = 1; k <= more; k++) if ((p[i + k] & 0xC0) != 0x80) return NULL;
+        if (c == 0xE0 && p[i + 1] < 0xA0) return NULL;      /* longer than the character needs */
+        if (c == 0xED && p[i + 1] > 0x9F) return NULL;      /* half of a surrogate pair */
+        if (c == 0xF0 && p[i + 1] < 0x90) return NULL;
+        if (c == 0xF4 && p[i + 1] > 0x8F) return NULL;      /* past U+10FFFF */
+        i += more + 1;
+    }
+    return nv_str_new((const char *)p, n);
+}
 
 /* ── boxes, results, tuples, closures, cells ────────────────────────────── */
 

@@ -62,7 +62,7 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
         if (t.codePointCount(0, t.length) != 1) err("a char literal holds exactly one character", e.span)
         XInt(t.codePointAt(0).toLong(), TChar)
     }
-    is RawStringExpr -> XStr(e.text.removePrefix("r").let { t -> if (t.startsWith("\"\"\"")) t.removeSurrounding("\"\"\"") else t.removeSurrounding("\"") })
+    is RawStringExpr -> if (sqlClass(expected) != null) sqlLiteral(InterpolatedStringExpr(e.span, listOf(StringTextPart(e.span, rawText(e)))), sqlClass(expected)!!, raw = true) else XStr(e.text.removePrefix("r").let { t -> if (t.startsWith("\"\"\"")) t.removeSurrounding("\"\"\"") else t.removeSurrounding("\"") })
     is ConstPiExpr -> XFloat(Math.PI)
     is ConstInfExpr -> XFloat(Double.POSITIVE_INFINITY)
     // A local, parameter or pattern binding named `e` shadows Euler's number.
@@ -70,7 +70,7 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
     // type whose method this is, or a global. (A field once lost to the constant, without an error.)
     is ConstEExpr -> if (lookupVar("e") != null || globals["e"] != null ||
         cur.selfClass?.let { it.fieldIndex("e") >= 0 || it.findProperty("e") != null } == true) ident(IdentExpr(e.span, "e"), expected) else XFloat(Math.E)
-    is InterpolatedStringExpr -> interpolate(e)
+    is InterpolatedStringExpr -> sqlClass(expected)?.let { sqlLiteral(e, it, raw = false) } ?: interpolate(e)
     is IdentExpr -> ident(e, expected)
     is WildcardExpr -> err("'_' is only meaningful in a pattern or on the right of |>", e.span)
     is ParenExpr -> expr(e.inner, expected)
@@ -135,6 +135,47 @@ internal fun Elaborator.shown(x: X, e: Expr): X {
     if (e is MemberAccessExpr) throw ElabError("'${e.member}' is a method: write `${e.member}()` to call it and show what it gives", at, code = "method-not-called",
         fix = nv.compiler.Suggestion("call it: `${e.member}()`", SourceSpan(at.end, at.end), "()"))
     throw ElabError("this is a function, which has no text to show: call it, or show what it is given", at, code = "method-not-called")
+}
+
+private fun rawText(e: RawStringExpr): String = e.text.removePrefix("r").let { t -> if (t.startsWith("\"\"\"")) t.removeSurrounding("\"\"\"") else t.removeSurrounding("\"") }
+
+/** `Sql` of std.sql, where that is the type a place asks for. */
+internal fun Elaborator.sqlClass(expected: Ty?): ClassInfo? =
+    (expected?.head()?.let { (it as? TNullable)?.inner?.head() ?: it } as? TClass)?.info?.takeIf { it.name == "Sql" && fileOf[it] in sqlHome }
+
+/**
+ * A string literal where a query is wanted (`Sql` of std.sql) is the query: its text is the SQL, and each
+ * `{value}` is a place in it, with the value bound to the place and never written into the text. So what a
+ * stranger typed cannot become SQL. A value that is itself an `Sql` is a part of the query and is put in as one.
+ * The class says how: its methods `literalText`, `literalInt`, … are called for the parts in order.
+ */
+private fun Elaborator.sqlLiteral(e: InterpolatedStringExpr, sql: ClassInfo, raw: Boolean): X {
+    fun method(name: String): FnInfo = sql.methods[name]?.firstOrNull() ?: err("internal: std.sql has no Sql.$name", e.span)
+    val start = sql.statics["literal"]?.firstOrNull() ?: err("internal: std.sql has no Sql.literal", e.span)
+    var acc: X = invoke(start, null, emptyList(), emptyMap(), start.ret, false)
+    fun add(name: String, x: X, span: SourceSpan) {
+        val f = method(name)
+        acc = invoke(f, acc, listOf(coerce(x, f.params.last().ty, span)), emptyMap(), f.ret, false)
+    }
+    for (p in e.parts) when (p) {
+        is StringTextPart -> if (p.text.isNotEmpty()) add("literalText", XStr(if (raw) p.text else unescape(p.text)), p.span)
+        is StringInterpolationPart -> {
+            if (!p.formatSpec.isNullOrEmpty()) throw ElabError("a value of a query is bound as it is, so it takes no format (`:${p.formatSpec}`): format it into a variable first", p.span, code = "sql-value")
+            val x = expr(p.expr, null)
+            val t = (x.ty.head() as? TNullable)?.inner?.head() ?: x.ty.head()
+            val name = when {
+                t == TInt -> "literalInt"; t == TFloat -> "literalFloat"; t == TBool -> "literalBool"; t == TStr -> "literalStr"
+                t is TClass && t.info === sql -> if (x.ty.head() is TNullable) null else "literalSql"
+                t is TClass && t.info.name == "Bytes" && fileOf[t.info] == "<std>/bytes.nv" -> "literalBytes"
+                t is TClass && (t.info.name == "Value" || t.info.parent?.name == "Value") && fileOf[t.info] == "<std>/value.nv" -> "literalValue"
+                t is TClass && (t.info.name == "SqlValue" || t.info.parent?.name == "SqlValue") && fileOf[t.info] in sqlHome -> "literalSqlValue"
+                else -> null
+            } ?: throw ElabError("a value of type ${x.ty.zonk().show()} cannot be bound in a query: the values are int, float, bool, str, Bytes, a Value, nil, or another Sql as a part of the query. " +
+                "Bind a field of it, or its text (`{x.toString()}` in a variable)", p.expr.span, code = "sql-value")
+            add(name, x, p.expr.span)
+        }
+    }
+    return acc
 }
 
 private fun Elaborator.interpolate(e: InterpolatedStringExpr): X {
@@ -665,6 +706,12 @@ private fun Elaborator.typeTest(x: X, ty: Ty, span: SourceSpan?): X {
         }
         TStr -> if (from == TAny) rt("nv_is_a", TBool, x, XSym("nv_type_str")) else XBool(from == TStr)
         is TNullable -> XBool(true)
+        is TArray, is TMap -> {
+            // An array as it runs does not say what its elements are, so the answer could only be a guess.
+            if (from == TAny) throw ElabError("a value of type any cannot be asked whether it is ${t.show()}: an array or a map does not say, as the program runs, what it holds. " +
+                "`Fields.items(x)` of std.value gives an array of objects or strings as an [any]?, and each element can then be asked", span, code = "untestable-type")
+            XBool(from == t)
+        }
         else -> if (from == TAny) rt("nv_any_is", TBool, x, descOf(t)) else XBool(from == t)
     }
 }

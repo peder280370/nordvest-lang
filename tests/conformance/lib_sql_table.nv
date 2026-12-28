@@ -1,0 +1,148 @@
+// Objects in tables: a Mapping written by hand, the Mapped of a type that derives Value,
+// and a Table of either, on a database or inside a transaction. A key of two columns, a field
+// that is a list in a column of JSON, and a list of objects that are rows of a table of their own.
+
+import std.sql
+import std.sql.sqlite
+import std.value
+
+class Doc(var name: str, var owner: str, var pageCount: int)
+    var id: int? = nil
+    var title: str? = nil
+
+/** Both ways, by hand: the columns of a Doc, and the Doc of a row. */
+class Docs : Mapping<Doc>
+    fn table() → str
+        → "docs"
+    fn write(d: Doc) → Value
+        → Map(["id": Fields.ofInt(d.id), "name": Str(d.name), "owner": Str(d.owner), "page_count": Int(d.pageCount), "title": Fields.ofStr(d.title)])
+    fn read(row: Row) → Result<Doc, SqlError>
+        let d = Doc(row.text("name")?, row.text("owner")?, row.int("page_count")?)
+        d.id = row.optInt("id")?
+        d.title = row.optText("title")?
+        → Ok(d)
+    fn keyed(d: Doc, id: int) → Doc
+        d.id = id
+        → d
+
+@derive(Value)
+class Note(var docId: int, var text: str, var starred: bool)
+    var id: int? = nil
+    var weight: float = 1.0
+
+/** A key of two columns: the mark of a reader on a doc. */
+@derive(Value)
+class Mark(var docId: int, var reader: str, var stars: int)
+
+/** A field that is a list (in a column of JSON), and one that is rows of another table. */
+@derive(Value)
+class Line(var number: int, var text: str)
+    var bookId: int? = nil
+
+@derive(Value)
+class Book(var title: str, var tags: [str])
+    var id: int? = nil
+    var lines: [Line] = []
+
+fn books(on: SqlRunner) → Table<Book>
+    let lines = Mapped<Line>("lines", l → l.toValue(), v → Line.fromValue(v)).keyedBy(["book_id", "number"])
+    → Table<Book>(on, Mapped<Book>("books", b → b.toValue(), v → Book.fromValue(v)).owns("lines", lines, "book_id", "number"))
+
+fn line(d: Doc) → str
+    → "{d.id ?? 0} {d.name} ({d.owner}, {d.pageCount} pages) {d.title ?? "-"}"
+
+fn notes(on: SqlRunner) → Table<Note>
+    → Table<Note>(on, Mapped<Note>("notes", n → n.toValue(), v → Note.fromValue(v)))
+
+fn both(tx: Transaction, d: Doc, text: str) → Result<Note, SqlError>
+    let kept = Table<Doc>(tx, Docs()).insert(d)?
+    → notes(tx).insert(Note(kept.id ?? 0, text, false))
+
+fn neither(tx: Transaction) → Result<Note, SqlError>
+    both(tx, Doc("e.pdf", "eve", 1), "kept?")?
+    → notes(tx).insert(Note(404, "of no document", false))
+
+/** A key of two columns: found by a condition, changed and taken out by the object. */
+fn marks(db: Database) → Result<bool, SqlError>
+    let marks = Table<Mark>(db, Mapped<Mark>("marks", m → m.toValue(), v → Mark.fromValue(v)).keyedBy(["doc_id", "reader"]))
+    let first = marks.insert(Mark(1, "ada", 3))?
+    _ = marks.save(Mark(1, "bob", 5))?
+    first.stars = 4
+    println("marks: updated {marks.update(first)?}, saved over {(marks.save(Mark(1, "bob", 2))?).stars}, {marks.count()?} rows")
+    println(["{m.reader} {m.stars}" for m in marks.all()?])
+    println("twice: {marks.insert(Mark(1, "ada", 1)).error() ?▷ _.message() ?? "kept"}")
+    println("by a number: {marks.get(1).error() ?▷ _.message() ?? "found"}")
+    println("removed {marks.remove(first)?} {marks.remove(first)?}, left {marks.count()?}")
+    → Ok(true)
+
+/** An object that is rows of two tables goes in, comes back, changes and goes out whole. */
+fn shelves(db: Database) → Result<bool, SqlError>
+    let book = Book("Hunger", ["novel", "1890"])
+    book.lines = [Line(2, "and left"), Line(1, "It was in those days")]
+    let kept = books(db).insert(book)?
+    println("book {kept.id ?? 0}, which is the one passed: {kept == book}; its lines point at {[l.bookId ?? 0 for l in kept.lines]}")
+    _ = books(db).insert(Book("Pan", []))?
+    for b in books(db).all()?
+        println("{b.id ?? 0} {b.title} {b.tags} {["{l.number}: {l.text}" for l in b.lines]}")
+
+    kept.lines = [Line(1, "It was in those days"), Line(2, "when I wandered"), Line(3, "hungry")]
+    kept.tags.push("Kristiania")
+    println("updated {books(db).update(kept)?}: {len(db.query(r"select 1 from lines")?)} lines")
+    let back = books(db).get(1)? ?? → Ok(false)
+    println("{back.tags} {[l.text for l in back.lines]}")
+
+    // A line that the table refuses: the book it is part of is not put in either.
+    let bad = Book("Mysteries", [])
+    bad.lines = [Line(1, "a"), Line(1, "the same number again")]
+    println("refused: {books(db).insert(bad).error() ?▷ _.message() ?? "kept"}; {books(db).count()?} books")
+    println("deleted {books(db).delete(1)?}: {len(db.query(r"select 1 from lines")?)} lines left")
+    → Ok(true)
+
+fn run() → Result<bool, SqlError>
+    let db = Database.open(Sqlite.memory())?
+    db.migrate([r"""create table docs (id integer primary key, name text not null, owner text not null, page_count integer not null, title text);
+                   create table notes (id integer primary key, doc_id integer not null references docs (id), text text not null, starred integer not null, weight real not null);
+                   create table marks (doc_id integer not null, reader text not null, stars integer not null, primary key (doc_id, reader));
+                   create table books (id integer primary key, title text not null, tags json not null);
+                   create table lines (book_id integer not null references books (id), number integer not null, text text not null, primary key (book_id, number))"""])?
+    let docs = Table<Doc>(db, Docs())
+
+    // In: what insert gives has its key. This mapping, written by hand, gives the object itself.
+    let a = docs.insert(Doc("a.pdf", "ada", 3))?
+    let b = docs.insert(Doc("b.pdf", "bob", 12))?
+    let c = docs.insert(Doc("c.pdf", "ada", 40))?
+    println("{a.id ?? 0} {b.id ?? 0} {c.id ?? 0}")
+
+    // Out, and changed.
+    println(line((docs.get(2)?)!))
+    println(docs.get(9)? == nil)
+    a.title = "On Nets"
+    a.pageCount = 4
+    println("updated {docs.update(a)?} | saved as {(docs.save(a)?).id ?? 0}")
+    println(line((docs.get(1)?)!))
+    let who = "ada"
+    println([line(d) for d in docs.find("owner = {who} order by page_count desc")?])
+    println("{docs.count()?} in all, {docs.count("page_count > {10}")?} long")
+
+    // A type that derives Value needs no mapping written. What insert gives is the object, with the key in it.
+    let fresh = Note(1, "read this", true)
+    let n = notes(db).insert(fresh)?
+    n.weight = 2.5
+    println("saved {(notes(db).save(n)?).id ?? 0}; the one passed has {fresh.id ?? 0}, and is the one kept: {n == fresh}")
+    let back = (notes(db).get(1)?)!
+    println(back.toValue().toJson())
+    println(notes(db).insert(Note(77, "of no document", false)).error() ?▷ _.message() ?? "?")
+
+    // Two tables in one transaction: both rows, or neither.
+    println("both: {(db.transaction(tx → both(tx, Doc("d.pdf", "bob", 1), "new"))?).id ?? 0}")
+    let none = db.transaction(tx → neither(tx))
+    println("neither: {none.isErr()}, docs {docs.count()?}, notes {notes(db).count()?}")
+    println("deleted {docs.delete(3)?} {docs.delete(3)?} | bob's gone: {docs.deleteWhere("owner = {"bob"} and id < {3}")?}")
+    marks(db)?
+    shelves(db)?
+    → Ok(true)
+
+fn main()
+    match run()
+        Ok(done): println("done")
+        Err(e): println("failed: {e.message()}")

@@ -1,0 +1,2195 @@
+/**
+ * SQL databases: queries that bind their values, transactions, rows, and objects in tables.
+ *
+ *     open                  let db = Database.open(Sqlite.file("app.db"))?           std.sql.sqlite is the driver
+ *     ask                   let rows = db.query("select id, name from docs where owner = {who}")?
+ *                           for row in rows … row.int("id")?, row.text("name")?, row.optText("title")?
+ *     one row, one value    db.first("select … where id = {id}")? → Row?
+ *     change                db.run("delete from docs where id = {id}")?              the rows changed
+ *                           db.insert("insert into docs (name) values ({name})")?    the key of the new row
+ *     many rows             db.each("select …", row → …)?                            one at a time, none kept
+ *     all or nothing        db.transaction(tx → move(tx, 5))?                        commits on Ok, undoes on Err
+ *     the tables            db.migrate(["create table docs (…)", "alter table docs add …"])?
+ *     objects               let docs = Table<Doc>(db, Mapped<Doc>("docs", d → d.toValue(), v → Doc.fromValue(v)))
+ *                           docs.insert(d)?, docs.get(7)?, docs.find("owner = {who}")?, docs.save(d)?, docs.delete(7)?
+ *     and what they hold    Mapped<Doc>(…).owns("pages", pages(), "doc_id")     also many, one, through
+ *     changed, then written db.session(s → …)?     s.table(docs()).get(7)? gives an object; what changes in it is written
+ *     when done             db.close()
+ *
+ * **A query is an `Sql`, and a string literal where one is wanted is the query.** Each `{value}` in it is
+ * a place, and the value is bound to the place: it is never written into the text, so what a stranger
+ * typed cannot become SQL (injection). A `str` that was put together elsewhere is not a query, and giving
+ * one is a compile error. What can be bound is an int, float, bool, str, `Bytes`, `Value` or nil; an `Sql`
+ * in a place is a part of the query, which is how one is built from pieces:
+ *
+ *     let mine: Sql = "owner = {who}"
+ *     db.query("select * from {Sql.name(table)} where {mine} and id in ({Sql.ints(ids)})")?
+ *
+ * `Sql.name` is a table or a column whose name is known only as the program runs, quoted so that it can
+ * be nothing else. `Sql.trusted(text)` is the one way to make a query of text, for text the program
+ * itself vouches for.
+ *
+ * A database keeps its connections ready (`connections:`, 4 unless said) and gives one to each call, so
+ * tasks ask at the same time; a call that finds none free waits (`wait:`), and then fails with `Locked`.
+ * Every call that can fail gives a `Result` whose error is an `SqlError`: match on it to tell a
+ * `Violation` (the name is taken) from a `Locked`, or print `e.message()`. An error says the SQL and
+ * never the values that were bound, so it can be logged; show a stranger neither.
+ *
+ * A type is kept in a table through a `Mapping`: what its columns are, and the object a row describes.
+ * `Mapped` is the mapping of a type that derives `Value` (`@derive(Value)`), each field a column of its
+ * name in snake case (`pageCount` in `page_count`); a class that implements `Mapping` says it by hand.
+ * A `Mapped` also says what an object holds of other tables: the rows it owns, the rows that point at
+ * it, the row it points at, and the rows it is tied to through a table between. A `Session` is a
+ * transaction that remembers the objects it gave out and writes what changed in them as it ends.
+ *
+ * A driver is a module of its own, which implements `SqlDriver`, `SqlConnection` and `SqlStatement`:
+ * what is here is the same for every database.
+ */
+module std.sql
+
+import std.bytes
+import std.concurrent
+import std.json
+import std.string
+import std.time
+import std.value
+
+/**
+ * What a place of a query is bound to, and what a column of a row holds: nothing, a whole number, a
+ * float, text or bytes. A bool is bound as 1 or 0.
+ *
+ * aka: Param, Parameter, ColumnValue
+ */
+@since("0.2.0")
+pub sealed class SqlValue
+    SqlNull
+    SqlInt(n: int)
+    SqlFloat(x: float)
+    SqlText(s: str)
+    SqlBlob(bytes: Bytes)
+
+extend SqlValue
+    /** The same as a `Value`: `Nil`, `Int`, `Float`, `Str`, and bytes as a `List` of them. */
+    @since("0.2.0")
+    pub fn toValue() → Value
+        example SqlInt(3).toValue() == Int(3)
+        example SqlText("a").toValue() == Str("a")
+        match self
+            SqlNull: → Nil
+            SqlInt(n): → Int(n)
+            SqlFloat(x): → Float(x)
+            SqlText(s): → Str(s)
+            SqlBlob(bytes): → List([Int(b) for b in bytes.toArray()])
+
+    /** Which kind this is, for a message: `null`, `int`, `float`, `text` or `bytes`. */
+    @since("0.2.0")
+    pub fn kind() → str
+        example SqlText("a").kind() == "text"
+        match self
+            SqlNull: → "null"
+            SqlInt(n): → "int"
+            SqlFloat(x): → "float"
+            SqlText(s): → "text"
+            SqlBlob(bytes): → "bytes"
+
+/** A `Value` as it is bound: a bool as 1 or 0, a date as its text, a list or a map as its JSON. */
+fn boundOf(v: Value) → SqlValue
+    match v
+        Nil: → SqlNull
+        Bool(b): → SqlInt(if b then 1 else 0)
+        Int(n): → SqlInt(n)
+        Float(x): → SqlFloat(x)
+        Str(s): → SqlText(s)
+        Date(text): → SqlText(text)
+        _: → SqlText(v.toJson())
+
+fn boundInt(v: int?) → SqlValue
+    if let n = v
+        → SqlInt(n)
+    → SqlNull
+
+fn boundFloat(v: float?) → SqlValue
+    if let x = v
+        → SqlFloat(x)
+    → SqlNull
+
+fn boundBool(v: bool?) → SqlValue
+    if let b = v
+        → SqlInt(if b then 1 else 0)
+    → SqlNull
+
+fn boundStr(v: str?) → SqlValue
+    if let s = v
+        → SqlText(s)
+    → SqlNull
+
+fn boundBytes(v: Bytes?) → SqlValue
+    if let b = v
+        → SqlBlob(b)
+    → SqlNull
+
+/**
+ * Why a call on a database failed.
+ *
+ *     BadQuery      the database does not take the statement: it is not SQL, names a table that is not there, …
+ *     Violation     a rule of the tables was broken; `rule` is "unique", "primary key", "foreign key", "not null" or "check"
+ *     Locked        another connection holds what was needed for longer than the wait, or no connection became free
+ *     TooSlow       the statement ran longer than the database's `timeLimit` and was stopped
+ *     NotOpen       the database, the connection or the transaction is closed
+ *     BadRow        a row is not what was asked of it: no such column, nothing where a value was wanted, another type
+ *     Failed        anything else, with the driver's own number for it
+ */
+@since("0.2.0")
+pub sealed class SqlError
+    BadQuery(reason: str, sql: str)
+    Violation(rule: str, reason: str)
+    Locked(reason: str)
+    TooSlow(reason: str)
+    NotOpen(what: str)
+    BadRow(reason: str)
+    Failed(code: int, reason: str)
+
+extend SqlError
+    /**
+     * The failure in words. It holds the SQL where that is what was wrong, and never a value that was bound.
+     *
+     * aka: toString, description
+     */
+    @since("0.2.0")
+    pub fn message() → str
+        example Violation("unique", "docs.name").message() == "unique: docs.name"
+        match self
+            BadQuery(reason, sql): → "{reason}, in: {sql}"
+            Violation(rule, reason): → "{rule}: {reason}"
+            Locked(reason): → reason
+            TooSlow(reason): → reason
+            NotOpen(what): → "{what} is closed"
+            BadRow(reason): → reason
+            Failed(code, reason): → "{reason} ({code})"
+
+/**
+ * A query, or a part of one: SQL with the values that are bound to its places.
+ *
+ * Write it as a string literal where an `Sql` is wanted; each `{value}` is a place. The head of this
+ * module says what that keeps out.
+ *
+ * aka: Query, Statement, PreparedStatement, SqlFragment
+ */
+@since("0.2.0")
+pub class Sql
+    /** The text between the places: one more than there are values. */
+    var pieces: [str] = [""]
+    var bound: [SqlValue] = []
+
+    // What the compiler calls for the parts of a literal, in order (sqlLiteral in ElabExpr.kt).
+    static fn literal() → Sql
+        → Sql()
+
+    fn literalText(text: str) → Sql
+        pieces[len(pieces) - 1] = pieces[len(pieces) - 1] + text
+        → self
+
+    fn literalSqlValue(v: SqlValue) → Sql
+        bound.push(v)
+        pieces.push("")
+        → self
+
+    fn literalInt(v: int?) → Sql
+        → literalSqlValue(boundInt(v))
+
+    fn literalFloat(v: float?) → Sql
+        → literalSqlValue(boundFloat(v))
+
+    fn literalBool(v: bool?) → Sql
+        → literalSqlValue(boundBool(v))
+
+    fn literalStr(v: str?) → Sql
+        → literalSqlValue(boundStr(v))
+
+    fn literalBytes(v: Bytes?) → Sql
+        → literalSqlValue(boundBytes(v))
+
+    fn literalValue(v: Value?) → Sql
+        → literalSqlValue(boundOf(v ?? Nil))
+
+    fn literalSql(part: Sql) → Sql
+        _ = literalText(part.pieces[0])
+        for i in [0, len(part.bound)[
+            bound.push(part.bound[i])
+            pieces.push(part.pieces[i + 1])
+        → self
+
+    /**
+     * Text as a query, with no places. For text the program itself vouches for: one that holds
+     * a stranger's words runs what the stranger wrote.
+     *
+     * aka: raw, unsafe, literal
+     */
+    @since("0.2.0")
+    pub static fn trusted(text: str) → Sql
+        example Sql.trusted("select 1").text() == "select 1"
+        → Sql().literalText(text)
+
+    /**
+     * The name of a table or a column, where it is known only as the program runs: in double quotes,
+     * with any quote in it doubled, so that it can be nothing but a name. `Sql.name("docs")` and
+     * `Sql.name("page count")` are each one name; a table of a schema is two, with a dot between.
+     *
+     * panics: the name is empty.
+     * aka: identifier, ident, quoteName, quoteIdentifier
+     */
+    @since("0.2.0")
+    pub static fn name(identifier: str) → Sql
+        requires identifier ≠ ""
+        example Sql.name("docs").text() == "\"docs\""
+        example Sql.name("a\"b").text() == "\"a\"\"b\""
+        → Sql().literalText("\"" + identifier.replace("\"", "\"\"") + "\"")
+
+    /**
+     * A place for each of the values, with commas between: what stands inside `in (…)`.
+     *
+     * panics: there are no values, since `in ()` is not SQL.
+     * aka: values, placeholders
+     */
+    @since("0.2.0")
+    pub static fn list(values: [Value]) → Sql
+        requires len(values) > 0
+        example Sql.list([Int(1), Str("a")]).text() == "?, ?"
+        let out = Sql()
+        for (i, v) in values.enumerate()
+            if i > 0
+                _ = out.literalText(", ")
+            _ = out.literalValue(v)
+        → out
+
+    /**
+     * A place for each of the numbers, with commas between.
+     *
+     * panics: there are no numbers.
+     */
+    @since("0.2.0")
+    pub static fn ints(values: [int]) → Sql
+        requires len(values) > 0
+        → Sql.list([Int(v) for v in values])
+
+    /**
+     * A place for each of the texts, with commas between.
+     *
+     * panics: there are no texts.
+     */
+    @since("0.2.0")
+    pub static fn texts(values: [str]) → Sql
+        requires len(values) > 0
+        → Sql.list([Str(v) for v in values])
+
+    /** The parts one after another with `separator` between them: `Sql.joined(conditions, " and ")`. */
+    @since("0.2.0")
+    pub static fn joined(parts: [Sql], separator: Sql) → Sql
+        example Sql.joined([Sql.trusted("a"), Sql.trusted("b")], Sql.trusted(", ")).text() == "a, b"
+        let out = Sql()
+        for (i, part) in parts.enumerate()
+            if i > 0
+                _ = out.literalSql(separator)
+            _ = out.literalSql(part)
+        → out
+
+    /** This query followed by another, as one. */
+    @since("0.2.0")
+    pub fn +(other: Sql) → Sql
+        → Sql().literalSql(self).literalSql(other)
+
+    /** The SQL, with `?` where each value is bound. */
+    @since("0.2.0")
+    pub fn text() → str
+        → pieces.join("?")
+
+    /** The SQL with each place as a driver writes it: `place(1)` for the first. */
+    @since("0.2.0")
+    pub fn textWith(place: fn(int) → str) → str
+        example Sql.list([Int(1), Int(2)]).textWith(n → "${n}") == "$1, $2"
+        var out = pieces[0]
+        for i in [1, len(pieces)[
+            out = out + place(i) + pieces[i]
+        → out
+
+    /** The values, in the order of their places. */
+    @since("0.2.0")
+    pub fn values → [SqlValue]
+        → bound
+
+    /** The SQL, without the values: what a log may hold. */
+    @since("0.2.0")
+    pub fn toString() → str
+        → text()
+
+/**
+ * One row of an answer: its columns by name, each asked for as the type it should hold.
+ *
+ *     row.int("id")?            the number; an Err where the column holds nothing, or text
+ *     row.optText("title")?     the text, or nil where the column holds nothing (NULL)
+ *
+ * A `float` takes a whole number, and a `bool` takes 1 and 0. The name is the column's as the query
+ * gives it: `select count(*) as n` is asked for as "n".
+ *
+ * aka: Record, ResultSet, Tuple
+ */
+@since("0.2.0")
+pub class Row(names: [str], cells: [SqlValue])
+    /** The type each column was declared with, where the driver knows. */
+    var kinds: [str] = []
+
+    /** The names of the columns, in the query's order. */
+    @since("0.2.0")
+    pub fn columns → [str]
+        → names
+
+    /**
+     * What the column holds.
+     *
+     * nil: the row has no column of that name.
+     */
+    @since("0.2.0")
+    pub fn get(name: str) → SqlValue?
+        let i = names.indexOf(name)
+        → if i < 0 then nil else cells[i]
+
+    /**
+     * What the column at `index` holds, counted from 0.
+     *
+     * panics: the row has no such column.
+     */
+    @since("0.2.0")
+    pub fn at(index: int) → SqlValue
+        requires 0 ≤ index ∧ index < len(cells)
+        → cells[index]
+
+    fn cell(name: str) → Result<SqlValue, SqlError>
+        let i = names.indexOf(name)
+        if i < 0
+            → Err(BadRow("the row has no column '{name}': it has {names.join(", ")}"))
+        → Ok(cells[i])
+
+    fn wrong(name: str, wanted: str, found: SqlValue) → SqlError
+        → BadRow("the column '{name}' holds {found.kind()}, where {wanted} was asked for")
+
+    /**
+     * The whole number in a column, or nil where it holds nothing.
+     *
+     * Err: `BadRow`: no such column, or it holds something else.
+     */
+    @since("0.2.0")
+    pub fn optInt(name: str) → Result<int?, SqlError>
+        match cell(name)?
+            SqlNull: → Ok(nil)
+            SqlInt(n): → Ok(n)
+            other: → Err(wrong(name, "a whole number", other))
+
+    /**
+     * The whole number in a column.
+     *
+     * Err: `BadRow`: no such column, it holds nothing, or it holds something else.
+     */
+    @since("0.2.0")
+    pub fn int(name: str) → Result<int, SqlError>
+        let n = optInt(name)? ?? → Err(wrong(name, "a whole number", SqlNull))
+        → Ok(n)
+
+    /**
+     * The number in a column, a whole one as a float, or nil where it holds nothing.
+     *
+     * Err: `BadRow`: no such column, or it holds something else.
+     */
+    @since("0.2.0")
+    pub fn optFloat(name: str) → Result<float?, SqlError>
+        match cell(name)?
+            SqlNull: → Ok(nil)
+            SqlFloat(x): → Ok(x)
+            SqlInt(n): → Ok(n.toFloat())
+            other: → Err(wrong(name, "a number", other))
+
+    /**
+     * The number in a column, a whole one as a float.
+     *
+     * Err: `BadRow`: no such column, it holds nothing, or it holds something else.
+     */
+    @since("0.2.0")
+    pub fn float(name: str) → Result<float, SqlError>
+        let x = optFloat(name)? ?? → Err(wrong(name, "a number", SqlNull))
+        → Ok(x)
+
+    /**
+     * The bool in a column, which a database keeps as 1 or 0, or nil where it holds nothing.
+     *
+     * Err: `BadRow`: no such column, or it holds something other than 1 or 0.
+     */
+    @since("0.2.0")
+    pub fn optBool(name: str) → Result<bool?, SqlError>
+        match cell(name)?
+            SqlNull: → Ok(nil)
+            SqlInt(n):
+                if n == 0 ∨ n == 1
+                    → Ok(n == 1)
+                → Err(BadRow("the column '{name}' holds {n}, where 1 or 0 was asked for"))
+            other: → Err(wrong(name, "1 or 0", other))
+
+    /**
+     * The bool in a column, which a database keeps as 1 or 0.
+     *
+     * Err: `BadRow`: no such column, it holds nothing, or it holds something other than 1 or 0.
+     */
+    @since("0.2.0")
+    pub fn bool(name: str) → Result<bool, SqlError>
+        let b = optBool(name)? ?? → Err(wrong(name, "1 or 0", SqlNull))
+        → Ok(b)
+
+    /**
+     * The text in a column, or nil where it holds nothing.
+     *
+     * Err: `BadRow`: no such column, or it holds something else.
+     */
+    @since("0.2.0")
+    pub fn optText(name: str) → Result<str?, SqlError>
+        match cell(name)?
+            SqlNull: → Ok(nil)
+            SqlText(s): → Ok(s)
+            other: → Err(wrong(name, "text", other))
+
+    /**
+     * The text in a column.
+     *
+     * Err: `BadRow`: no such column, it holds nothing, or it holds something else.
+     * aka: str, string, getString
+     */
+    @since("0.2.0")
+    pub fn text(name: str) → Result<str, SqlError>
+        let s = optText(name)? ?? → Err(wrong(name, "text", SqlNull))
+        → Ok(s)
+
+    /**
+     * The bytes in a column, or nil where it holds nothing. Text is given as its bytes.
+     *
+     * Err: `BadRow`: no such column, or it holds a number.
+     */
+    @since("0.2.0")
+    pub fn optBytes(name: str) → Result<Bytes?, SqlError>
+        match cell(name)?
+            SqlNull: → Ok(nil)
+            SqlBlob(bytes): → Ok(bytes)
+            SqlText(s): → Ok(Bytes.ofStr(s))
+            other: → Err(wrong(name, "bytes", other))
+
+    /**
+     * The bytes in a column. Text is given as its bytes.
+     *
+     * Err: `BadRow`: no such column, it holds nothing, or it holds a number.
+     * aka: blob
+     */
+    @since("0.2.0")
+    pub fn bytes(name: str) → Result<Bytes, SqlError>
+        let b = optBytes(name)? ?? → Err(wrong(name, "bytes", SqlNull))
+        → Ok(b)
+
+    /**
+     * The value that the JSON text in a column is, or nil where the column holds nothing (NULL).
+     *
+     * Err: `BadRow`: no such column, or what it holds is not JSON.
+     */
+    @since("0.2.0")
+    pub fn optJson(name: str) → Result<Value?, SqlError>
+        let text = optText(name)? ?? → Ok(nil)
+        match Json.read(text)
+            Ok(v): → Ok(v)
+            Err(why): → Err(BadRow("the column '{name}' does not hold JSON: {why}"))
+
+    /**
+     * The value that the JSON text in a column is: the list, the map or the object that was written there.
+     *
+     * Err: `BadRow`: no such column, it holds nothing, or what it holds is not JSON.
+     */
+    @since("0.2.0")
+    pub fn json(name: str) → Result<Value, SqlError>
+        let v = optJson(name)? ?? → Err(wrong(name, "JSON", SqlNull))
+        → Ok(v)
+
+    /** What a column holds as a `Value`: one that its table declares as `json` is the value its text says. */
+    fn shaped(i: int) → Value
+        let plain = cells[i].toValue()
+        if i ≥ len(kinds) ∨ kinds[i] ≠ "json"
+            → plain
+        let text = plain.asStr() ?? → plain
+        → Json.read(text).value() ?? plain
+
+    /**
+     * The row as a `Map` from the name of each column to what it holds. A column that its table
+     * declares with the type `json` is the list or the map that its text says.
+     */
+    @since("0.2.0")
+    pub fn toValue() → Value
+        var entries: [str: Value] = [:]
+        for (i, name) in names.enumerate()
+            entries[name] = shaped(i)
+        → Map(entries)
+
+// ── what a driver implements ─────────────────────────────────────────────────
+
+/**
+ * A statement a connection has made ready: given its values, it gives its rows one at a time.
+ * A driver implements it; a program asks a `Database`.
+ */
+@since("0.2.0")
+pub interface SqlStatement
+    /**
+     * Binds the values to the places, in order, and makes the statement ready to run from its start.
+     *
+     * Err: there are more or fewer values than places, or the statement is closed.
+     */
+    fn bind(values: [SqlValue]) → Result<bool, SqlError>
+
+    /** The names of the columns of its rows; none for a statement that gives no rows. */
+    fn columns() → [str]
+
+    /** The type the table declares for each column, in lower case (`integer`, `json`), and "" for one that is computed. As it stands, none are known. */
+    fn types() → [str]
+        → []
+
+    /**
+     * Runs to the next row, and gives what its columns hold; `Ok(nil)` once there are no more.
+     *
+     * Err: whatever the database says of the statement as it runs.
+     */
+    fn step() → Result<[SqlValue]?, SqlError>
+
+    /** Ends the run where it is, so that the statement can be bound again. */
+    fn reset()
+
+    /** Gives up the statement. */
+    fn close()
+
+/**
+ * One conversation with a database. A driver implements it; a program asks a `Database`, which
+ * keeps several and gives one to each call.
+ */
+@since("0.2.0")
+pub interface SqlConnection
+    /**
+     * A statement, ready for its values. `sql` is one statement, with the places as `SqlDriver.place` writes them.
+     *
+     * Err: `BadQuery` where the database does not take it, or it is more than one statement.
+     */
+    fn prepare(sql: str) → Result<SqlStatement, SqlError>
+
+    /**
+     * Runs a text of several statements, with no values and no rows: a schema.
+     *
+     * Err: whatever the database says of it.
+     */
+    fn script(sql: str) → Result<bool, SqlError>
+
+    /**
+     * Starts a transaction.
+     *
+     * Err: `Locked` where another connection holds the database for longer than the wait.
+     */
+    fn begin() → Result<bool, SqlError>
+
+    /**
+     * Keeps what the transaction did.
+     *
+     * Err: whatever the database says; the transaction is then still open, to be undone.
+     */
+    fn commit() → Result<bool, SqlError>
+
+    /**
+     * Undoes what the transaction did.
+     *
+     * Err: whatever the database says.
+     */
+    fn rollback() → Result<bool, SqlError>
+
+    /** How many rows the last statement changed. */
+    fn changes() → int
+
+    /** The key of the row that was last inserted. */
+    fn lastId() → int
+
+    /** How long one statement may run from now on, in milliseconds; 0 for as long as it takes. */
+    fn timeLimit(ms: int)
+
+    /** Ends the conversation, and every statement of it. */
+    fn close()
+
+/**
+ * A database to connect to: which one, where, and how. `Sqlite.file("app.db")` of std.sql.sqlite is one.
+ * A driver implements it; a program passes it to `Database.open`.
+ */
+@since("0.2.0")
+pub interface SqlDriver
+    /**
+     * A new conversation with the database.
+     *
+     * Err: it cannot be reached or opened; the reason says why.
+     */
+    fn connect() → Result<SqlConnection, SqlError>
+
+    /** How the place of the value `n`, counted from 1, is written in this database's SQL: `?`, or `$1`. */
+    fn place(n: int) → str
+        → "?"
+
+    /** The most connections that this database is any use with at once; 0 where it sets no limit. A database in memory is one connection's own, and says 1. */
+    fn most() → int
+        → 0
+
+// ── a connection in use ───────────────────────────────────────────────────
+
+@extern(fn: "nv_panic_message") fn _caught(body: fn() → ()) → str?
+
+/** What the body of a transaction gave, where it returned. */
+class Given<T>
+    var out: Result<T, SqlError>? = nil
+    fn take(r: Result<T, SqlError>)
+        out = r
+
+/** The statements a connection has ready, by their SQL. */
+let KEPT = 64
+
+/** A connection as the database keeps it: with the statements it has made ready. */
+class Link(conn: SqlConnection, driver: SqlDriver)
+    var ready: [str: SqlStatement] = [:]
+    /** What the body of a transaction on this connection panicked with: said again once the connection is given back. */
+    var panicked: str? = nil
+
+    fn statement(q: Sql) → Result<SqlStatement, SqlError>
+        let text = q.textWith(n → driver.place(n))
+        if let st = ready[text]
+            → Ok(st)
+        if len(ready) ≥ KEPT
+            forget()
+        let st = conn.prepare(text)?
+        ready[text] = st
+        → Ok(st)
+
+    fn forget()
+        for st in ready.values()
+            st.close()
+        ready = [:]
+
+    /** Runs a statement to its end, giving each row to `visit` until that says false. The number of rows it was given. */
+    fn walk(st: SqlStatement, q: Sql, visit: fn(Row) → bool) → Result<int, SqlError>
+        st.bind(q.values)?
+        let names = st.columns()
+        let kinds = st.types()
+        var count = 0
+        while true
+            let cells = st.step()? ?? → Ok(count)
+            count += 1
+            let row = Row(names, cells)
+            row.kinds = kinds
+            if ¬visit(row)
+                → Ok(count)
+        → Ok(count)
+
+    fn each(q: Sql, visit: fn(Row) → bool) → Result<int, SqlError>
+        let st = statement(q)?
+        let out = walk(st, q, visit)
+        st.reset()
+        → out
+
+    fn query(q: Sql) → Result<[Row], SqlError>
+        var rows: [Row] = []
+        each(q, row → kept(rows, row))?
+        → Ok(rows)
+
+    fn first(q: Sql) → Result<Row?, SqlError>
+        var rows: [Row] = []
+        each(q, row → ¬kept(rows, row))?
+        → Ok(if len(rows) == 0 then nil else rows[0])
+
+    fn run(q: Sql) → Result<int, SqlError>
+        each(q, row → true)?
+        → Ok(conn.changes())
+
+    fn insert(q: Sql) → Result<int, SqlError>
+        each(q, row → true)?
+        → Ok(conn.lastId())
+
+    fn script(q: Sql) → Result<bool, SqlError>
+        if len(q.values) > 0
+            → Err(BadQuery("a script binds no values: run each statement that has one by itself", q.text()))
+        → conn.script(q.text())
+
+    /** What `body` gives; where it panics, an Err, so that what it did is undone before the panic goes on (`again`). */
+    fn held<T>(tx: Transaction, body: fn(Transaction) → Result<T, SqlError>) → Result<T, SqlError>
+        let given = Given<T>()
+        panicked = _caught(() → given.take(body(tx)))
+        if let out = given.out
+            → out
+        → Err(Failed(0, "the body of the transaction panicked"))
+
+    /** Panics as the body of a transaction did, if it did. */
+    fn again()
+        if let message = panicked
+            panicked = nil
+            panic(message)
+
+    /** `body` between a begin and a commit, or a rollback where it gives an Err. */
+    fn transaction<T>(body: fn(Transaction) → Result<T, SqlError>) → Result<T, SqlError>
+        conn.begin()?
+        let tx = Transaction(self, 0)
+        let out = held(tx, body)
+        tx.over = true
+        → ended(out, if out.isOk() then conn.commit() else Err(NotOpen("")))
+
+    /** The same inside a transaction, where the part can be undone by itself. */
+    fn part<T>(depth: int, body: fn(Transaction) → Result<T, SqlError>) → Result<T, SqlError>
+        conn.script("savepoint nv_{depth}")?
+        let tx = Transaction(self, depth)
+        let out = held(tx, body)
+        tx.over = true
+        if out.isOk()
+            conn.script("release nv_{depth}")?
+            → out
+        conn.script("rollback to nv_{depth}; release nv_{depth}")?
+        → out
+
+    /** What a transaction gives: its body's answer where that was kept, and with everything undone where not. */
+    fn ended<T>(out: Result<T, SqlError>, kept: Result<bool, SqlError>) → Result<T, SqlError>
+        if kept.isOk()
+            → out
+        _ = conn.rollback()
+        if out.isOk()
+            → Err(kept.error()!)
+        → out
+
+    fn close()
+        forget()
+        conn.close()
+
+fn kept(rows: [Row], row: Row) → bool
+    rows.push(row)
+    → true
+
+/**
+ * What both a `Database` and a `Transaction` answer: a `Table` works on either.
+ */
+@since("0.2.0")
+pub interface SqlRunner
+    /**
+     * Every row of the answer to a query.
+     *
+     * Err: an `SqlError`, as the head of this module says.
+     */
+    fn query(q: Sql) → Result<[Row], SqlError>
+
+    /**
+     * The first row of the answer; `Ok(nil)` where there is none.
+     *
+     * Err: an `SqlError`.
+     */
+    fn first(q: Sql) → Result<Row?, SqlError>
+
+    /**
+     * Runs a statement that changes rows, and gives how many it changed.
+     *
+     * Err: an `SqlError`: `Violation` where a rule of the tables was broken.
+     */
+    fn run(q: Sql) → Result<int, SqlError>
+
+    /**
+     * Runs a statement that inserts a row, and gives the key of the row.
+     *
+     * Err: an `SqlError`: `Violation` where a rule of the tables was broken.
+     */
+    fn insert(q: Sql) → Result<int, SqlError>
+
+/**
+ * A transaction in progress: what is asked through it is all kept, or all undone.
+ * `Database.transaction` makes one and gives it to its body; it is no use after that body has returned.
+ *
+ * aka: Tx, UnitOfWork
+ */
+@since("0.2.0")
+pub class Transaction(link: Link, depth: int) : SqlRunner
+    var over: bool = false
+
+    fn open() → Result<Link, SqlError>
+        → if over then Err(NotOpen("the transaction")) else Ok(link)
+
+    /**
+     * Every row of the answer to a query.
+     *
+     * Err: an `SqlError`; `NotOpen` once the transaction is over.
+     */
+    @since("0.2.0")
+    pub fn query(q: Sql) → Result<[Row], SqlError>
+        → (open()?).query(q)
+
+    /**
+     * The first row of the answer; `Ok(nil)` where there is none.
+     *
+     * Err: an `SqlError`; `NotOpen` once the transaction is over.
+     */
+    @since("0.2.0")
+    pub fn first(q: Sql) → Result<Row?, SqlError>
+        → (open()?).first(q)
+
+    /**
+     * Runs a statement that changes rows, and gives how many it changed.
+     *
+     * Err: an `SqlError`; `NotOpen` once the transaction is over.
+     */
+    @since("0.2.0")
+    pub fn run(q: Sql) → Result<int, SqlError>
+        → (open()?).run(q)
+
+    /**
+     * Runs a statement that inserts a row, and gives the key of the row.
+     *
+     * Err: an `SqlError`; `NotOpen` once the transaction is over.
+     */
+    @since("0.2.0")
+    pub fn insert(q: Sql) → Result<int, SqlError>
+        → (open()?).insert(q)
+
+    /**
+     * Gives each row of the answer to `visit`, one at a time, until it says false. The number of rows it was given.
+     *
+     * Err: an `SqlError`; `NotOpen` once the transaction is over.
+     */
+    @since("0.2.0")
+    pub fn each(q: Sql, visit: fn(Row) → bool) → Result<int, SqlError>
+        → (open()?).each(q, visit)
+
+    /**
+     * Runs a text of several statements, which binds no values.
+     *
+     * Err: an `SqlError`; `NotOpen` once the transaction is over.
+     */
+    @since("0.2.0")
+    pub fn script(q: Sql) → Result<bool, SqlError>
+        → (open()?).script(q)
+
+    /**
+     * A part of this transaction that is kept or undone by itself: where `body` gives an Err, what it
+     * did is undone and the rest of the transaction stands.
+     *
+     * Err: what `body` gave, or an `SqlError` of the database.
+     * aka: savepoint, nested
+     */
+    @since("0.2.0")
+    pub fn transaction<T>(body: fn(Transaction) → Result<T, SqlError>) → Result<T, SqlError>
+        let out = (open()?).part(depth + 1, body)
+        link.again()
+        → out
+
+/**
+ * A database: a driver, and the connections to it that are kept ready.
+ *
+ *     let db = Database.open(Sqlite.file("app.db"))?
+ *     db.timeLimit = Duration.seconds(5.0)              no statement runs longer
+ *
+ * Each call takes a connection and gives it back, so tasks ask at the same time. A body that panics
+ * has what it did undone and its connection given back before the panic goes on. A transaction holds
+ * one connection until its body returns: a call on the database itself from inside that body takes
+ * another, and with a database of one connection (one in memory) waits for it in vain. Ask through
+ * the transaction.
+ *
+ * aka: Db, Pool, ConnectionPool, DataSource, Client
+ */
+@since("0.2.0")
+pub class Database(driver: SqlDriver, size: int, waitMs: int) : SqlRunner
+    var idle: Channel<Link> = Channel<Link>(size)
+    var made: int = 0
+    var closed: bool = false
+    let gate: Mutex = Mutex()
+
+    /** How long one statement may run before it is stopped with `TooSlow`; nil, as a database starts, for as long as it takes. It holds for the connections made after it is set. */
+    @since("0.2.0")
+    pub var timeLimit: Duration? = nil
+
+    /**
+     * A database through a driver, with one connection made to see that it is there.
+     * At most `connections` are kept; a call that finds none free waits for one, as long as `wait`
+     * (5 seconds unless said).
+     *
+     * Err: the driver cannot connect; the reason says why.
+     * panics: `connections` is less than 1.
+     * aka: connect, new, create
+     */
+    @since("0.2.0")
+    pub static fn open(driver: SqlDriver, connections: int = 4, wait: Duration? = nil) → Result<Database, SqlError>
+        requires connections ≥ 1
+        let most = driver.most()
+        let size = if most > 0 ∧ most < connections then most else connections
+        var waitMs = 5000
+        if let w = wait
+            waitMs = max(w.ms, 0)
+        let db = Database(driver, size, waitMs)
+        let link = db.take()?
+        db.give(link)
+        → Ok(db)
+
+    fn free() → Link?
+        select
+            link from idle:
+                → link
+            default:
+                → nil
+
+    /** Says whether a connection may be made, and counts it if so. */
+    fn room() → bool
+        gate.lock()
+        let yes = made < size
+        if yes
+            made += 1
+        gate.unlock()
+        → yes
+
+    fn lost()
+        gate.lock()
+        made -= 1
+        gate.unlock()
+
+    fn connected() → Result<Link, SqlError>
+        match driver.connect()
+            Ok(conn):
+                if let limit = timeLimit
+                    conn.timeLimit(max(limit.ms, 0))
+                → Ok(Link(conn, driver))
+            Err(e):
+                lost()
+                → Err(e)
+
+    fn take() → Result<Link, SqlError>
+        if closed
+            → Err(NotOpen("the database"))
+        if let link = free()
+            → Ok(link)
+        if room()
+            → connected()
+        var waited = 0
+        while waited < waitMs
+            select
+                link from idle:
+                    → Ok(link)
+                after 10ms:
+                    waited += 10
+        → Err(Locked("no connection became free in {waitMs} ms: all {size} are in use"))
+
+    fn give(link: Link)
+        if closed
+            link.close()
+            lost()
+            return
+        idle.send(link)
+
+    /**
+     * Every row of the answer to a query.
+     *
+     * Err: an `SqlError`, as the head of this module says.
+     * aka: select, fetchAll, all
+     */
+    @since("0.2.0")
+    pub fn query(q: Sql) → Result<[Row], SqlError>
+        let link = take()?
+        let out = link.query(q)
+        give(link)
+        → out
+
+    /**
+     * The first row of the answer; `Ok(nil)` where there is none.
+     *
+     * Err: an `SqlError`.
+     * aka: one, fetchOne, queryRow
+     */
+    @since("0.2.0")
+    pub fn first(q: Sql) → Result<Row?, SqlError>
+        let link = take()?
+        let out = link.first(q)
+        give(link)
+        → out
+
+    /**
+     * Runs a statement that changes rows, and gives how many it changed.
+     *
+     * Err: an `SqlError`: `Violation` where a rule of the tables was broken.
+     * aka: exec, execute, update
+     */
+    @since("0.2.0")
+    pub fn run(q: Sql) → Result<int, SqlError>
+        let link = take()?
+        let out = link.run(q)
+        give(link)
+        → out
+
+    /**
+     * Runs a statement that inserts a row, and gives the key of the row.
+     *
+     * Err: an `SqlError`: `Violation` where a rule of the tables was broken.
+     * aka: lastInsertId
+     */
+    @since("0.2.0")
+    pub fn insert(q: Sql) → Result<int, SqlError>
+        let link = take()?
+        let out = link.insert(q)
+        give(link)
+        → out
+
+    /**
+     * Gives each row of the answer to `visit`, one at a time, until it says false: for an answer too
+     * large to hold. The number of rows it was given. `visit` asks nothing of this database.
+     *
+     * Err: an `SqlError`.
+     * aka: forEach, stream, cursor, iterate
+     */
+    @since("0.2.0")
+    pub fn each(q: Sql, visit: fn(Row) → bool) → Result<int, SqlError>
+        let link = take()?
+        let out = link.each(q, visit)
+        give(link)
+        → out
+
+    /**
+     * Runs a text of several statements, which binds no values and gives no rows: a schema.
+     *
+     * Err: an `SqlError`; `BadQuery` where the text has a place for a value.
+     * aka: execScript, executeScript, batch
+     */
+    @since("0.2.0")
+    pub fn script(q: Sql) → Result<bool, SqlError>
+        let link = take()?
+        let out = link.script(q)
+        give(link)
+        → out
+
+    /**
+     * Runs `body` as one transaction: what it asks through the `Transaction` it is given is all kept
+     * where it gives `Ok`, and all undone where it gives an `Err`, which is then the answer.
+     *
+     *     db.transaction(tx → moved(tx, from, to, amount))?
+     *
+     * Err: what `body` gave, or an `SqlError` of the database; `Locked` where it could not start.
+     * aka: atomic, inTransaction, withTransaction, begin
+     */
+    @since("0.2.0")
+    pub fn transaction<T>(body: fn(Transaction) → Result<T, SqlError>) → Result<T, SqlError>
+        let link = take()?
+        let out = link.transaction(body)
+        give(link)
+        link.again()
+        → out
+
+    /**
+     * Runs `body` as one transaction that remembers the objects it gives out: what has changed in
+     * them when `body` gives `Ok` is written and kept; an `Err` undoes everything and is the answer.
+     *
+     *     db.session(s → renamed(s, id, name))?
+     *
+     * Err: what `body` gave, or an `SqlError` of the database; `Locked` where it could not start.
+     * aka: unitOfWork, withSession
+     */
+    @since("0.2.0")
+    pub fn session<R>(body: fn(Session) → Result<R, SqlError>) → Result<R, SqlError>
+        → transaction(tx → sessionOf(tx, body))
+
+    /**
+     * Brings the tables up to date: `steps` are the changes the schema has gone through, the first
+     * one first, and those that this database has not seen are run, each with the note that it has
+     * been, in a transaction. A step is never changed once it has run anywhere: a later change is a
+     * new step. Gives how many were run now.
+     *
+     * The table `nv_schema` holds the count.
+     *
+     * Err: an `SqlError` of the step that failed; the steps before it stand.
+     * aka: migrations, upgrade, schema
+     */
+    @since("0.2.0")
+    pub fn migrate(steps: [Sql]) → Result<int, SqlError>
+        script("create table if not exists nv_schema (version integer not null)")?
+        let seen = first("select coalesce(max(version), 0) as version from nv_schema")?
+        var done = 0
+        if let row = seen
+            done = row.int("version")?
+        for i in [done, len(steps)[
+            transaction(tx → stepped(tx, steps[i], i + 1))?
+        → Ok(max(len(steps) - done, 0))
+
+    /** Closes the connections that are not in use, and each of the others as it is given back. Calls after it fail with `NotOpen`. */
+    @since("0.2.0")
+    pub fn close()
+        closed = true
+        while true
+            let link = free() ?? return
+            link.close()
+            lost()
+
+fn stepped(tx: Transaction, step: Sql, version: int) → Result<bool, SqlError>
+    tx.script(step)?
+    tx.run("insert into nv_schema (version) values ({version})")?
+    → Ok(true)
+
+// ── objects in tables ─────────────────────────────────────────────────────
+
+/**
+ * What an object holds of other tables, as a mapping says it (`Mapped.owns`, `many`, `one`, `through`):
+ * the `field` of the object, the table and key of what is there (`target`), and the column that ties the two.
+ *
+ *     owns       a list whose elements are rows of `target` that point at the object by `column`,
+ *                put in, written row by row and taken out with it
+ *     many       the same rows, read with the object and written by themselves
+ *     one        the row of `target` whose key this object's `column` holds
+ *     through    a list of rows of `target`, each tied to the object by a row of the table `link`
+ *                (`column` there holds the object's key, `other` the key of the row)
+ *
+ * aka: Association, OneToMany, ManyToOne, ManyToMany, hasMany, belongsTo
+ */
+@since("0.2.0")
+pub class Relation(pub kind: str, pub field: str, pub target: Shape, pub column: str)
+    pub var order: str = ""
+    pub var link: str = ""
+    pub var other: str = ""
+    /** For `owns` and `many`: the field of each object of the list that is given the object that holds the list. */
+    pub var back: str = ""
+
+/**
+ * A table as a relation needs to know it, whatever the type of its objects: its name, the columns of
+ * its key, what its rows hold of other tables, and its mapping's `read` and `write` over `any`.
+ */
+@since("0.2.0")
+pub class Shape(pub table: str, pub keys: [str], pub relations: [Relation], pub read: fn(Row) → Result<any, SqlError>, pub write: fn(any) → Value)
+    /** The first column of the key: the one that other tables point at. */
+    fn key() → str
+        → keys[0]
+
+fn readAny<U>(of: Mapping<U>, row: Row) → Result<any, SqlError>
+    let item = of.read(row)?
+    let held: any = item
+    → Ok(held)
+
+fn writeAny<U>(of: Mapping<U>, item: any) → Value
+    → of.write(item as! U)
+
+/** The shape of the table of a mapping. */
+fn shapeOf<U>(of: Mapping<U>) → Shape
+    → Shape(of.table(), of.keys(), of.relations(), row → readAny<U>(of, row), item → writeAny<U>(of, item))
+
+/** The shape of no table: what a field that is left out has in place of one. */
+fn noShape() → Shape
+    → Shape("", [""], [], row → Err(BadRow("no table")), item → Nil)
+
+let OWNS = "owns"
+let MANY = "many"
+let ONE = "one"
+let THROUGH = "through"
+let LEFT = "left"
+/** The kinds whose rows are written with the object that holds them. */
+let WRITTEN = ["owns", "through"]
+
+/**
+ * How a type is kept in a table: the table, what an object's columns hold, and the object a row describes.
+ *
+ *     class Docs : Mapping<Doc>
+ *         fn table() → str
+ *             → "docs"
+ *         fn write(d: Doc) → Value
+ *             → Map(["id": Fields.ofInt(d.id), "name": Str(d.name)])
+ *         fn read(row: Row) → Result<Doc, SqlError>
+ *             let d = Doc(row.text("name")?)
+ *             d.id = row.optInt("id")?
+ *             → Ok(d)
+ *         fn keyed(d: Doc, id: int) → Doc
+ *             d.id = id
+ *             → d
+ *
+ * `Mapped` is the mapping of a type that derives `Value`, with nothing to write.
+ *
+ * aka: RowMapper, Entity, Repository, Model
+ */
+@since("0.2.0")
+pub interface Mapping<T>
+    /** The name of the table. */
+    fn table() → str
+
+    /** A `Map` from the name of each column to what it holds for this object. A key that is `Nil` is left for the database to give. */
+    fn write(item: T) → Value
+
+    /**
+     * The object that a row of the table describes.
+     *
+     * Err: `BadRow` where the row is not one.
+     */
+    fn read(row: Row) → Result<T, SqlError>
+
+    /**
+     * The columns that are the key of a row. One, a whole number, is given by the database where the
+     * object has none; several are the object's own to say. As it stands, the column `id`.
+     */
+    fn keys() → [str]
+        → ["id"]
+
+    /** The object with the key that the database gave it when it was inserted, which is what `Table.insert` gives. As it stands, the object as it was. */
+    fn keyed(item: T, id: int) → T
+        → item
+
+    /** What an object holds of other tables. As it stands, nothing. */
+    fn relations() → [Relation]
+        → []
+
+/** `pageCount` as a column is named: `page_count`. */
+fn snake(name: str) → str
+    var out = ""
+    for c in name.chars()
+        if c.isUpper() ∧ out ≠ ""
+            out = out + "_"
+        out = out + c.toLower().toString()
+    → out
+
+/** `page_count` as a field is named: `pageCount`. */
+fn camel(name: str) → str
+    let parts = name.split("_")
+    var out = parts[0]
+    for part in parts.drop(1) if part ≠ ""
+        out = out + part[0, 0].upper() + part.substring(1)
+    → out
+
+/** The relation that a name is the field of, whichever way the name is written. */
+fn relationOf(relations: [Relation], name: str) → Relation?
+    → relations.find(r → r.field == snake(name))
+
+/** A value under a relation with its names changed: an object, or each object of a list. */
+fn renamedIn(v: Value, relation: Relation, rename: fn(str) → str) → Value
+    → match v
+        List(items): → List([renamed(e, relation.target.relations, rename) for e in items])
+        _:           → renamed(v, relation.target.relations, rename)
+
+/** An object as a map with every name changed, and so on into what it holds of other tables. */
+fn renamed(v: Value, relations: [Relation], rename: fn(str) → str) → Value
+    let entries = v.asMap() ?? → v
+    var out: [str: Value] = [:]
+    for k in entries.keys()
+        let inner = entries[k]!
+        out[rename(k)] = relationOf(relations, k) ?▷ renamedIn(inner, _, rename) ?? inner
+    → Map(out)
+
+/**
+ * The mapping of a type that derives `Value`: each field is a column of the same name in snake case
+ * (`pageCount` is `page_count`), and the key is the column `id`.
+ *
+ *     @derive(Value)
+ *     class Doc(var name: str, var pageCount: int)
+ *         var id: int? = nil
+ *
+ *     fn docs() → Mapped<Doc>
+ *         → Mapped<Doc>("docs", d → d.toValue(), v → Doc.fromValue(v))
+ *     let kept = Table<Doc>(db, docs()).insert(d)?            kept.id is the key the database gave
+ *
+ *     docs().owns("pages", pages(), "doc_id", "number")       var pages: [Page]: its rows of `pages`, kept with it
+ *     docs().many("notes", notes(), "doc_id")                 var notes: [Note]: read with it, written by themselves
+ *     notes().one("doc", docs(), "doc_id")                    var doc: Doc?: the row its column `doc_id` names
+ *     docs().through("tags", tags(), "doc_tags", "doc_id", "tag_id")     var tags: [Tag], tied by rows of `doc_tags`
+ *     marks().keyedBy(["doc_id", "reader"])                   a key of two columns
+ *     docs().without(["pages"])                               the field is in no column: a doc without its pages
+ *
+ * What an object holds of other tables is read with it, as deep as the mappings say, with one query
+ * for each relation however many objects were found, and set in its field by name (`Fielded`): the
+ * field is a `var` of the body, and a row that is reached twice is one object. The way back is a
+ * `weak var` that `owns` and `many` set where they are told its name:
+ *
+ *     class Page(number: int, text: str)
+ *         weak var doc: Doc? = nil                            no part of the page's value: only ever set
+ *     docs().owns("pages", pages(), "doc_id", "number", "doc")
+ *
+ * A field that is not `weak` is part of the object's value, so two objects that hold each other in
+ * such fields have no value that ends: one of the two ways is `weak`.
+ * A field that is a list, a map or another object and is no relation is JSON in its column, and is
+ * read back from a column that the table declares with the type `json`.
+ */
+@since("0.2.0")
+pub class Mapped<T>(name: str, toValue: fn(T) → Value, fromValue: fn(Value) → Result<T, str>) : Mapping<T>
+    var keyColumns: [str] = ["id"]
+    var held: [Relation] = []
+
+    /** Says what a field holds of other tables, in place of what was said of it before. */
+    fn hold(relation: Relation) → Mapped<T>
+        held = [r for r in held if r.field ≠ relation.field] + [relation]
+        → self
+
+    /**
+     * The same mapping without some fields: they are in no column, and an object that is read has
+     * what its type gives them. For the fields that another mapping of the type reads from other
+     * tables: a list to show, of documents without their pages.
+     *
+     * aka: ignore, transient, exclude
+     */
+    @since("0.2.0")
+    pub fn without(fields: [str]) → Mapped<T>
+        for field in fields
+            _ = hold(Relation(LEFT, snake(field), noShape(), ""))
+        → self
+
+    /** The same mapping with other columns as the key: one, or the several that together name a row. */
+    @since("0.2.0")
+    pub fn keyedBy(columns: [str]) → Mapped<T>
+        requires len(columns) > 0
+        keyColumns = columns
+        → self
+
+    /**
+     * The same mapping with the list in `field` kept as rows of another table: those whose `column`
+     * holds this object's key, in the order of the column `order`. They are part of the object: put
+     * in with it, taken out with it, and written with it row by row: a row that is new is put in, one
+     * that is gone taken out, and one that is still there changed in what differs. With `back`, each of them that
+     * is read is given this object in its field of that name, which is a `weak var` of its class.
+     *
+     * aka: hasMany, oneToMany, children, cascade, composition
+     */
+    @since("0.2.0")
+    pub fn owns<U>(field: str, of: Mapping<U>, column: str, order: str = "", back: str = "") → Mapped<T>
+        let relation = Relation(OWNS, snake(field), shapeOf<U>(of), column)
+        relation.order = order
+        relation.back = back
+        → hold(relation)
+
+    /**
+     * The same mapping with the list in `field` read from another table: the rows whose `column` holds
+     * this object's key, in the order of the column `order`. They are objects of their own: writing
+     * this one leaves them as they are. With `back`, each is given this object in its field of that
+     * name, which is a `weak var` of its class.
+     *
+     * aka: hasMany, oneToMany
+     */
+    @since("0.2.0")
+    pub fn many<U>(field: str, of: Mapping<U>, column: str, order: str = "", back: str = "") → Mapped<T>
+        let relation = Relation(MANY, snake(field), shapeOf<U>(of), column)
+        relation.order = order
+        relation.back = back
+        → hold(relation)
+
+    /**
+     * The same mapping with the object in `field` read from another table: the row whose key this
+     * object's `column` holds; nil where the column holds nothing. Writing this object writes the key
+     * of that one into the column, and leaves that one as it is.
+     *
+     * aka: belongsTo, manyToOne, oneToOne, reference
+     */
+    @since("0.2.0")
+    pub fn one<U>(field: str, of: Mapping<U>, column: str) → Mapped<T>
+        → hold(Relation(ONE, snake(field), shapeOf<U>(of), column))
+
+    /**
+     * The same mapping with the list in `field` read from another table by way of a third: a row of
+     * `link` ties this object (its key in `column`) to each (its key in `other`). Writing this object
+     * writes those ties anew, and leaves the objects of the list as they are.
+     *
+     * aka: manyToMany, hasAndBelongsToMany, joinTable
+     */
+    @since("0.2.0")
+    pub fn through<U>(field: str, of: Mapping<U>, link: str, column: str, other: str) → Mapped<T>
+        let relation = Relation(THROUGH, snake(field), shapeOf<U>(of), column)
+        relation.link = link
+        relation.other = other
+        → hold(relation)
+
+    /** The name of the table. */
+    @since("0.2.0")
+    pub fn table() → str
+        → name
+
+    /** The columns of the key. */
+    @since("0.2.0")
+    pub fn keys() → [str]
+        → keyColumns
+
+    /** What an object holds of other tables. */
+    @since("0.2.0")
+    pub fn relations() → [Relation]
+        → held
+
+    /** The fields of the object, each under the name of its column. */
+    @since("0.2.0")
+    pub fn write(item: T) → Value
+        → renamed(toValue(item), held, k → snake(k))
+
+    /**
+     * The object whose fields are the columns of the row.
+     *
+     * Err: `BadRow` where the type's `fromValue` does not take the row; the reason names the field.
+     */
+    @since("0.2.0")
+    pub fn read(row: Row) → Result<T, SqlError>
+        match fromValue(renamed(row.toValue(), held, k → camel(k)))
+            Ok(item): → Ok(item)
+            Err(why): → Err(BadRow("a row of {name}: {why}"))
+
+    /**
+     * The object with the key that the database gave it in its field: the same object, where its
+     * class has the field as a `var` of its body (`var id: int? = nil`); else a new one, made of its
+     * fields and the key.
+     */
+    @since("0.2.0")
+    pub fn keyed(item: T, id: int) → T
+        let field = camel(keyColumns[0])
+        let object: any = item
+        if (object as? Fielded ?▷ _.setField(field, id)) ?? false
+            → item
+        let v = toValue(item)
+        _ = v.put(field, Int(id))
+        for relation in held if relation.kind == OWNS
+            for child in v.listAt(camel(relation.field)) ?? []
+                _ = child.put(camel(relation.column), Int(id))
+        → fromValue(v).value() ?? item
+
+// ── rows, as maps from the names of their columns ────────────────────────────────
+
+/** What a row holds in a column; `Nil` where it has no such column. */
+fn inColumn(row: [str: Value], column: str) → Value
+    if let v = row[column]
+        → v
+    → Nil
+
+fn setting(column: str, v: Value) → Sql
+    let out: Sql = "{Sql.name(column)} = {v}"
+    → out
+
+/** The key of a row of a table, as the query that gives the keys of the rows a condition holds for. */
+fn keysOf(shape: Shape, at: Sql) → Sql
+    → "select {Sql.name(shape.key())} from {Sql.name(shape.table)} where {at}"
+
+/** The columns that are a row's own: all but what it holds of other tables, and with the key of each `one` in its column. */
+fn ownColumns(shape: Shape, entries: [str: Value]) → [str: Value]
+    var row = [k: entries[k]! for k in entries.keys() if relationOf(shape.relations, k) == nil]
+    for relation in shape.relations if relation.kind == ONE
+        let there = inColumn(entries, relation.field).asMap() ?? continue
+        row[relation.column] = inColumn(there, relation.target.key())
+    → row
+
+/** Puts a row into a table, a column that holds nothing left for the database to fill, and gives the key the database says it gave. */
+fn put(on: SqlRunner, table: str, row: [str: Value]) → Result<int, SqlError>
+    let names = [k for k in row.keys() if ¬row[k]!.isNil()]
+    if len(names) == 0
+        → on.insert("insert into {Sql.name(table)} default values")
+    let places = Sql.list([row[k]! for k in names])
+    let listed = Sql.joined([Sql.name(k) for k in names], ", ")
+    → on.insert("insert into {Sql.name(table)} ({listed}) values ({places})")
+
+/** What a row holds under a relation, as the objects of a list. */
+fn elements(entries: [str: Value], relation: Relation) → Result<[[str: Value]], SqlError>
+    var out: [[str: Value]] = []
+    for element in inColumn(entries, relation.field).asList() ?? []
+        out.push(element.asMap() ?? → Err(BadRow("an element of {relation.field} is not an object with fields")))
+    → Ok(out)
+
+/** The rows that an object with `key` holds under a relation, written: those it owns as rows of their table, those it is tied to as rows of the table between. */
+fn putRelated(on: SqlRunner, relation: Relation, key: Value, entries: [str: Value]) → Result<bool, SqlError>
+    for element in elements(entries, relation)?
+        if relation.kind == OWNS
+            element[relation.column] = key
+            putRow(on, relation.target, element)?
+        if relation.kind == THROUGH
+            put(on, relation.link, [relation.column: key, relation.other: inColumn(element, relation.target.key())])?
+    → Ok(true)
+
+/** Takes out what the objects of some keys hold under a relation: the rows they own, with all of theirs, and their ties. */
+fn dropRelated(on: SqlRunner, relation: Relation, keys: Sql) → Result<bool, SqlError>
+    if relation.kind == OWNS
+        dropRows(on, relation.target, "{Sql.name(relation.column)} in ({keys})")?
+    if relation.kind == THROUGH
+        on.run("delete from {Sql.name(relation.link)} where {Sql.name(relation.column)} in ({keys})")?
+    → Ok(true)
+
+/**
+ * Puts an object in: its own row, then what it owns and its ties. The key of the row, which the
+ * database gave where the object had none; it is then in `entries` too, as the key of its owner is
+ * in the entries of each object that is owned, for `keysInto` to give to the objects.
+ */
+fn putRow(on: SqlRunner, shape: Shape, entries: [str: Value]) → Result<Value, SqlError>
+    let given = put(on, shape.table, ownColumns(shape, entries))?
+    let has = inColumn(entries, shape.key())
+    let key: Value = if len(shape.keys) == 1 ∧ has.isNil() then Int(given) else has
+    entries[shape.key()] = key
+    for relation in shape.relations
+        putRelated(on, relation, key, entries)?
+    → Ok(key)
+
+/** Writes an object over the row a condition holds for; where `before` is what was read, only what differs from it. True where there was such a row. */
+fn changeRow(on: SqlRunner, shape: Shape, entries: [str: Value], before: [str: Value], at: Sql) → Result<bool, SqlError>
+    let row = ownColumns(shape, entries)
+    let was = ownColumns(shape, before)
+    let names = [k for k in row.keys() if k ∉ shape.keys ∧ row[k]! ≠ inColumn(was, k)]
+    let table = Sql.name(shape.table)
+    var there = true
+    if len(names) > 0
+        let sets = Sql.joined([setting(k, row[k]!) for k in names], ", ")
+        there = on.run("update {table} set {sets} where {at}")? > 0
+    else if len(before) == 0
+        there = (on.first("select 1 from {table} where {at}")?) ≠ nil
+    if ¬there
+        → Ok(false)
+    for relation in shape.relations if inColumn(entries, relation.field) ≠ inColumn(before, relation.field)
+        changeRelated(on, shape, relation, entries, before, at)?
+    → Ok(true)
+
+/** Writes what an object holds under one relation: its ties anew, and what it owns row by row. */
+fn changeRelated(on: SqlRunner, shape: Shape, relation: Relation, entries: [str: Value], before: [str: Value], at: Sql) → Result<bool, SqlError>
+    let key = inColumn(entries, shape.key())
+    if relation.kind == OWNS
+        → changeOwned(on, relation, key, entries, before)
+    dropRelated(on, relation, keysOf(shape, at))?
+    → putRelated(on, relation, key, entries)
+
+/** What a row is known by among the rows of its table: its key as one text; nil where it has none yet. */
+fn keyText(shape: Shape, row: [str: Value]) → str?
+    let parts = [inColumn(row, k) for k in shape.keys]
+    if ∃ v ∈ parts: v.isNil()
+        → nil
+    → [v.toJson() for v in parts].join(",")
+
+/**
+ * The rows that an object owned under a relation before it changed, each by its key: as they were
+ * read, where that is known (a session), and else as they are in the table now.
+ */
+fn ownedBefore(on: SqlRunner, relation: Relation, key: Value, before: [str: Value]) → Result<[str: [str: Value]], SqlError>
+    var rows: [[str: Value]] = []
+    if let known = before[relation.field]
+        rows = [e.asMap() ?? [:] for e in known.asList() ?? []]
+    else
+        let found = on.query("select * from {Sql.name(relation.target.table)} where {Sql.name(relation.column)} = {key}")?
+        rows = [row.toValue().asMap() ?? [:] for row in found]
+    var was: [str: [str: Value]] = [:]
+    for row in rows
+        row[relation.column] = key
+        let name = keyText(relation.target, row) ?? continue
+        was[name] = row
+    → Ok(was)
+
+/**
+ * Writes what an object owns under a relation, row by row: a row that is new is put in, one that
+ * is gone is taken out with all of its own, and one that is still there is changed in what
+ * differs, so that a row keeps its place and whatever points at it.
+ */
+fn changeOwned(on: SqlRunner, relation: Relation, key: Value, entries: [str: Value], before: [str: Value]) → Result<bool, SqlError>
+    let target = relation.target
+    let was = ownedBefore(on, relation, key, before)?
+    var still: [str: bool] = [:]
+    for element in elements(entries, relation)?
+        element[relation.column] = key
+        let name = keyText(target, element) ?? ""
+        if was[name] == nil
+            putRow(on, target, element)?
+            continue
+        still[name] = true
+        changeRow(on, target, element, was[name]!, whoseRow(target, element)?)?
+    for name in was.keys() if still[name] == nil
+        dropRows(on, target, whoseRow(target, was[name]!)?)?
+    → Ok(true)
+
+/** Takes out the rows a condition holds for, what they own and their ties first. How many rows went. */
+fn dropRows(on: SqlRunner, shape: Shape, at: Sql) → Result<int, SqlError>
+    for relation in shape.relations
+        dropRelated(on, relation, keysOf(shape, at))?
+    → on.run("delete from {Sql.name(shape.table)} where {at}")
+
+/** The condition that holds for the row of an object, by its key. */
+fn whoseRow(shape: Shape, entries: [str: Value]) → Result<Sql, SqlError>
+    var terms: [Sql] = []
+    for k in shape.keys
+        let v = inColumn(entries, k)
+        if v.isNil()
+            → Err(BadRow("an object of {shape.table} with no {k} has no row yet: insert it"))
+        terms.push(setting(k, v))
+    → Ok(Sql.joined(terms, " and "))
+
+/** True where writing an object would change a row: its own columns differ from what was read, or what it owns, or its ties. */
+fn differs(shape: Shape, now: [str: Value], before: [str: Value]) → bool
+    if Map(ownColumns(shape, now)) ≠ Map(ownColumns(shape, before))
+        → true
+    → ∃ r ∈ shape.relations: r.kind ∈ WRITTEN ∧ inColumn(now, r.field) ≠ inColumn(before, r.field)
+
+/** Sets a field of an object to the whole number that its row has in a column, where it has such a field. */
+fn columnInto(object: Fielded, row: [str: Value], column: str) → bool
+    let n = inColumn(row, column).asInt() ?? → false
+    → object.setField(camel(column), n)
+
+/** Gives the objects that one object owns under a relation what their rows were written with: the key of their owner, their own, and the way back. */
+fn ownedKeys(relation: Relation, owner: Fielded, entries: [str: Value]) → bool
+    let held = owner.field(camel(relation.field)) ?? → false
+    let children = Fields.items(held) ?? → false
+    let rows = inColumn(entries, relation.field).asList() ?? []
+    for (i, child) in children.enumerate() if i < len(rows)
+        let row = rows[i].asMap() ?? continue
+        let object = child as? Fielded ?? continue
+        _ = columnInto(object, row, relation.column)
+        _ = object.setField(camel(relation.back), owner)
+        _ = keysInto(relation.target, child, row)
+    → true
+
+/**
+ * Gives an object, and the objects it owns, the keys that their rows were written with: what the
+ * database gave, and the key of each owner in what it owns. The objects stay the ones they were.
+ */
+fn keysInto(shape: Shape, item: any, entries: [str: Value]) → bool
+    let object = item as? Fielded ?? → false
+    _ = columnInto(object, entries, shape.key())
+    for relation in shape.relations if relation.kind == OWNS
+        _ = ownedKeys(relation, object, entries)
+    → true
+
+// ── objects, read ─────────────────────────────────────────────────────────────────
+
+/** An object that was read: the shape it was read by, its columns as they were then, and whether another object owns it. */
+class Known(item: any, var shape: Shape, part: bool)
+    var before: Value = Nil
+
+/**
+ * The objects read so far, by table and key, so that a row that is reached twice is one object:
+ * for one question of a `Table`, or for the life of a `Session`, which also keeps each as it was read.
+ */
+class Loading(tracking: bool)
+    var known: [str: Known] = [:]
+    var touched: [str] = []
+
+    /** What an object with these columns is known by; nil where it has no key, and so is known to nobody. */
+    fn name(shape: Shape, entries: Value) → str?
+        let parts = [(entries.get(k) ?? Nil) for k in shape.keys]
+        if ∃ v ∈ parts: v.isNil()
+            → nil
+        → shape.table + " " + [v.toJson() for v in parts].join(",")
+
+    /** The object of a row: the one that is known for it, or a new one, known from now on. */
+    fn objectOf(shape: Shape, row: Row, part: bool) → Result<any, SqlError>
+        let name = name(shape, row.toValue()) ?? → shape.read(row)
+        if let known = known[name]
+            if len(known.shape.relations) < len(shape.relations)
+                known.shape = shape
+            touched.push(name)
+            → Ok(known.item)
+        let made = Known(shape.read(row)?, shape, part)
+        known[name] = made
+        touched.push(name)
+        → Ok(made.item)
+
+    /** Keeps each object that was read since the last time as it is now, which is as it is in its table. */
+    fn settle()
+        for name in touched if tracking
+            let known = known[name] ?? continue
+            known.before = known.shape.write(known.item)
+        touched = []
+
+/** Sets a field of an object to what was read for it. */
+fn handed(shape: Shape, item: any, field: str, to: any) → Result<bool, SqlError>
+    let name = camel(field)
+    let settable = item as? Fielded ?? → Err(BadRow("an object of {shape.table} takes no {name}: its class is to say @derive(Value), or to be a Fielded"))
+    if settable.setField(name, to)
+        → Ok(true)
+    → Err(BadRow("the field {name} of an object of {shape.table} cannot be set: it is to be a `var` in the body of the class, of the type that the relation gives"))
+
+/** The rows of a table whose `column` holds any of the numbers, in the order of some columns. */
+fn rowsWith(on: SqlRunner, table: str, column: str, numbers: [int], order: [str]) → Result<[Row], SqlError>
+    let ordered = Sql.joined([Sql.name(c) for c in order if c ≠ ""], ", ")
+    var rows: [Row] = []
+    for some in numbers.unique().chunked(500)
+        rows.pushAll(on.query("select * from {Sql.name(table)} where {Sql.name(column)} in ({Sql.ints(some)}) order by {ordered}")?)
+    → Ok(rows)
+
+/** The numbers some rows hold in a column, those that hold nothing left out. */
+fn numbersIn(rows: [Row], column: str) → Result<[int], SqlError>
+    var out: [int] = []
+    for row in rows
+        if let n = row.optInt(column)?
+            out.push(n)
+    → Ok(out)
+
+/** Where each row is in its list, by the number it holds in a column. */
+fn placed(rows: [Row], column: str) → Result<[int: int], SqlError>
+    var at: [int: int] = [:]
+    for (i, row) in rows.enumerate()
+        at[row.int(column)?] = i
+    → Ok(at)
+
+/** Gives each object the list of the objects of another table whose rows point at it, and each of those the way back where the relation says one. */
+fn fillMany(on: SqlRunner, loading: Loading, shape: Shape, relation: Relation, rows: [Row], items: [any]) → Result<bool, SqlError>
+    let order = [relation.column, relation.order]
+    let theirRows = rowsWith(on, relation.target.table, relation.column, numbersIn(rows, shape.key())?, order)?
+    let theirs = objects(on, loading, relation.target, theirRows, relation.kind == OWNS)?
+    var lists: [int: [any]] = [:]
+    for (i, row) in theirRows.enumerate()
+        let owner = row.int(relation.column)?
+        let sofar: [any] = lists[owner] ?? []
+        lists[owner] = sofar + [theirs[i]]
+    for (i, row) in rows.enumerate()
+        let mine: [any] = lists[row.int(shape.key())?] ?? []
+        handed(shape, items[i], relation.field, mine)?
+        for child in mine if relation.back ≠ ""
+            handed(relation.target, child, relation.back, items[i])?
+    → Ok(true)
+
+/** Gives each object the object of another table that its column names; a column that holds nothing, or names no row, gives none. */
+fn fillOne(on: SqlRunner, loading: Loading, shape: Shape, relation: Relation, rows: [Row], items: [any]) → Result<bool, SqlError>
+    let key = relation.target.key()
+    let order = [key]
+    let theirRows = rowsWith(on, relation.target.table, key, numbersIn(rows, relation.column)?, order)?
+    let theirs = objects(on, loading, relation.target, theirRows, false)?
+    let at = placed(theirRows, key)?
+    for (i, row) in rows.enumerate()
+        let named = row.optInt(relation.column)? ?? continue
+        let there = at[named] ?? continue
+        handed(shape, items[i], relation.field, theirs[there])?
+    → Ok(true)
+
+/** Gives each object the list of the objects of another table that the rows of a table between tie it to. */
+fn fillThrough(on: SqlRunner, loading: Loading, shape: Shape, relation: Relation, rows: [Row], items: [any]) → Result<bool, SqlError>
+    let key = relation.target.key()
+    let tied = [relation.column, relation.other]
+    let ties = rowsWith(on, relation.link, relation.column, numbersIn(rows, shape.key())?, tied)?
+    let order = [key, relation.order]
+    let theirRows = rowsWith(on, relation.target.table, key, numbersIn(ties, relation.other)?, order)?
+    let theirs = objects(on, loading, relation.target, theirRows, false)?
+    let at = placed(theirRows, key)?
+    var lists: [int: [any]] = [:]
+    for tie in ties
+        let there = at[tie.int(relation.other)?] ?? continue
+        let sofar: [any] = lists[tie.int(relation.column)?] ?? []
+        lists[tie.int(relation.column)?] = sofar + [theirs[there]]
+    for (i, row) in rows.enumerate()
+        let mine: [any] = lists[row.int(shape.key())?] ?? []
+        handed(shape, items[i], relation.field, mine)?
+    → Ok(true)
+
+/** Gives the objects of some rows what one relation says they hold. */
+fn fill(on: SqlRunner, loading: Loading, shape: Shape, relation: Relation, rows: [Row], items: [any]) → Result<bool, SqlError>
+    if len(rows) == 0
+        → Ok(true)
+    → match relation.kind
+        "one":     → fillOne(on, loading, shape, relation, rows, items)
+        "through": → fillThrough(on, loading, shape, relation, rows, items)
+        "left":    → Ok(true)
+        _:         → fillMany(on, loading, shape, relation, rows, items)
+
+/** The objects of some rows of a table, each with what it holds of other tables, and those with theirs. */
+fn objects(on: SqlRunner, loading: Loading, shape: Shape, rows: [Row], part: bool) → Result<[any], SqlError>
+    var items: [any] = []
+    for row in rows
+        items.push(loading.objectOf(shape, row, part)?)
+    for relation in shape.relations
+        fill(on, loading, shape, relation, rows, items)?
+    → Ok(items)
+
+/** Reads, for objects that were read without it, what one relation says they hold. */
+fn fetched(on: SqlRunner, loading: Loading, shape: Shape, items: [any], field: str) → Result<bool, SqlError>
+    let relation = relationOf(shape.relations, field) ?? → Err(BadRow("the mapping of {shape.table} says nothing of a field {field}"))
+    let key = shape.key()
+    var at: [int: int] = [:]
+    for (i, item) in items.enumerate()
+        let id = (shape.write(item).get(key) ?▷ _.asInt()) ?? → Err(BadRow("an object of {shape.table} with no {key} has no row to read {field} for"))
+        at[id] = i
+    let order = [key]
+    let rows = rowsWith(on, shape.table, key, at.keys(), order)?
+    var theirs: [any] = []
+    for row in rows
+        theirs.push(items[at[row.int(key)?]!])
+    → fill(on, loading, shape, relation, rows, theirs)
+
+// ── objects in their table ───────────────────────────────────────────────────────
+
+/**
+ * The objects of a type in their table: put in, found, changed and taken out, with no SQL written.
+ *
+ *     let docs = Table<Doc>(db, Docs())             or Table<Doc>(tx, Docs()) inside a transaction
+ *     let kept = docs.insert(d)?                    the object as it is kept, with the key the database gave
+ *     docs.get(id)? → Doc?                          docs.all()?, docs.find("owner = {who} order by id desc")?
+ *     docs.update(d)?, docs.save(d)?                save: insert where it has no key or no row, update where it has
+ *     docs.delete(id)?, docs.remove(d)?, docs.deleteWhere("owner = {who}")?, docs.count()?
+ *
+ * `insert` and `save` give the object as it is kept: for a `Mapped` class the same object, with the
+ * key the database gave now in its field. Where the mapping says what an object holds of other
+ * tables, it is read with that, as objects of their own classes (a row that is reached twice is one
+ * object), and written with what it owns and its ties, all or nothing. `fetch` reads later what was
+ * left out at first.
+ *
+ * In a `Session` the same is a `Tracked`, which needs no `update`.
+ *
+ * aka: Repository, Dao, Collection, Model
+ */
+@since("0.2.0")
+pub class Table<T>(on: SqlRunner, mapping: Mapping<T>)
+    /** Where the objects that are read are known: a session's, or nowhere beyond one question. */
+    var into: Loading? = nil
+
+    fn shape() → Shape
+        → shapeOf<T>(mapping)
+
+    fn named() → Sql
+        → Sql.name(mapping.table())
+
+    /** The key where it is one column, for what asks by a number. */
+    fn oneKey() → Result<Sql, SqlError>
+        let keys = mapping.keys()
+        if len(keys) ≠ 1
+            → Err(BadRow("the key of {mapping.table()} is {keys.join(" and ")}: ask with `find`, and take out with `remove`"))
+        → Ok(Sql.name(keys[0]))
+
+    /** The columns of an object. */
+    fn columns(item: T) → Result<[str: Value], SqlError>
+        let entries = mapping.write(item).asMap() ?? → Err(BadRow("the mapping of {mapping.table()} wrote something other than a map"))
+        → Ok(entries)
+
+    /** True where the database is to give the key: it is one column, and the object has nothing in it. */
+    fn keyless(entries: [str: Value]) → bool
+        let keys = mapping.keys()
+        → len(keys) == 1 ∧ inColumn(entries, keys[0]).isNil()
+
+    fn whose(entries: [str: Value]) → Result<Sql, SqlError>
+        → whoseRow(shape(), entries)
+
+    /** What `body` does to this table, all or nothing where an object is rows of several tables. */
+    fn whole<R>(body: fn(Table<T>) → Result<R, SqlError>) → Result<R, SqlError>
+        if len(mapping.relations()) == 0
+            → body(self)
+        if let db = on as? Database
+            → db.transaction(tx → body(Table<T>(tx, mapping)))
+        → body(self)
+
+    fn inserted(item: T) → Result<T, SqlError>
+        let entries = columns(item)?
+        let key = putRow(on, shape(), entries)?
+        if len(mapping.keys()) ≠ 1
+            → Ok(item)
+        let id = key.asInt() ?? → Ok(item)
+        let kept = mapping.keyed(item, id)
+        let held: any = kept
+        _ = keysInto(shape(), held, entries)
+        → Ok(kept)
+
+    /** Writes an object over its row: all of it, or, given what was read (`before`), what has changed since. */
+    fn changed(item: T, before: Value) → Result<bool, SqlError>
+        let entries = columns(item)?
+        let at = whose(entries)?
+        let there = whole(t → changeRow(t.on, shape(), entries, before.asMap() ?? [:], at))?
+        let held: any = item
+        _ = keysInto(shape(), held, entries)
+        → Ok(there)
+
+    /** The objects of some rows, each with what it holds of other tables. */
+    fn loaded(rows: [Row]) → Result<[T], SqlError>
+        let loading = into ?? Loading(false)
+        let items = objects(on, loading, shape(), rows, false)?
+        loading.settle()
+        → Ok([item as! T for item in items])
+
+    /**
+     * Reads, for objects that were read without it, what they hold in a field that this table's
+     * mapping says is of another table: a list's documents and then, for the few that are opened,
+     * their pages, by `Table<Doc>(db, docs()).fetch(some, "pages")`. One query however many objects.
+     *
+     * Err: an `SqlError`; `BadRow` where the mapping says nothing of the field, or an object has no key.
+     * aka: load, include, initialize, lazy, populate, preload
+     */
+    @since("0.2.0")
+    pub fn fetch(items: [T], field: str) → Result<[T], SqlError>
+        let loading = into ?? Loading(false)
+        var held: [any] = []
+        for item in items
+            held.push(item)
+        fetched(on, loading, shape(), held, snake(field))?
+        loading.settle()
+        → Ok(items)
+
+    /**
+     * Puts an object in as a new row, and gives it as it is kept: with the key the database gave,
+     * where it had none. For a `Mapped` class that is the object passed, its key field set; a type
+     * whose key cannot be set (a record, a field of the constructor) is given as a new object. The
+     * objects it owns stay the ones they were, each with the key of its owner now in its field for
+     * it, and the way back where the mapping says one.
+     *
+     * Err: an `SqlError`: `Violation` where the row breaks a rule of the table.
+     * aka: add, create, persist
+     */
+    @since("0.2.0")
+    pub fn insert(item: T) → Result<T, SqlError>
+        → whole(t → t.inserted(item))
+
+    /**
+     * Writes an object over the row of its key, and says whether there was such a row.
+     *
+     * Err: an `SqlError`; `BadRow` where the object has no key.
+     */
+    @since("0.2.0")
+    pub fn update(item: T) → Result<bool, SqlError>
+        → changed(item, Fields.none())
+
+    /**
+     * Puts an object in or writes it over its row: `insert` where it has no key or no row, else
+     * `update`. Gives the object as it is kept.
+     *
+     * Err: an `SqlError`.
+     * aka: upsert, put, store, persist
+     */
+    @since("0.2.0")
+    pub fn save(item: T) → Result<T, SqlError>
+        if keyless(columns(item)?)
+            → insert(item)
+        if update(item)?
+            → Ok(item)
+        → insert(item)
+
+    /**
+     * The object with a key; `Ok(nil)` where the table has no such row.
+     *
+     * Err: an `SqlError`; `BadRow` where the row is not an object of the type, or the key of the table is several columns.
+     * aka: find, findById, byId, load
+     */
+    @since("0.2.0")
+    pub fn get(id: int) → Result<T?, SqlError>
+        let key = oneKey()?
+        let found = loaded(on.query("select * from {named()} where {key} = {id}")?)?
+        → Ok(found.first())
+
+    /**
+     * Every object of the table, in the order of their keys.
+     *
+     * Err: an `SqlError`.
+     * aka: findAll, list
+     */
+    @since("0.2.0")
+    pub fn all() → Result<[T], SqlError>
+        let order = Sql.joined([Sql.name(k) for k in mapping.keys()], ", ")
+        → loaded(on.query("select * from {named()} order by {order}")?)
+
+    /**
+     * The objects that a condition holds for; the condition is what follows `where`, and may go on to
+     * say an order and a limit: `docs.find("owner = {who} order by id desc limit 20")`.
+     *
+     * Err: an `SqlError`.
+     * aka: where, filter, findBy, matching, select, query
+     */
+    @since("0.2.0")
+    pub fn find(condition: Sql) → Result<[T], SqlError>
+        → loaded(on.query("select * from {named()} where {condition}")?)
+
+    /**
+     * How many rows the table has, or how many a condition holds for.
+     *
+     * Err: an `SqlError`.
+     * aka: size, length
+     */
+    @since("0.2.0")
+    pub fn count(condition: Sql? = nil) → Result<int, SqlError>
+        var rest: Sql = ""
+        if let c = condition
+            rest = " where {c}"
+        let row = on.first("select count(*) as n from {named()}{rest}")? ?? → Ok(0)
+        → row.int("n")
+
+    /**
+     * Takes out the row with a key, and says whether there was one.
+     *
+     * Err: an `SqlError`: `Violation` where another table still points at the row; `BadRow` where the key of the table is several columns.
+     * aka: deleteById, destroy
+     */
+    @since("0.2.0")
+    pub fn delete(id: int) → Result<bool, SqlError>
+        let at: Sql = "{oneKey()?} = {id}"
+        → Ok(deleteWhere(at)? > 0)
+
+    /**
+     * Takes out the row of an object, by its key, and says whether there was one.
+     *
+     * Err: an `SqlError`; `BadRow` where the object has no key.
+     * aka: deleteEntity, destroy
+     */
+    @since("0.2.0")
+    pub fn remove(item: T) → Result<bool, SqlError>
+        → Ok(deleteWhere(whose(columns(item)?)?)? > 0)
+
+    /**
+     * Takes out the rows that a condition holds for, with what they own and their ties, and gives how many.
+     *
+     * Err: an `SqlError`.
+     * aka: removeWhere, deleteBy
+     */
+    @since("0.2.0")
+    pub fn deleteWhere(condition: Sql) → Result<int, SqlError>
+        → whole(t → dropRows(t.on, shape(), condition))
+
+// ── a session ─────────────────────────────────────────────────────────────────────
+
+/**
+ * A transaction that remembers the objects it gave out: what has changed in them when `body` is
+ * done is written, so nothing says `update`, and a row that is reached twice is one object.
+ *
+ *     db.session(s → renamed(s, id, name))?
+ *
+ *     fn renamed(s: Session, id: int, name: str) → Result<bool, SqlError>
+ *         let docs = s.table(docs())              a Tracked<Doc>: get, find, all, fetch, add, remove
+ *         let d = docs.get(id)? ?? → Ok(false)
+ *         d.name = name                                written when the session ends
+ *         → Ok(true)
+ *
+ * Everything is kept where `body` gives `Ok`, and undone where it gives an `Err`. A session is also
+ * what a transaction is: `s.query`, `s.run`. An object is known by its table and key however it was
+ * reached: two books by one author hold the same `Author`, which is also what the authors' table
+ * gives for that key, and a change to it is written with the rest.
+ *
+ * aka: UnitOfWork, EntityManager, DbContext, identity map
+ */
+@since("0.2.0")
+pub class Session(tx: Transaction) : SqlRunner
+    var loading: Loading = Loading(true)
+
+    /** The objects of a type in this session. */
+    @since("0.2.0")
+    pub fn table<T>(mapping: Mapping<T>) → Tracked<T>
+        → Tracked<T>(self, tx, mapping)
+
+    /** Writes one object where it differs from what was read, and says whether it did. */
+    fn write(known: Known) → Result<bool, SqlError>
+        let now = known.shape.write(known.item)
+        let entries = now.asMap() ?? [:]
+        let before = known.before.asMap() ?? [:]
+        if known.part ∨ ¬differs(known.shape, entries, before)
+            → Ok(false)
+        changeRow(tx, known.shape, entries, before, whoseRow(known.shape, entries)?)?
+        _ = keysInto(known.shape, known.item, entries)
+        known.before = known.shape.write(known.item)
+        → Ok(true)
+
+    /**
+     * Writes what has changed in the objects the session gave out, now and not when it ends, and
+     * gives how many objects were written. A `Tracked` does so before it asks the database.
+     *
+     * Err: an `SqlError`.
+     * aka: saveChanges, sync
+     */
+    @since("0.2.0")
+    pub fn flush() → Result<int, SqlError>
+        var written = 0
+        for name in loading.known.keys()
+            if write(loading.known[name]!)?
+                written += 1
+        → Ok(written)
+
+    /**
+     * Every row of the answer to a query, asked inside the session's transaction.
+     *
+     * Err: an `SqlError`.
+     */
+    @since("0.2.0")
+    pub fn query(q: Sql) → Result<[Row], SqlError>
+        → tx.query(q)
+
+    /**
+     * The first row of the answer; `Ok(nil)` where there is none.
+     *
+     * Err: an `SqlError`.
+     */
+    @since("0.2.0")
+    pub fn first(q: Sql) → Result<Row?, SqlError>
+        → tx.first(q)
+
+    /**
+     * Runs a statement that changes rows, and gives how many it changed.
+     *
+     * Err: an `SqlError`: `Violation` where a rule of the tables was broken.
+     */
+    @since("0.2.0")
+    pub fn run(q: Sql) → Result<int, SqlError>
+        → tx.run(q)
+
+    /**
+     * Runs a statement that inserts a row, and gives the key of the row.
+     *
+     * Err: an `SqlError`: `Violation` where a rule of the tables was broken.
+     */
+    @since("0.2.0")
+    pub fn insert(q: Sql) → Result<int, SqlError>
+        → tx.insert(q)
+
+/** The body of a session, and then what it changed, written. */
+fn sessionOf<R>(tx: Transaction, body: fn(Session) → Result<R, SqlError>) → Result<R, SqlError>
+    let session = Session(tx)
+    let out = body(session)?
+    session.flush()?
+    → Ok(out)
+
+/**
+ * The objects of a type in a `Session`: found, added and taken out as in a `Table`, and each
+ * remembered as it was read, so that what has changed in it since is written when the session ends.
+ * A row that is asked for again is the object that was given before, with what was changed in it.
+ *
+ * aka: DbSet, Repository, tracked entities
+ */
+@since("0.2.0")
+pub class Tracked<T>(session: Session, tx: Transaction, mapping: Mapping<T>)
+    /** The table, after what has changed so far is written, so that what it finds is as the objects are. */
+    fn table() → Result<Table<T>, SqlError>
+        session.flush()?
+        let table = Table<T>(tx, mapping)
+        table.into = session.loading
+        → Ok(table)
+
+    /**
+     * The object with a key; `Ok(nil)` where the table has no such row.
+     *
+     * Err: an `SqlError`; `BadRow` where the row is not an object of the type.
+     */
+    @since("0.2.0")
+    pub fn get(id: int) → Result<T?, SqlError>
+        → (table()?).get(id)
+
+    /**
+     * The objects that a condition holds for, as `Table.find` gives them.
+     *
+     * Err: an `SqlError`.
+     */
+    @since("0.2.0")
+    pub fn find(condition: Sql) → Result<[T], SqlError>
+        → (table()?).find(condition)
+
+    /**
+     * Every object of the table, in the order of their keys.
+     *
+     * Err: an `SqlError`.
+     */
+    @since("0.2.0")
+    pub fn all() → Result<[T], SqlError>
+        → (table()?).all()
+
+    /**
+     * Reads, for objects of the session, what they hold in a field that the mapping says is of
+     * another table, as `Table.fetch` does; from then on it is written with them.
+     *
+     * Err: an `SqlError`; `BadRow` where the mapping says nothing of the field.
+     */
+    @since("0.2.0")
+    pub fn fetch(items: [T], field: str) → Result<[T], SqlError>
+        → (table()?).fetch(items, field)
+
+    /**
+     * Puts an object in as a new row, now, and gives it as it is kept and as the session knows it from here on.
+     *
+     * Err: an `SqlError`: `Violation` where the row breaks a rule of the table.
+     * aka: insert, persist, attach
+     */
+    @since("0.2.0")
+    pub fn add(item: T) → Result<T, SqlError>
+        let table = table()?
+        let kept = table.insert(item)?
+        let shape = table.shape()
+        let now = mapping.write(kept)
+        let name = session.loading.name(shape, now) ?? → Ok(kept)
+        let known = Known(kept, shape, false)
+        known.before = now
+        session.loading.known[name] = known
+        → Ok(kept)
+
+    /**
+     * Takes the row of an object out, now, and says whether there was one. The session knows it no more.
+     *
+     * Err: an `SqlError`; `BadRow` where the object has no key.
+     * aka: delete
+     */
+    @since("0.2.0")
+    pub fn remove(item: T) → Result<bool, SqlError>
+        let table = table()?
+        if let name = session.loading.name(table.shape(), mapping.write(item))
+            session.loading.known.remove(name)
+        → table.remove(item)

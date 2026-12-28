@@ -40,6 +40,8 @@ a different result.
 | `async`, `await` | Nothing: a call returns when it is done. `spawn f()` runs one alongside |
 | `"{}"` or `"a{2}"` as text | `{` in a string starts an interpolation. Write `\{`, or a raw string `r"…"` |
 | `x++` | `x += 1` |
+| `"select … where id = " + id`, `f"… {id}"` as SQL | `db.query("select … where id = {id}")`: a literal given to `std.sql` is the query, and `{id}` is bound, not pasted. A `str` is not a query (`sql-text`) |
+| Reflection to turn an object into JSON or a row | `@derive(Value)` on the type: `x.toValue()`, `T.fromValue(v)` |
 | `0 <= i < n` | `0 ≤ i ∧ i < n`, or `i ∈ [0, n[`. A comparison is not chained |
 | `guard cond else` | `guard let x = e else` only; on a condition, `if` with the `return` below it |
 | `@Test`, `@Override`, an annotation of your own | Only the annotations of the language exist, in lower case: an unknown one is an error |
@@ -793,6 +795,50 @@ fn main()
 ```output
 working
 closed
+```
+
+## A database
+
+`std.sql` is the same for every database, and `std.sql.sqlite` is SQLite, which the program
+carries. A string literal given where a query is wanted is the query: what stands in `{…}` is
+bound to its place and is never part of the SQL, so a `str` put together elsewhere is not
+accepted (`sql-text`). Every call gives a `Result`. `@derive(Value)` gives a type `toValue()`
+and `fromValue(v)`, and a `Table` over a `Mapped` type keeps and reads its objects, a field
+`pageCount` in the column `page_count`. A mapping also says what an object holds of other tables
+(`owns`, `many`, `one`, `through`), which is read with it, and `db.session(s → …)` writes what
+changed in the objects it read (`nv api sql Mapped`, `nv api sql Session`).
+
+```nv
+import std.sql
+import std.sql.sqlite
+
+@derive(Value)
+class Doc(pub name: str, pub pageCount: int)
+    pub var id: int? = nil
+
+fn kept(db: Database) → Result<int, SqlError>
+    _ = db.script(r"create table docs (id integer primary key, name text not null, page_count integer not null)")?
+    let docs = Table<Doc>(db, Mapped<Doc>("docs", d → d.toValue(), v → Doc.fromValue(v)))
+    let first = docs.insert(Doc("a.pdf", 3))?
+    _ = db.transaction(tx → tx.run("insert into docs (name, page_count) values ({"b'; --"}, {12})"))?
+    let least = 2
+    for d in docs.find("page_count > {least} order by name")?
+        print("{d.id ?? 0} {d.name} {d.pageCount}")
+    let row = db.first("select count(*) as n from docs where id <> {first.id}")? ?? → Ok(0)
+    → row.int("n")
+
+fn main()
+    let db = Database.open(Sqlite.memory()) ?? → print("no database")
+    defer db.close()
+    match kept(db)
+        Ok(n):  print("{n} more")
+        Err(e): print(e.message())
+```
+
+```output
+1 a.pdf 3
+2 b'; -- 12
+1 more
 ```
 
 ## Programs of more than one file

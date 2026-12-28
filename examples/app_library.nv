@@ -1,0 +1,77 @@
+// A lending library in a database: std.sql over SQLite.
+//
+// The tables are the steps of a migration. A Book is a class that derives its mapping
+// (@derive(Value)), kept and read through a Table. Every value in a query is bound to its
+// place: the literal is the query, and what stands in {…} is never part of the SQL.
+
+import std.sql
+import std.sql.sqlite
+
+let STEPS: [Sql] = [
+    r"""create table books (
+        id integer primary key,
+        title text not null,
+        author text not null,
+        year integer not null,
+        copies integer not null check (copies >= 0),
+        unique (title, author))""",
+    r"""create table loans (
+        id integer primary key,
+        book integer not null references books (id),
+        reader text not null)"""
+]
+
+@derive(Value)
+class Book(pub title: str, pub author: str, pub year: int, pub copies: int)
+    pub var id: int? = nil
+
+fn books(on: SqlRunner) → Table<Book>
+    → Table<Book>(on, Mapped<Book>("books", b → b.toValue(), v → Book.fromValue(v)))
+
+/** One copy of a book to a reader, or the reason there is none: both changes, or neither. */
+fn lend(db: Database, title: str, reader: str) → Result<int, SqlError>
+    → db.transaction(tx → lent(tx, title, reader))
+
+fn lent(tx: Transaction, title: str, reader: str) → Result<int, SqlError>
+    let found = books(tx).find("title = {title}")?
+    let book = found.first() ?? → Err(BadRow("no book is called {title}"))
+    book.copies -= 1
+    _ = books(tx).update(book)?
+    → tx.insert("insert into loans (book, reader) values ({book.id}, {reader})")
+
+fn said(r: Result<int, SqlError>) → str
+    → match r
+        Ok(n):               → "loan {n}"
+        Err(Violation(rule, _)): → "refused ({rule})"
+        Err(e):              → "refused: {e.message()}"
+
+fn shelves(db: Database) → Result<bool, SqlError>
+    _ = db.migrate(STEPS)?
+    let shelf = books(db)
+    for b in [Book("Hunger", "Knut Hamsun", 1890, 2), Book("Kristin Lavransdatter", "Sigrid Undset", 1920, 1), Book("Naiv. Super.", "Erlend Loe", 1996, 3)]
+        _ = shelf.insert(b)?
+    let again = shelf.insert(Book("Hunger", "Knut Hamsun", 1890, 1))
+    println("{shelf.count()?} books; a second Hunger: {again.error() ?▷ _.message() ?? "kept"}")
+
+    println(said(lend(db, "Kristin Lavransdatter", "Astrid")))
+    println(said(lend(db, "Kristin Lavransdatter", "Bjørn")))
+    println(said(lend(db, "Hunger", "Bjørn")))
+    println(said(lend(db, "Sult", "Bjørn")))
+
+    // A reader's name is data, whatever it says.
+    println(said(lend(db, "Hunger", "x'); delete from loans; --")))
+    println("{len(db.query(r"select id from loans")?)} loans")
+
+    for b in shelf.find("year < {1950} order by year")?
+        println("{b.year} {b.title}: {b.copies} left")
+    let rows = db.query(r"select reader, title from loans join books on books.id = loans.book order by loans.id")?
+    for row in rows
+        println("{row.text("reader")?} has {row.text("title")?}")
+    → Ok(true)
+
+fn main()
+    let db = Database.open(Sqlite.memory()) ?? → println("no database")
+    defer db.close()
+    match shelves(db)
+        Ok(_):  println("done")
+        Err(e): println(e.message())

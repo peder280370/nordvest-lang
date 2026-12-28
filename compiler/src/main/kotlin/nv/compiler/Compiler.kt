@@ -48,7 +48,14 @@ object Compiler {
             errors += CompileError(e.message ?: "Lexer error", path, e.location.line, e.location.col, code = "lexical"); return null
         }
         val slashes = if (path.startsWith("<std>")) emptyList() else divisionWrittenAsComment(tokens, lexer.comments, path)
-        return when (val r = Parser(tokens, path).parse()) {
+        // The methods a `@derive(Value)` writes are part of the file from here on.
+        fun derived(file: SourceFile): SourceFile {
+            val problems = mutableListOf<nv.compiler.parser.DeriveValue.Problem>()
+            return nv.compiler.parser.DeriveValue.expand(file, problems).also {
+                errors += problems.map { p -> CompileError(p.message, path, p.span.start.line, p.span.start.col, p.span.end.line, p.span.end.col, "derive-value") }
+            }
+        }
+        return when (val r = parsedOf(tokens, path, ::derived)) {
             is ParseResult.Success -> {
                 moduleLine(r.file, path)?.let { errors += it }
                 errors += slashes
@@ -68,6 +75,12 @@ object Compiler {
             }
             is ParseResult.Failure -> { errors += r.errors.map { it.toCompileError(path) }; null }
         }
+    }
+
+    private fun parsedOf(tokens: List<nv.compiler.lexer.Token>, path: String, derived: (SourceFile) -> SourceFile): ParseResult = when (val r = Parser(tokens, path).parse()) {
+        is ParseResult.Success -> ParseResult.Success(derived(r.file))
+        is ParseResult.Recovered -> r.copy(file = derived(r.file))
+        is ParseResult.Failure -> r
     }
 
     /**
@@ -124,7 +137,7 @@ object Compiler {
     private fun libraryModule(name: String, errors: MutableList<CompileError>): SourceFile? {
         libraryCache[name]?.let { return it }
         val text = Compiler::class.java.getResourceAsStream("/std/${name.replace('.', '/')}.nv")?.bufferedReader()?.readText() ?: return null
-        val file = parseSource(text, "<std>/$name.nv", errors) ?: return null
+        val file = parseSource(text, "<std>/${name.replace('.', '/')}.nv", errors) ?: return null
         libraryCache[name] = file
         return file
     }
@@ -135,7 +148,7 @@ object Compiler {
         val fnRe = Regex("""^(?:@\w+(?:\([^)]*\))?\s+)*pub\s+(?:pure\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)""")
         val tyRe = Regex("""^(?:@\w+(?:\([^)]*\))?\s+)*pub\s+(?:sealed\s+class|class|struct|record|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)""")
         for (m in Elaborator.STD_MODULES) {
-            val text = Compiler::class.java.getResourceAsStream("/std/$m.nv")?.bufferedReader()?.readText() ?: continue
+            val text = Compiler::class.java.getResourceAsStream("/std/${m.replace('.', '/')}.nv")?.bufferedReader()?.readText() ?: continue
             for (line in text.lineSequence()) {
                 fnRe.find(line)?.let { fns.putIfAbsent(it.groupValues[1], m) }
                 tyRe.find(line)?.let { types.putIfAbsent(it.groupValues[1], m) }
@@ -379,8 +392,14 @@ object Compiler {
             }
             return Position(file, span.start.line, col)
         }
-        val types = analysis.types.map { (span, ty) -> TypedSpan(span.start.line, span.start.col, span.end.line, span.end.col, span.end.offset - span.start.offset, ty.zonk().show()) }
-        val uses = analysis.uses.map { u -> NameUse(u.span.start.line, u.span.start.col, u.name, nameAt(u.defFile, u.defSpan, u.name), u.kind) }
+        // The methods of a `@derive(Value)` are elaborated at the annotation, and say nothing of the text there.
+        val written = f.main?.let { nv.compiler.parser.DeriveValue.places(it) } ?: emptyList()
+        fun source(span: nv.compiler.lexer.SourceSpan) = written.none { span.start.offset >= it.start.offset && span.end.offset <= it.end.offset }
+        val types = analysis.types.filter { source(it.first) }.map { (span, ty) -> TypedSpan(span.start.line, span.start.col, span.end.line, span.end.col, span.end.offset - span.start.offset, ty.zonk().show()) }
+        val used = analysis.uses.filter { source(it.span) }.distinctBy { it.span to it.name }.map { u -> NameUse(u.span.start.line, u.span.start.col, u.name, nameAt(u.defFile, u.defSpan, u.name), u.kind) }
+        // The `Value` an annotation derives is the type of std.value, which the methods written for it use.
+        val value = f.elab?.let { e -> e.inFile(sourcePath) { e.classes["Value"] }?.let { ci -> nameAt(e.fileOf[ci], ci.decl?.span, "Value") } }
+        val uses = used + (f.main?.let { nv.compiler.parser.DeriveValue.named(it) } ?: emptyList()).map { NameUse(it.start.line, it.start.col, "Value", value, NameKind.TYPE) }
         val members = f.elab?.memberList() ?: emptyList()
         val holes = analysis.holes.map { h ->
             val ty = h.expected?.zonk()?.takeIf { it !is nv.compiler.nir.TMeta }?.show()

@@ -167,6 +167,8 @@ class Elaborator(
     internal val modules = HashMap<String, HashMap<String, Any>>()     // module alias → name → FnInfo | Global | ClassInfo
     internal val loadedModules = HashSet<String>()
     internal val fileOf = LinkedHashMap<Any, String>()
+    /** The file that is std.sql: the library's, or the module itself where it is the program (`nv test --std sql`). Its `Sql` is what a literal becomes (sqlLiteral). */
+    internal val sqlHome = HashSet<String>()
     internal val pending = ArrayDeque<FnInfo>()
     internal val initBlocks = HashMap<ClassInfo, MutableList<InitBlock>>()
     internal val delegations = HashMap<ClassInfo, List<Pair<TypeNode, Expr>>>()
@@ -526,6 +528,7 @@ class Elaborator(
 
     internal fun declareFile(file: SourceFile, library: Boolean, moduleName: String? = null) {
         currentFile = file.sourcePath
+        if (file.sourcePath == "<std>/sql.nv" || file.module?.name?.text == "std.sql") sqlHome += file.sourcePath
         val decls = flatten(file.declarations)
         val table = HashMap<String, Any>()
         fileTables[file.sourcePath] = table
@@ -603,7 +606,7 @@ class Elaborator(
                     } else {
                         val ei = EnumInfo(d.name, d.cases.map { it.name }, null, d).also { it.home = scopeOf(currentFile); it.external = compiledFile(currentFile) }
                         d.cases.forEach { ei.rawValues += it.rawValue }
-                        enums[d.name] = ei; table[d.name] = ei
+                        enums[d.name] = ei; table[d.name] = ei; fileOf[ei] = currentFile
                         for (c in d.cases) enumCases.getOrPut(c.name) { mutableListOf() } += ei
                     }
                 }
@@ -796,7 +799,7 @@ class Elaborator(
             if (s is NamedTypeNode && s.name.text in setOf("Error", "Any", "Printable", "Equatable", "Hashable", "Comparable", "Copyable")) continue
             val st = resolveType(s, scope).head() as? TClass ?: continue
             fillClass(st.info)
-            if (st.info.kind == ClassKind.INTERFACE) ci.interfaces += st.info
+            if (st.info.kind == ClassKind.INTERFACE) { ci.interfaces += st.info; ci.implemented += st }
             else {
                 if (ci.parent != null) err("'${ci.name}' has more than one superclass", s.span)
                 // The package's code calls the methods of its class directly, as it was compiled with no subclass in sight.
@@ -992,7 +995,7 @@ class Elaborator(
                     else -> {
                         val short = name.substringAfterLast('.')
                         aliases[short]?.let { a -> resolveType(a.aliasedType, a.typeParams.map { it.name }.toSet()).subst(a.typeParams.map { it.name }.zip(args).toMap()) }
-                            ?: enums[short]?.let { TEnum(it) }
+                            ?: enums[short]?.let { recordUse(if (node.name.parts.size == 1) node.name.span else memberSpan(node.name.span, short), short, it); TEnum(it) }
                             ?: if (classes[short] != null) classType(short, args, node)
                             else if (libraryType(short)) resolveType(node, tps)
                             else err("unknown type '$name'" + didYouMean(name, types = true), node.span)
@@ -1025,6 +1028,8 @@ class Elaborator(
     }
 
     private fun classType(name: String, args: List<Ty>, node: TypeNode): Ty {
+        // Where a type is named is a use of it, as a call is of a function: an editor goes from there to the class.
+        (node as? NamedTypeNode)?.let { n -> recordUse(if (n.name.parts.size == 1) n.name.span else memberSpan(n.name.span, name), name, classes[name]) }
         val ci = classes.getValue(name)
         checkVisible(ci.name, fileOf[ci], visibilityOf(ci), node.span)
         if (args.size != ci.typeParams.size) {
@@ -1166,9 +1171,20 @@ class Elaborator(
 
     /** Any value as a self-describing object. */
     internal fun toAny(x: X): X = whenKnown(x.ty, TAny) { env ->
-        if (x.ty.repr() == "ptr") retype(x, TAny) else rt("nv_box", TAny, word(x), descOf(x.ty, env))
+        when {
+            x.ty.repr() == "ptr" -> retype(x, TAny)
+            // What a type parameter stands for is known as the program runs: an object is itself, as it is where its type is written, and a number is boxed.
+            x.ty.head() is TParam -> rt("nv_some", TAny, word(x), descOf(x.ty, env))
+            else -> rt("nv_box", TAny, word(x), descOf(x.ty, env))
+        }
     }
-    internal fun fromAny(x: X, ty: Ty): X = whenKnown(ty, ty) { _ -> if (ty.repr() == "ptr") retype(x, ty) else unword(XLoad(x, Layout.BOX_VALUE), ty) }
+    internal fun fromAny(x: X, ty: Ty): X = whenKnown(ty, ty) { env ->
+        when {
+            ty.repr() == "ptr" -> retype(x, ty)
+            ty.head() is TParam -> unword(rt("nv_opt_value", TWord, x, descOf(ty, env)), ty)
+            else -> unword(XLoad(x, Layout.BOX_VALUE), ty)
+        }
+    }
 
     internal fun toStr(x: X): X = whenKnown(x.ty, TStr) { env ->
         when (x.ty.head()) {
@@ -1230,6 +1246,11 @@ class Elaborator(
         if (t is TClass && from is TClass && from.info !== t.info && from.info.isSubclassOf(t.info)) {
             // Bind the target's type arguments from the source where the hierarchy shares parameters.
             if (from.info.parent === t.info && from.args.size == t.args.size) from.args.zip(t.args).forEach { (a, b) -> unify(a, b) }
+            // And from the interface as the class names it: a Mapped<Doc> is a Mapping<Doc>, so a Mapping<U> that is given one has U.
+            from.info.implemented.firstOrNull { it.info === t.info && it.args.size == t.args.size }?.let { named ->
+                val own = from.info.typeParams.zip(from.args).toMap()
+                if (own.size == from.info.typeParams.size) named.args.zip(t.args).forEach { (a, b) -> unify(a.subst(own), b) }
+            }
             return retype(x, to)
         }
         if (t is TResult && from is TResult) {
@@ -1249,6 +1270,8 @@ class Elaborator(
 
     internal fun mismatch(expected: Ty, found: Ty, span: SourceSpan?): Nothing {
         val e = expected.zonk().show(); val f = found.zonk().show()
+        // A query from a string that was put together is how a stranger's words become SQL (injection).
+        if (sqlClass(expected) != null && found.head() == TStr) throw ElabError(SQL_TEXT, span, code = "sql-text", expected = e, found = f)
         throw ElabError("type mismatch: expected $e, found $f", span, expected = e, found = f)
     }
 
@@ -1316,16 +1339,20 @@ class Elaborator(
     internal fun killNarrowing(v: Var) { cur.narrowed.forEach { it.remove(v) } }
 
     companion object {
+        private const val SQL_TEXT = "a query is an Sql, and this is a str: text that was put together elsewhere, whose values would be part of the SQL. " +
+            "Write the query as a literal where it is used, `db.query(\"select … where id = {id}\")`, and each `{value}` is bound to its place; " +
+            "a part of a query kept in a variable is `let part: Sql = \"…\"`; `Sql.trusted(text)` is for text the program itself vouches for"
+
         /** Types that live in library modules and are loaded on first mention. */
         val LIBRARY_TYPES = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Functions that live in library modules and are loaded on first use. */
         val LIBRARY_NAMES = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Library modules that are planned (docs/roadmap.md) and do not exist yet: importing one says so. */
         val PLANNED_MODULES = setOf("archive", "bignum", "debug",
-            "signal", "sql", "unicode")
+            "signal", "unicode")
         val STD_MODULES = listOf(
             "core", "string", "math", "collections", "iter", "fmt", "io", "fs", "process", "time", "rand", "hash",
-            "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv", "crypto", "value", "mime", "toml", "template", "xml", "html", "net", "url", "http", "jwt",
+            "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv", "crypto", "value", "mime", "toml", "template", "xml", "html", "net", "url", "http", "jwt", "sql", "sql.sqlite",
         )
     }
 }

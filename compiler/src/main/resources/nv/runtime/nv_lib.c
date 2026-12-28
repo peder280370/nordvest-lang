@@ -158,32 +158,26 @@ NvStr *nv_file_read_text(NvStr *h, int64_t n) {
     }
     NvStr *s = nv_str_new(buf, (int64_t)len); free(buf); return s;
 }
-/* Up to n bytes from where the file is, each as an int; NULL at its end, or if it is closed. */
-NvArray *nv_file_read_bytes(NvStr *h, int64_t n) {
+/* Up to n bytes from where the file is; NULL at its end, or if it is closed. */
+NvBytes *nv_file_read_bytes(NvStr *h, int64_t n) {
     FILE *f = nv_handle_get(h);
     if (!f || n < 1) return NULL;
-    NvArray *a = NULL;
+    NvBytes *b = NULL;
     unsigned char buf[4096];
     while (n > 0) {
         size_t got = fread(buf, 1, n < (int64_t)sizeof buf ? (size_t)n : sizeof buf, f);
         if (got == 0) break;
-        if (!a) a = nv_array_new((int64_t)got, &nv_desc_int);
-        for (size_t i = 0; i < got; i++) nv_array_push(a, buf[i]);
+        if (!b) b = nv_bytes_new();
+        nv_bytes_add(b, buf, (int64_t)got);
         n -= (int64_t)got;
     }
-    return a;
+    return b;
 }
-/* Writes the low byte of each element. False if the file is closed or the write falls short. */
-bool nv_file_write_bytes(NvStr *h, NvArray *a) {
+/* Writes the bytes. False if the file is closed or the write falls short. */
+bool nv_file_write_bytes(NvStr *h, NvBytes *b) {
     FILE *f = nv_handle_get(h);
     if (!f) return false;
-    unsigned char buf[4096];
-    for (int64_t i = 0; i < a->len; ) {
-        size_t n = 0;
-        while (n < sizeof buf && i < a->len) buf[n++] = (unsigned char)a->data[i++];
-        if (fwrite(buf, 1, n, f) != n) return false;
-    }
-    return true;
+    return b->len == 0 || fwrite(b->data, 1, (size_t)b->len, f) == (size_t)b->len;
 }
 void nv_file_write(NvStr *h, NvStr *s)   { FILE *f = nv_handle_get(h); if (f) fwrite(s->data, 1, (size_t)s->len, f); }
 void nv_file_writeln(NvStr *h, NvStr *s) { FILE *f = nv_handle_get(h); if (f) { fwrite(s->data, 1, (size_t)s->len, f); fputc('\n', f); } }
@@ -287,15 +281,14 @@ static bool net_fill(NetSock *s) {
     s->pos = 0; s->len = got;
     return got > 0;
 }
-/* What has arrived, at most n bytes of it, each as an int: waits only while there is nothing. NULL at the end, or on a failure. */
-NvArray *nv_net_read(NvStr *h, int64_t n) {
+/* What has arrived, at most n bytes of it: waits only while there is nothing. NULL at the end, or on a failure. */
+NvBytes *nv_net_read(NvStr *h, int64_t n) {
     NetSock *s = net_of(h);
     if (!s || n < 1 || !net_fill(s)) return NULL;
     int64_t take = s->len - s->pos < n ? s->len - s->pos : n;
-    NvArray *a = nv_array_new(take, &nv_desc_int);
-    for (int64_t i = 0; i < take; i++) nv_array_push(a, s->buf[s->pos + i]);
+    NvBytes *b = nv_bytes_from(s->buf + s->pos, take);
     s->pos += take;
-    return a;
+    return b;
 }
 /* Exactly n bytes as text. NULL on a failure, which is NV_NET_CLOSED where the other side ended before n. */
 NvStr *nv_net_read_text(NvStr *h, int64_t n) {
@@ -358,18 +351,7 @@ static bool net_send(NetSock *s, const void *bytes, int64_t n) {
     return true;
 }
 bool nv_net_write(NvStr *h, NvStr *text) { NetSock *s = net_of(h); return s && net_send(s, text->data, text->len); }
-/* Writes the low byte of each element. */
-bool nv_net_write_bytes(NvStr *h, NvArray *a) {
-    NetSock *s = net_of(h);
-    if (!s) return false;
-    unsigned char buf[4096];
-    for (int64_t i = 0; i < a->len; ) {
-        int64_t n = 0;
-        while (n < (int64_t)sizeof buf && i < a->len) buf[n++] = (unsigned char)a->data[i++];
-        if (!net_send(s, buf, n)) return false;
-    }
-    return true;
-}
+bool nv_net_write_bytes(NvStr *h, NvBytes *b) { NetSock *s = net_of(h); return s && net_send(s, b->data, b->len); }
 void nv_net_finish(NvStr *h) {
     NetSock *s = net_of(h);
     if (!s || !nv_net_hold(s)) return;
@@ -403,21 +385,16 @@ static bool write_text(NvStr *p, NvStr *t, const char *mode) {
 void    nv_fs_write_text(NvStr *p, NvStr *t)  { write_text(p, t, "wb"); }
 void    nv_fs_append_text(NvStr *p, NvStr *t) { write_text(p, t, "ab"); }
 bool    nv_fs_try_write(NvStr *p, NvStr *t, bool append) { return write_text(p, t, append ? "ab" : "wb"); }
-/* A file as an array of its bytes, each an int in [0, 255]; NULL if it cannot be opened. */
-NvArray *nv_fs_read_bytes(NvStr *p) {
+/* A file as its bytes; NULL if it cannot be opened. */
+NvBytes *nv_fs_read_bytes(NvStr *p) {
     FILE *f = fopen(p->data, "rb"); if (!f) return NULL;
     NvStr *s = slurp(f); fclose(f);
-    return nv_str_bytes(s);
+    return nv_bytes_from(s->data, s->len);
 }
-/* Writes the low byte of each element. False if the file cannot be opened or written in full. */
-bool nv_fs_write_bytes(NvStr *p, NvArray *a) {
+/* Writes the bytes. False if the file cannot be opened or written in full. */
+bool nv_fs_write_bytes(NvStr *p, NvBytes *b) {
     FILE *f = fopen(p->data, "wb"); if (!f) return false;
-    unsigned char buf[4096]; bool ok = true;
-    for (int64_t i = 0; i < a->len && ok; ) {
-        size_t n = 0;
-        while (n < sizeof buf && i < a->len) buf[n++] = (unsigned char)a->data[i++];
-        ok = fwrite(buf, 1, n, f) == n;
-    }
+    bool ok = b->len == 0 || fwrite(b->data, 1, (size_t)b->len, f) == (size_t)b->len;
     return fclose(f) == 0 && ok;
 }
 bool    nv_fs_exists(NvStr *p)  { return nv_plat_exists(p->data); }
