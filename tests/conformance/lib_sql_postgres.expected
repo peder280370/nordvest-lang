@@ -1,0 +1,15 @@
+a database
+a database
+PostgreSQL: an address begins with postgres://, and this one with mysql://
+PostgreSQL: an address names a user and a host: postgres://user:password@host/database
+PostgreSQL: sslmode is disable, require, verify-ca or verify-full, and not 'maybe'
+PostgreSQL: an address says sslmode, sslrootcert, sslcert, sslkey, schema, connect_timeout or application_name after its ?, and not 'ssl'
+PostgreSQL: 'not an address' is not an address
+insert into docs (name, pages) values ($1, $2) returning "id"
+insert into t default values returning "odd""name"
+65535 values
+PostgreSQL: sslcert and sslkey go together: the certificate and its key
+PostgreSQL: no.pem and no.key are not a certificate and its key: read a TLS identity: the file no.pem cannot be read
+PostgreSQL: the server at localhost:1 cannot be reached: connect to localhost:1: refused
+PostgreSQL: the server at 127.0.0.1:PORT was reached and did not let the program in: the connection to PostgreSQL is lost: read from 127.0.0.1:PORT: timed out
+given up in time: true

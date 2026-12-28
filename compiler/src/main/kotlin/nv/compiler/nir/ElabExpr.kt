@@ -161,7 +161,8 @@ private fun Elaborator.sqlLiteral(e: InterpolatedStringExpr, sql: ClassInfo, raw
         is StringTextPart -> if (p.text.isNotEmpty()) add("literalText", XStr(if (raw) p.text else unescape(p.text)), p.span)
         is StringInterpolationPart -> {
             if (!p.formatSpec.isNullOrEmpty()) throw ElabError("a value of a query is bound as it is, so it takes no format (`:${p.formatSpec}`): format it into a variable first", p.span, code = "sql-value")
-            val x = expr(p.expr, null)
+            // A bare `nil` has no type of its own to choose by: it is bound as nothing, which every column takes.
+            val x = if (p.expr is NilExpr) XNull(TNullable(TStr)) else expr(p.expr, null)
             val t = (x.ty.head() as? TNullable)?.inner?.head() ?: x.ty.head()
             val name = when {
                 t == TInt -> "literalInt"; t == TFloat -> "literalFloat"; t == TBool -> "literalBool"; t == TStr -> "literalStr"

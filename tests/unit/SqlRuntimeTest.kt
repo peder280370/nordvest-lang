@@ -38,7 +38,7 @@ class SqlRuntimeTest : NvCompilerTestBase() {
             fn main()
                 let name = "x'; drop table t; --"
                 let none: int? = nil
-                let q: Sql = "select {name}, {none}, {1.5}, {true}, {7} from t"
+                let q: Sql = "select {name}, {none}, {1.5}, {true}, {7}, {nil} from t"
                 println(q.text())
                 println(q.values.map(v → v.kind()).join(","))
                 let part: Sql = "a = {1}"
@@ -50,7 +50,7 @@ class SqlRuntimeTest : NvCompilerTestBase() {
                 println("{whole}")
         """)
         assertFalse(ir.contains("nv_sqlite_"), "a program that opens no database names nothing of SQLite, and so links none of it")
-        assertEquals("select ?, ?, ?, ?, ? from t\ntext,null,float,int,int\nselect * from t where a = ? and b = ?\n2\nselect '{not a place}'\nselect * from t where a = ? and b = ?", runProgramOrSkip(ir))
+        assertEquals("select ?, ?, ?, ?, ?, ? from t\ntext,null,float,int,int,null\nselect * from t where a = ? and b = ?\n2\nselect '{not a place}'\nselect * from t where a = ? and b = ?", runProgramOrSkip(ir))
     }
 
     @Test fun `a string that was put together is not a query`() {
@@ -99,12 +99,16 @@ class SqlRuntimeTest : NvCompilerTestBase() {
                     let db = Database.open(Sqlite.file("$path"))?
                     db.script("create table t (n integer)")?
                     let n = db.insert("insert into t (n) values ({41})")?
+                    // The key by the name of its column, and by what the statement gives back: as another database needs it asked for.
+                    let named = db.insert("insert into t (n) values ({42})", key: "rowid")?
+                    let given = db.insert("insert into t (n) values ({43}) returning rowid")?
+                    let other = db.insert("insert into t (n) values ({44}) returning n + 100")?
                     db.close()
-                    → Ok(n)
+                    → Ok(n * 1000000 + named * 10000 + given * 1000 + other)
                 fn main()
                     println(made() ?? -1)
             """)
-            assertEquals("1", runProgramOrSkip(ir))
+            assertEquals("1023144", runProgramOrSkip(ir))
             assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(File(path).toPath())))
         } finally { dir.deleteRecursively() }
     }

@@ -4,8 +4,11 @@
  *     a quick hash for tables   fnv1a(s), murmur3(s, seed)
  *     a checksum                crc32(s)
  *     a digest as hex           sha256(s), sha512(s), md5(s) (md5 is not for security)
+ *     a digest of bytes         sha256Bytes(b) → its 32 bytes
  */
 module std.hash
+
+import std.bytes
 
 // The non-cryptographic hashes return a non-negative-or-negative 64-bit int;
 // crc32 and murmur3 return their 32-bit value. sha256 and md5 return lower-case
@@ -23,6 +26,16 @@ module std.hash
 /** SHA-256 as 64 hex digits. */
 @extern(fn: "nv_hash_sha256")  pub fn sha256(s: str) → str
     example sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+@extern(fn: "nv_hash_sha256_bytes") fn _sha256Bytes(bytes: any) → any
+/**
+ * SHA-256 of bytes, as its 32 bytes.
+ *
+ * aka: sha256Of, digest, sha256Raw
+ */
+@since("0.2.0")
+pub fn sha256Bytes(bytes: Bytes) → Bytes
+    example sha256Bytes(Bytes.ofStr("abc")).toHex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    → Bytes.held(_sha256Bytes(bytes.kept()))
 /** SHA-512 as 128 hex digits. */
 @since("0.1.0")
 @extern(fn: "nv_hash_sha512")  pub fn sha512(s: str) → str

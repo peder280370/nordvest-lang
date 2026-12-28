@@ -1,0 +1,1140 @@
+/**
+ * PostgreSQL: a database on a server, as a driver of std.sql.
+ *
+ *     by its parts          Database.open(Postgres.server("db.example.com", "app", user: "app", password: secret))?
+ *     by an address         Database.open(Postgres.url("postgres://app:secret@db.example.com/app")?)?
+ *     a schema of its own   Postgres.server(…).schema("reports")
+ *     any setting           Postgres.server(…).setting("lock_timeout", "5s")
+ *
+ * Everything else is `Database` of std.sql. The driver is written in Nordvest over `std.net` and
+ * speaks the server's own protocol (version 3), so a program carries nothing for it and needs nothing
+ * installed where it runs. It signs in with SCRAM-SHA-256, which proves the password to the server
+ * and the server's knowledge of it to the program without sending it.
+ *
+ * **The connection is encrypted (TLS) and the server's certificate checked, unless the server is this
+ * machine** (`localhost`, `127.0.0.1`, `::1`). `encrypted(trust:, pin:, identity:)` says so for any
+ * host, and names the authority or the one certificate to accept, as `Connection.secure` of std.net
+ * does, and the certificate of the program's own for a server that lets users in by one; `plain()`
+ * says that the network between is trusted. There is no way to encrypt without checking.
+ *
+ * The SQL is PostgreSQL's, and differs from SQLite's where a program meets it first:
+ *
+ *     a key the database gives     id bigint generated always as identity primary key
+ *     … and learning it            a `Table` asks by itself; `db.insert(…, key: "id")`, or `returning id` in the statement
+ *     the type of a place          what stands around it says: `where id = {id}`. Alone it is text: `select {n}::int`
+ *     a failed statement           ends its transaction: everything after it fails until the transaction is undone.
+ *                                  What may fail goes in a part of its own: `tx.transaction(part → …)`
+ *     a whole number               `integer` has 32 bits; an `int` of Nordvest fits `bigint`
+ *
+ * What a column holds comes as: `boolean` 1 or 0 (so `row.bool`), the whole-number types an int,
+ * `real` and `double precision` a float, `bytea` bytes, and every other type its text as the server
+ * writes it, but `timestamp` and `timestamptz`, which come as RFC 3339 writes a time and a program
+ * gives one ("2026-12-28T10:15:00Z"), and `json` and `jsonb`, which are JSON that `row.json` and a
+ * `Mapped` read. `numeric` is an int where it has no fraction and fits one, and else
+ * a float, which keeps some 15 of its digits: ask for `amount::text` to have them all.
+ *
+ * What an error says is the server's message without its detail, which may hold the values of a row.
+ *
+ * **A server that says nothing is not waited for without end**: each step of signing in has half a
+ * minute, or what `timeout` says; a connection that sat unused is given five seconds to answer before
+ * it is used; and with a `timeLimit` on the `Database`, which the server holds each statement to, a
+ * server that is silent five seconds past it has its connection taken for lost. Without a `timeLimit`
+ * a statement is waited for as long as it runs.
+ *
+ * Not here: sign-in by MD5 (set `password_encryption` to `scram-sha-256`) or Kerberos; SCRAM tied
+ * to the TLS channel; sockets of the file system; `COPY`, which is refused; and what `NOTIFY` sends,
+ * which is passed over. A password is proved as it is written, with no characters made alike first
+ * (SASLprep): one in letters outside ASCII signs in when it was set in the same characters. Text
+ * holds no character of number 0. A query that is left before its last row (`first`, an `each` that
+ * says false) is read to its end all the same: say `limit`.
+ */
+module std.sql.postgres
+
+import std.bytes
+import std.crypto
+import std.encoding
+import std.hash
+import std.net
+import std.sql
+import std.time
+import std.url
+
+// ── signing in ───────────────────────────────────────────────────────────────────
+
+/** The parts of a SCRAM message, `r=…,s=…,i=…`, by their letters. */
+fn attributes(message: str) → [str: str]
+    example attributes("r=abc,s=c2FsdA==,i=4096")["s"] == "c2FsdA=="
+    var out: [str: str] = [:]
+    for part in message.split(",") if part.length ≥ 2 ∧ part[1, 1] == "="
+        out[part[0, 0]] = part.substring(2)
+    → out
+
+/**
+ * One sign-in by SCRAM-SHA-256 (RFC 5802, RFC 7677), as the side that knows the password: `first`
+ * opens, `answer` gives the proof for what the server said, and `proves` checks what the server said
+ * last, which only one that knows the password (as it keeps it) can say.
+ */
+class Scram(user: str, password: str, nonce: str)
+    var salted: Bytes = Bytes()
+    var signed: str = ""
+
+    fn bare() → str
+        → "n={user},r={nonce}"
+
+    fn first() → str
+        → "n,,{bare()}"
+
+    /**
+     * The message that proves the password, for the server's first.
+     *
+     * Err: the server's message is not one of SCRAM, or does not carry on from ours.
+     */
+    fn answer(serverFirst: str) → Result<str, str>
+        let said = attributes(serverFirst)
+        let serverNonce = said["r"] ?? → Err("the server's message has no nonce")
+        let saltText = said["s"] ?? → Err("the server's message has no salt")
+        let salt = Base64.decode(saltText).value() ?? → Err("the server's salt is not Base64")
+        let rounds = (said["i"] ?? "").toInt() ?? → Err("the server's message has no count of rounds")
+        if ¬serverNonce.startsWith(nonce) ∨ serverNonce == nonce ∨ rounds < 1 ∨ rounds > 10000000
+            → Err("the server's message does not carry on from the one it was sent")
+        salted = Pbkdf2.sha256(Bytes.ofStr(password), Bytes.of(salt), rounds)
+        let clientKey = Hmac.sha256Bytes(salted, Bytes.ofStr("Client Key"))
+        let without = "c=biws,r={serverNonce}"
+        signed = "{bare()},{serverFirst},{without}"
+        let signature = Hmac.sha256Bytes(sha256Bytes(clientKey), Bytes.ofStr(signed))
+        let proof = [clientKey[i] ⊕ signature[i] for i in [0, 32[]
+        → Ok("{without},p={Base64.encode(proof)}")
+
+    /** True where the server's last message shows that it knows the password too. */
+    fn proves(serverFinal: str) → bool
+        if salted.isEmpty()
+            → false
+        let serverKey = Hmac.sha256Bytes(salted, Bytes.ofStr("Server Key"))
+        let want = Base64.encode(Hmac.sha256Bytes(serverKey, Bytes.ofStr(signed)).toArray())
+        → Secret.same(attributes(serverFinal)["v"] ?? "", want)
+
+/** What SCRAM answers to a server's first message, for the example of RFC 7677; "" where it answers nothing. */
+fn scramAnswer(user: str, password: str, nonce: str, serverFirst: str) → str
+    example scramAnswer("user", "pencil", "rOprNGfwEbeRWgbNEkqO", "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096") == "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="
+    example scramAnswer("user", "pencil", "abc", "r=xyz,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096") == ""
+    → Scram(user, password, nonce).answer(serverFirst).value() ?? ""
+
+/** Whether SCRAM takes a server's last message as proof, after its first. */
+fn scramProved(password: str, nonce: str, serverFirst: str, serverFinal: str) → bool
+    example scramProved("pencil", "rOprNGfwEbeRWgbNEkqO", "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096", "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
+    example ¬scramProved("pencil", "rOprNGfwEbeRWgbNEkqO", "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096", "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G5=")
+    let scram = Scram("user", password, nonce)
+    if scram.answer(serverFirst).isErr()
+        → false
+    → scram.proves(serverFinal)
+
+// ── messages ─────────────────────────────────────────────────────────────────────
+
+// What the server sends, by the letter each message begins with.
+let AUTHENTICATION = 82
+let ERROR = 69
+let READY = 90
+let PARAMETERS = 116
+let COLUMNS = 84
+let DATA = 68
+let COMPLETE = 67
+/** Messages that are no part of an answer: a notice, a setting, a notification, the key to cancel with, and the rows of a COPY. */
+let PASSED = [78, 83, 65, 75, 100, 99, 72, 118]
+/** The server waits for the data of a COPY. */
+let COPY_IN = [71, 87]
+
+// What is sent to it.
+let PASSWORD = 112
+let QUERY = 81
+let PARSE = 80
+let BIND = 66
+let DESCRIBE = 68
+let EXECUTE = 69
+let SYNC = 83
+let CLOSE = 67
+let COPY_FAIL = 102
+let TERMINATE = 88
+
+/** The largest message that is read: 1 GiB, which is the most a value of PostgreSQL can be. */
+let LARGEST = 1073741824
+
+// The types whose text is read as something other than text, by the number PostgreSQL knows each by.
+let BOOL = 16
+let BYTEA = 17
+let WHOLE = [20, 21, 23, 26]
+let FLOATING = [700, 701]
+let NUMERIC = 1700
+/** `timestamp` and `timestamptz`. */
+let STAMPS = [1114, 1184]
+
+/** The name of a type, as a table declares it, for the types that have a number of their own. */
+fn typeName(oid: int) → str
+    example typeName(3802) == "jsonb" ∧ typeName(23) == "integer" ∧ typeName(99999) == ""
+    → match oid
+        16:   → "boolean"
+        17:   → "bytea"
+        18:   → "char"
+        19:   → "name"
+        20:   → "bigint"
+        21:   → "smallint"
+        23:   → "integer"
+        25:   → "text"
+        26:   → "oid"
+        114:  → "json"
+        142:  → "xml"
+        700:  → "real"
+        701:  → "double precision"
+        1042: → "character"
+        1043: → "character varying"
+        1082: → "date"
+        1083: → "time"
+        1114: → "timestamp"
+        1184: → "timestamptz"
+        1186: → "interval"
+        1266: → "timetz"
+        1700: → "numeric"
+        2950: → "uuid"
+        3802: → "jsonb"
+        _:    → ""
+
+/** A message being written: text ends with a zero, and numbers have their most significant byte first. */
+class Out
+    var bytes: Bytes = Bytes()
+
+    fn text(s: str)
+        bytes.appendStr(s)
+        bytes.append(0)
+
+    fn byte(n: int)
+        bytes.append(n)
+
+    fn int16(n: int)
+        bytes.appendInt(n, 2)
+
+    fn int32(n: int)
+        bytes.appendInt(n, 4)
+
+    /** A value with its length before it; -1 and nothing for one that is NULL. */
+    fn value(v: Bytes?)
+        let held = v ?? Bytes()
+        bytes.appendInt(if v == nil then -1 else held.length, 4)
+        bytes.appendBytes(held)
+
+    /** The message of a kind: its letter, the length of the rest, and the rest. */
+    fn message(kind: int) → Bytes
+        let out = Bytes()
+        out.append(kind)
+        out.appendU32(bytes.length + 4)
+        out.appendBytes(bytes)
+        → out
+
+/** The body of a message being read. What is asked for past its end is 0, or empty: a message is never trusted to be whole. */
+class Parts(body: Bytes)
+    var at: int = 0
+
+    fn number(width: int) → int
+        at += width
+        → if at ≤ body.length then body.signed(at - width, width) else 0
+
+    fn byte() → int
+        at += 1
+        → if at ≤ body.length then body[at - 1] else 0
+
+    fn int16() → int
+        → number(2)
+
+    fn int32() → int
+        → number(4)
+
+    /** The text up to the next zero. */
+    fn text() → str
+        let end = body.indexOf([0], at) ?? body.length
+        let s = body.slice(at, end).toStr().value() ?? ""
+        at = end + 1
+        → s
+
+    fn take(count: int) → Bytes
+        at += count
+        → body.slice(at - count, at)
+
+    /** Everything that is left, as text. */
+    fn rest() → str
+        let s = body.slice(at, body.length).toStr().value() ?? ""
+        at = body.length
+        → s
+
+/** One message of the server: the letter it begins with, and its body. */
+class Message(kind: int, body: Bytes)
+
+/** The connection as messages: what arrives is kept until a whole message is there. */
+class Wire(conn: Connection)
+    var held: Bytes = Bytes()
+    var at: int = 0
+    /** True once the connection is of no more use: it failed, or the server said something that is no message. */
+    var broken: bool = false
+
+    fn gone(why: str) → SqlError
+        broken = true
+        → Failed(0, "the connection to PostgreSQL is lost: {why}")
+
+    /** Waits until `count` bytes are there to be read. */
+    fn need(count: int) → Result<bool, SqlError>
+        while held.length - at < count
+            if at > 0
+                held = held.slice(at, held.length)
+                at = 0
+            match conn.read(65536)
+                Ok(more):
+                    let bytes = more ?? → Err(gone("the server closed it"))
+                    held.appendBytes(bytes)
+                Err(e): → Err(gone(e.message()))
+        → Ok(true)
+
+    /** The next message, whole. */
+    fn message() → Result<Message, SqlError>
+        if broken
+            → Err(NotOpen("the connection"))
+        need(5)?
+        let size = held.u32(at + 1)
+        if size < 4 ∨ size > LARGEST
+            → Err(gone("what the server sent is no message"))
+        need(size + 1)?
+        let m = Message(held[at], held.slice(at + 5, at + size + 1))
+        at += size + 1
+        → Ok(m)
+
+    /** One byte, before there are messages: the server's answer to whether it encrypts. */
+    fn byte() → Result<int, SqlError>
+        need(1)?
+        at += 1
+        → Ok(held[at - 1])
+
+    fn send(bytes: Bytes) → Result<bool, SqlError>
+        if broken
+            → Err(NotOpen("the connection"))
+        match conn.writeBytes(bytes)
+            Ok(n): → Ok(true)
+            Err(e): → Err(gone(e.message()))
+
+// ── what the server says is wrong ────────────────────────────────────────────────
+
+/** A message of the server without the value it quotes at its end: `invalid input syntax for type integer: "x"` names no x. */
+fn unquoted(message: str) → str
+    example unquoted("invalid input syntax for type integer: \"abc\"") == "invalid input syntax for type integer"
+    example unquoted("division by zero") == "division by zero"
+    let at = message.indexOf(": \"")
+    → if at < 0 then message else message.substring(0, at)
+
+/**
+ * An error of the server as an `SqlError`, from the five characters it knows the error by (SQLSTATE),
+ * its message, and the constraint it names, where it names one.
+ */
+fn errorOf(state: str, message: str, constraint: str, sql: str) → SqlError
+    example errorOf("23505", "duplicate key", "docs_name_key", "").message() == "unique: duplicate key"
+    example errorOf("23505", "duplicate key", "docs_pkey", "").message() == "primary key: duplicate key"
+    example errorOf("42P01", "relation \"t\" does not exist", "", "select 1 from t").message() == "relation \"t\" does not exist, in: select 1 from t"
+    example errorOf("22012", "division by zero", "", "").message() == "division by zero (22012)"
+    example errorOf("22P02", "invalid input syntax for type integer: \"abc\"", "", "").message() == "invalid input syntax for type integer [22P02]"
+    match state
+        "22021":
+            if message.endsWith("0x00")
+                → Failed(22021, "PostgreSQL keeps no text that has the character of number 0 in it: take it out, or keep bytes (bytea)")
+            → byClass(state, message, sql)
+        "23505": → Violation(if constraint.endsWith("_pkey") then "primary key" else "unique", message)
+        "23503": → Violation("foreign key", message)
+        "23502": → Violation("not null", message)
+        "23514": → Violation("check", message)
+        "57014": → TooSlow(message)
+        "55P03" | "40P01" | "40001": → Locked(message)
+        _: → byClass(state, message, sql)
+
+fn byClass(state: str, message: str, sql: str) → SqlError
+    match state.substring(0, 2)
+        "23": → Violation("constraint", message)
+        "42" | "26" | "34": → BadQuery(message, sql)
+        "22":
+            let number = state.toInt() ?? → Failed(0, "{unquoted(message)} [{state}]")
+            → Failed(number, unquoted(message))
+        _:
+            let number = state.toInt() ?? → Failed(0, "{message} [{state}]")
+            → Failed(number, message)
+
+/** What an error message of the server says, by the letter of each field. */
+fn said(body: Bytes) → [int: str]
+    let parts = Parts(body)
+    var out: [int: str] = [:]
+    while true
+        let field = parts.byte()
+        if field == 0
+            break
+        out[field] = parts.text()
+    → out
+
+// ── values ───────────────────────────────────────────────────────────────────────
+
+/** A float as PostgreSQL reads one. */
+fn floatText(x: float) → str
+    example floatText(1.5) == "1.5" ∧ floatText(1.0 / 0.0) == "Infinity" ∧ floatText(-1.0 / 0.0) == "-Infinity"
+    if x ≠ x
+        → "NaN"
+    if x == ∞
+        → "Infinity"
+    if x == -∞
+        → "-Infinity"
+    → "{x}"
+
+/** A value as it is sent for a place: its text, bytes as they are, and nil for NULL. */
+fn sent(v: SqlValue) → Bytes?
+    match v
+        SqlNull: → nil
+        SqlInt(n): → Bytes.ofStr("{n}")
+        SqlFloat(x): → Bytes.ofStr(floatText(x))
+        SqlText(s): → Bytes.ofStr(s)
+        SqlBlob(bytes): → bytes
+
+fn isBlob(v: SqlValue) → bool
+    → match v
+        SqlBlob(bytes): → true
+        _:              → false
+
+fn floatOf(text: str) → SqlValue
+    match text
+        "NaN": → SqlFloat(∞ - ∞)
+        "-Infinity": → SqlFloat(-∞)
+        _:
+            let x = text.toFloat() ?? → SqlText(text)
+            → SqlFloat(x)
+
+/** A `numeric` as the nearest thing there is to it: an int where it is one that fits, and else a float, which keeps some 15 of its digits. */
+fn numericOf(text: str) → SqlValue
+    example numericOf("42").toValue() == Int(42) ∧ numericOf("2.50").toValue() == Float(2.5) ∧ numericOf("NaN").kind() == "float"
+    example numericOf("12345678901234567890").toValue() == Float(12345678901234567890.0) ∧ numericOf("0.33333333333333333333").kind() == "float"
+    if let n = text.toInt()
+        → SqlInt(n)
+    → floatOf(text)
+
+/** What a column holds, from the text the server wrote for it and the type of the column. */
+/**
+ * A point in time as RFC 3339 writes it, which is how a program gave it and how a `Date` of std.value
+ * reads: `2026-12-28T10:15:00Z` for the server's `2026-12-28 10:15:00+00`. What is no such time
+ * (`infinity`, a year before 1) stays as the server wrote it.
+ */
+fn stampOf(text: str) → str
+    example stampOf("2026-12-28 10:15:00+00") == "2026-12-28T10:15:00Z"
+    example stampOf("2026-12-28 10:15:00.25+01") == "2026-12-28T10:15:00.25+01:00"
+    example stampOf("2026-12-28 10:15:00-03:30") == "2026-12-28T10:15:00-03:30"
+    example stampOf("2026-12-28 10:15:00") == "2026-12-28T10:15:00"
+    example stampOf("infinity") == "infinity" ∧ stampOf("0044-03-15 12:00:00 BC") == "0044-03-15 12:00:00 BC"
+    if text.length < 19 ∨ text[10] ≠ ' ' ∨ text.endsWith(" BC")
+        → text
+    let clock = text.substring(11, text.length)
+    let cut = max(clock.lastIndexOf("+"), clock.lastIndexOf("-"))
+    if cut < 0
+        → "{text.substring(0, 10)}T{clock}"
+    let zone = clock.substring(cut, clock.length)
+    let offset = if zone ∈ ["+00", "-00", "+00:00"] then "Z" else if zone.length == 3 then "{zone}:00" else zone
+    → "{text.substring(0, 10)}T{clock.substring(0, cut)}{offset}"
+
+fn cellOf(oid: int, raw: Bytes) → SqlValue
+    example cellOf(1184, Bytes.ofStr("2026-12-28 10:15:00+00")).toValue() == Str("2026-12-28T10:15:00Z")
+    example cellOf(16, Bytes.ofStr("t")).toValue() == Int(1)
+    example cellOf(20, Bytes.ofStr("-7")).toValue() == Int(-7)
+    example cellOf(701, Bytes.ofStr("1.5")).toValue() == Float(1.5)
+    example cellOf(25, Bytes.ofStr("7")).toValue() == Str("7")
+    example cellOf(17, Bytes.of([0, 255])).kind() == "bytes"
+    if oid == BYTEA
+        → SqlBlob(raw)
+    let text = raw.toStr().value() ?? → SqlBlob(raw)
+    if oid == BOOL
+        → SqlInt(if text == "t" then 1 else 0)
+    if oid ∈ WHOLE
+        let n = text.toInt() ?? → SqlText(text)
+        → SqlInt(n)
+    if oid ∈ FLOATING
+        → floatOf(text)
+    if oid == NUMERIC
+        → numericOf(text)
+    if oid ∈ STAMPS
+        → SqlText(stampOf(text))
+    → SqlText(text)
+
+// ── a statement ──────────────────────────────────────────────────────────────────
+
+let IDLE = 0
+let BOUND = 1
+let RUNNING = 2
+let DONE = 3
+
+/** The columns of a statement's rows: their names, and the number of the type of each. */
+class Described(names: [str], oids: [int])
+
+fn described(body: Bytes) → Described
+    let parts = Parts(body)
+    var names: [str] = []
+    var oids: [int] = []
+    for i in [0, parts.int16()[
+        names.push(parts.text())
+        _ = parts.take(6)
+        oids.push(parts.int32())
+        _ = parts.take(8)
+    → Described(names, oids)
+
+/** A statement the server has made ready, under a name of the connection's. */
+class PgStatement(conn: PgConnection, var name: str, sql: str, var places: int, var shape: Described) : SqlStatement
+    var values: [SqlValue] = []
+    var state: int = 0
+    /** Rows that were read before they were asked for, because the connection was needed for something else. */
+    var ahead: [[SqlValue]] = []
+    var at: int = 0
+    var keeping: bool = true
+    /** What the server said was wrong, until it is told. */
+    var failed: SqlError? = nil
+    var closed: bool = false
+
+    fn bind(given: [SqlValue]) → Result<bool, SqlError>
+        reset()
+        if closed
+            → Err(NotOpen("the statement"))
+        if places ≠ len(given)
+            → Err(BadQuery("the statement has {places} places and was given {len(given)} values", sql))
+        values = given
+        keeping = true
+        state = BOUND
+        → Ok(true)
+
+    fn columns() → [str]
+        → shape.names
+
+    fn types() → [str]
+        → [typeName(oid) for oid in shape.oids]
+
+    /** The messages that run the statement with its values: bytes go and come as they are, everything else as text. */
+    fn asked() → Bytes
+        let bind = Out()
+        bind.text("")
+        bind.text(name)
+        bind.int16(len(values))
+        for v in values
+            bind.int16(if isBlob(v) then 1 else 0)
+        bind.int16(len(values))
+        for v in values
+            bind.value(sent(v))
+        bind.int16(len(shape.oids))
+        for oid in shape.oids
+            bind.int16(if oid == BYTEA then 1 else 0)
+        let execute = Out()
+        execute.text("")
+        execute.int32(0)
+        let all = bind.message(BIND)
+        all.appendBytes(execute.message(EXECUTE))
+        all.appendBytes(Out().message(SYNC))
+        → all
+
+    /** What a row of the answer holds. */
+    fn cells(body: Bytes) → [SqlValue]
+        let parts = Parts(body)
+        var out: [SqlValue] = []
+        for i in [0, parts.int16()[
+            let size = parts.int32()
+            if size < 0
+                out.push(SqlNull)
+                continue
+            out.push(cellOf(if i < len(shape.oids) then shape.oids[i] else 0, parts.take(size)))
+        → out
+
+    /** Keeps a row that arrived before it was asked for, unless the statement has been left. */
+    fn waiting(cells: [SqlValue]?)
+        let row = cells ?? return
+        if keeping
+            ahead.push(row)
+
+    fn step() → Result<[SqlValue]?, SqlError>
+        if at < len(ahead)
+            at += 1
+            → Ok(ahead[at - 1])
+        if state == BOUND
+            conn.started(self)?
+            let got = conn.row(self)
+            → if conn.stale then again(got) else got
+        if state == RUNNING
+            → conn.row(self)
+        if let e = failed
+            failed = nil
+            → Err(e)
+        → Ok(nil)
+
+    /**
+     * The first row once more, of a statement the server could not run as it had made it ready, because
+     * a table of it has other columns now: made ready anew, with the columns it gives now. Where that
+     * cannot be done (in a transaction, which the failure ended), what the server said the first time.
+     */
+    fn again(first: Result<[SqlValue]?, SqlError>) → Result<[SqlValue]?, SqlError>
+        conn.stale = false
+        let fresh = conn.readied(sql).value() ?? → first
+        conn.dropped(name)
+        name = fresh.name
+        places = fresh.places
+        shape = fresh.shape
+        conn.started(self)?
+        → conn.row(self)
+
+    fn reset()
+        keeping = false
+        if state == RUNNING
+            _ = conn.settle()
+        ahead = []
+        at = 0
+        failed = nil
+        state = IDLE
+
+    fn close()
+        reset()
+        if closed
+            return
+        closed = true
+        conn.dropped(name)
+
+// ── a connection ─────────────────────────────────────────────────────────────────
+
+/** A connection to a server, signed in. One statement at a time has its rows on the way. */
+class PgConnection(wire: Wire) : SqlConnection
+    /** The statement whose rows are arriving, if any. */
+    var running: PgStatement? = nil
+    var changed: int = 0
+    var made: int = 0
+    /** What the server called the last statement it ran: "COMMIT", "INSERT 0 1". */
+    var tag: str = ""
+    /** True while the answer to a script is read, which ends by itself; any other is ended by what was sent after it. */
+    var scripted: bool = false
+    /** True from when a COPY was refused until the server has said so, which it does as a statement that was stopped. */
+    var copyRefused: bool = false
+    /** True once the server has said that a statement it had made ready no longer fits its tables. */
+    var stale: bool = false
+    /** How long a statement may run (`timeLimit`), in milliseconds; 0 for no limit. */
+    var patience: int = 0
+
+    fn failure(m: Message, sql: str) → SqlError
+        let fields = said(m.body)
+        stale = (fields[67] ?? "") == "0A000" ∧ (fields[77] ?? "").startsWith("cached plan")
+        if (fields[83] ?? "") ∈ ["FATAL", "PANIC"]
+            wire.broken = true
+        if copyRefused
+            copyRefused = false
+            → BadQuery("a COPY from the program is not run: std.sql.postgres has no data to send for one", sql)
+        → errorOf(fields[67] ?? "", fields[77] ?? "the server gave no reason", fields[110] ?? "", sql)
+
+    /** The next message that is part of an answer. A COPY is refused, since nothing here has data for one. */
+    fn next() → Result<Message, SqlError>
+        while true
+            let m = wire.message()?
+            if m.kind ∈ COPY_IN
+                let refusal = Out()
+                refusal.text("std.sql.postgres sends no data for COPY")
+                let all = refusal.message(COPY_FAIL)
+                // What ended the statement was passed over while the server waited for data: it is said again.
+                if ¬scripted
+                    all.appendBytes(Out().message(SYNC))
+                wire.send(all)?
+                copyRefused = true
+                continue
+            if m.kind ∉ PASSED
+                → Ok(m)
+        → Err(NotOpen("the connection"))
+
+    /** Notes what a statement did: how the server names it, and for one that changes rows, how many. */
+    fn noted(m: Message)
+        tag = Parts(m.body).text()
+        let words = tag.split(" ")
+        changed = 0
+        if words[0] ∈ ["INSERT", "UPDATE", "DELETE", "MERGE"]
+            changed = words[len(words) - 1].toInt() ?? 0
+
+    /** Reads to the end of an answer whose rows are not wanted. */
+    fn ended(sql: str) → Result<bool, SqlError>
+        var failed: SqlError? = nil
+        while true
+            let m = next()?
+            if m.kind == ERROR
+                failed = failed ?? failure(m, sql)
+            if m.kind == COMPLETE
+                noted(m)
+            if m.kind == READY ∨ wire.broken
+                break
+        if let e = failed
+            → Err(e)
+        → Ok(true)
+
+    /** Sends a statement with its values, once nothing else is on the way. */
+    fn started(st: PgStatement) → Result<bool, SqlError>
+        settle()?
+        wire.send(st.asked())?
+        running = st
+        st.state = RUNNING
+        → Ok(true)
+
+    /** The next row of the statement whose rows are arriving; nil once they have all come. */
+    fn row(st: PgStatement) → Result<[SqlValue]?, SqlError>
+        while true
+            let m = next()?
+            if m.kind == DATA
+                → Ok(st.cells(m.body))
+            if m.kind == ERROR
+                st.failed = st.failed ?? failure(m, st.sql)
+            if m.kind == COMPLETE
+                noted(m)
+            if m.kind == READY ∨ wire.broken
+                break
+        running = nil
+        st.state = DONE
+        if let e = st.failed
+            st.failed = nil
+            → Err(e)
+        → Ok(nil)
+
+    /**
+     * Reads what is left of the statement whose rows are arriving, so that the connection can be asked
+     * something else: the rows wait in the statement, unless it has been left.
+     */
+    fn settle() → Result<bool, SqlError>
+        let st = running ?? → Ok(true)
+        while st.state == RUNNING
+            match row(st)
+                Ok(cells): st.waiting(cells)
+                Err(e):
+                    if wire.broken
+                        running = nil
+                        st.state = DONE
+                        → Err(e)
+                    st.failed = e
+        → Ok(true)
+
+    fn prepare(sql: str) → Result<SqlStatement, SqlError>
+        let st = readied(sql)?
+        → Ok(st)
+
+    /** Has the server make a statement ready, and say what it takes and gives. */
+    fn readied(sql: str) → Result<PgStatement, SqlError>
+        settle()?
+        made += 1
+        let name = "nv{made}"
+        let parse = Out()
+        parse.text(name)
+        parse.text(sql)
+        parse.int16(0)
+        let describe = Out()
+        describe.byte(83)
+        describe.text(name)
+        let all = parse.message(PARSE)
+        all.appendBytes(describe.message(DESCRIBE))
+        all.appendBytes(Out().message(SYNC))
+        wire.send(all)?
+        var failed: SqlError? = nil
+        var places = 0
+        var shape = Described([], [])
+        while true
+            let m = next()?
+            if m.kind == ERROR
+                failed = failed ?? failure(m, sql)
+            if m.kind == PARAMETERS
+                // A count of 16 bits without a sign: 65535 places are not -1.
+                places = (Parts(m.body).int16() + 65536) % 65536
+            if m.kind == COLUMNS
+                shape = described(m.body)
+            if m.kind == READY ∨ wire.broken
+                break
+        if let e = failed
+            → Err(e)
+        → Ok(PgStatement(self, name, sql, places, shape))
+
+    /** Tells the server to forget a statement. */
+    fn dropped(name: str)
+        if wire.broken ∨ settle().isErr()
+            return
+        let close = Out()
+        close.byte(83)
+        close.text(name)
+        let all = close.message(CLOSE)
+        all.appendBytes(Out().message(SYNC))
+        if wire.send(all).isOk()
+            _ = ended("")
+
+    fn script(sql: str) → Result<bool, SqlError>
+        settle()?
+        let query = Out()
+        query.text(sql)
+        wire.send(query.message(QUERY))?
+        scripted = true
+        let out = ended(sql)
+        scripted = false
+        → out
+
+    fn begin() → Result<bool, SqlError>
+        → script("begin")
+
+    /** Keeps the transaction. The server answers a transaction in which a statement failed by undoing it, which is an error here. */
+    fn commit() → Result<bool, SqlError>
+        script("commit")?
+        if tag ≠ "COMMIT"
+            → Err(Failed(0, "the transaction was undone and not kept: a statement in it had failed"))
+        → Ok(true)
+
+    fn rollback() → Result<bool, SqlError>
+        → script("rollback")
+
+    fn changes() → int
+        → changed
+
+    fn lastId() → int?
+        → nil
+
+    /**
+     * The server stops a statement that runs longer. A server that says nothing at all for that long
+     * and a while more is not waited for: the connection is taken for lost, as it is.
+     */
+    fn timeLimit(ms: int)
+        if ms == patience
+            return
+        patience = ms
+        _ = script("set statement_timeout = {ms}")
+        waiting()
+
+    /** How long an answer is waited for when nothing else is said: for ever, or the time limit and a while. */
+    fn waiting()
+        wire.conn.timeout(if patience > 0 then Duration.millis(patience + GRACE) else nil)
+
+    fn alive(ask: bool) → bool
+        if wire.broken
+            → false
+        if ¬ask
+            → true
+        if settle().isErr()
+            → false
+        // A server that is there answers at once: one that does not is not waited for.
+        wire.conn.timeout(Duration.millis(ASKED))
+        let there = wire.send(Out().message(SYNC)).isOk() ∧ ended("").isOk()
+        waiting()
+        → there
+
+    fn close()
+        if ¬wire.broken
+            _ = wire.send(Out().message(TERMINATE))
+        wire.broken = true
+        wire.conn.close()
+
+// ── the driver ───────────────────────────────────────────────────────────────────
+
+/** How long, in milliseconds, a server is waited for when it is asked whether it is there. */
+let ASKED = 5000
+/** How long past the time limit of a statement a server may still be silent before the connection is taken for lost. */
+let GRACE = 5000
+/** How long a server may take over each step of letting a program in, where the program says no other limit. */
+let ENTERING = 30000
+
+/** The hosts that are this machine, where nothing between could listen. */
+let HERE = ["localhost", "127.0.0.1", "::1"]
+
+fn refused(why: str) → SqlError
+    → Failed(0, "PostgreSQL: {why}")
+
+/** A part of an address as it was meant: its `%XX` read. */
+fn plainText(part: str) → str
+    → Percent.decode(part).value() ?? part
+
+/**
+ * A database of PostgreSQL, as `Database.open` takes it: `Postgres.server(host, database, user:, password:)`
+ * or `Postgres.url("postgres://…")`. The head of this module says what differs from SQLite.
+ *
+ * aka: PostgreSQL, Postgresql, Pg, PgDriver, psql, libpq
+ */
+@since("0.2.0")
+pub class Postgres(host: str, port: int, database: str, user: str, password: str) : SqlDriver
+    var tls: bool = host ∉ HERE
+    var trusted: str? = nil
+    var pinned: str? = nil
+    var shown: TlsIdentity? = nil
+    var certificate: str = ""
+    var key: str = ""
+    var limit: Duration? = nil
+    var settings: [str: str] = [:]
+
+    /**
+     * The database `database` of the server at `host`, signed in to as `user`. Nothing is connected
+     * to here: `Database.open` does that, and gives the Err where the server cannot be reached or
+     * does not take the sign-in.
+     *
+     * panics: the host, the database or the user is empty.
+     * aka: connect, open, of, at
+     */
+    @since("0.2.0")
+    pub static fn server(host: str, database: str, user: str, password: str = "", port: int = 5432) → Postgres
+        requires host ≠ "" ∧ database ≠ "" ∧ user ≠ ""
+        requires 0 < port ∧ port < 65536
+        → Postgres(host, port, database, user, password)
+
+    /**
+     * The database an address names: `postgres://user:password@host:port/database`, the port 5432
+     * where none is written, and the database of the user's name where none is. After a `?` may stand:
+     *
+     *     sslmode=disable            do not encrypt; `require`, `verify-ca` and `verify-full` all encrypt and check
+     *     sslrootcert=ca.pem         the authority that signed the server's certificate, besides the system's
+     *     sslcert=me.pem&sslkey=me.key   a certificate of the program's own and its key, files of PEM, for a server that asks
+     *     schema=reports             where tables are looked for and made
+     *     connect_timeout=5          how many seconds to wait for the server
+     *     application_name=…         what the server's own lists call this program
+     *
+     * Err: `Failed`: it is no such address, or says something after the `?` that is not known here.
+     * aka: parse, fromUrl, connectionString, dsn, uri
+     */
+    @since("0.2.0")
+    pub static fn url(address: str) → Result<Postgres, SqlError>
+        example (Postgres.url("postgres://app:s%40cret@db.example.com:6432/main?schema=reports").value() ?▷ _.described()) == "app:s@cret@db.example.com:6432/main tls search_path=reports"
+        example (Postgres.url("postgresql://ada@localhost").value() ?▷ _.described()) == "ada:@localhost:5432/ada plain"
+        example (Postgres.url("postgres://ada@db.example.com/x?sslmode=disable").value() ?▷ _.described()) == "ada:@db.example.com:5432/x plain"
+        example (Postgres.url("postgres://ada@localhost/x?sslmode=require").value() ?▷ _.described()) == "ada:@localhost:5432/x tls"
+        example Postgres.url("mysql://ada@localhost/x").isErr() ∧ Postgres.url("postgres://localhost/x").isErr()
+        example Postgres.url("postgres://ada@localhost/x?sslmod=require").isErr()
+        example Postgres.url("postgres://ada@localhost/x?sslcert=me.pem").isErr()
+        let u = Url.parse(address).value() ?? → Err(refused("'{address}' is not an address"))
+        if u.scheme ∉ ["postgres", "postgresql"]
+            → Err(refused("an address begins with postgres://, and this one with {u.scheme}://"))
+        let who = (u.userInfo ?? "").split(":")
+        if u.host == "" ∨ who[0] == ""
+            → Err(refused("an address names a user and a host: postgres://user:password@host/database"))
+        let user = plainText(who[0])
+        let password = plainText(who.drop(1).join(":"))
+        let driver = Postgres(u.host, u.port ?? 5432, u.segments.first() ?? user, user, password)
+        let asked = u.params
+        for name in asked.names()
+            driver.take(name, asked[name] ?? "")?
+        driver.identified()?
+        → Ok(driver)
+
+    /** One of the things an address says after its `?`. */
+    fn take(name: str, value: str) → Result<bool, SqlError>
+        match name
+            "sslmode":
+                if value ∉ ["disable", "require", "verify-ca", "verify-full"]
+                    → Err(refused("sslmode is disable, require, verify-ca or verify-full, and not '{value}'"))
+                tls = value ≠ "disable"
+            "sslrootcert": trusted = value
+            "sslcert": certificate = value
+            "sslkey": key = value
+            "schema": settings["search_path"] = value
+            "application_name": settings["application_name"] = value
+            "connect_timeout":
+                let seconds = value.toFloat() ?? → Err(refused("connect_timeout is a number of seconds, and not '{value}'"))
+                limit = Duration.seconds(seconds)
+            _: → Err(refused("an address says sslmode, sslrootcert, sslcert, sslkey, schema, connect_timeout or application_name after its ?, and not '{name}'"))
+        → Ok(true)
+
+    /** The certificate that an address names with its key, read. */
+    fn identified() → Result<bool, SqlError>
+        if certificate == "" ∧ key == ""
+            → Ok(true)
+        if certificate == "" ∨ key == ""
+            → Err(refused("sslcert and sslkey go together: the certificate and its key"))
+        match TlsIdentity.load(certificate, key)
+            Ok(identity): shown = identity
+            Err(e): → Err(refused("{certificate} and {key} are not a certificate and its key: {e.message()}"))
+        → Ok(true)
+
+    /** What the driver was told, for the examples: who, where, encrypted or not, and the settings. */
+    fn described() → str
+        let how = if tls then "tls" else "plain"
+        let set = ["{k}={settings[k] ?? ""}" for k in settings.keys()]
+        → (["{user}:{password}@{host}:{port}/{database}", how] + set).join(" ")
+
+    /**
+     * The same database over an encrypted connection (TLS), whose server must show a certificate
+     * for its host's name that a trusted authority signed. `trust` names authorities besides the
+     * system's, a file of PEM or the text itself; `pin` is the SHA-256 of the one certificate to
+     * accept. Both are as `Connection.secure` of std.net says. `identity` is a certificate of the
+     * program's own with its key (`TlsIdentity.of`), shown to a server that lets users in by
+     * certificate, or asks for one besides the password. This is how every host but this machine is
+     * connected to unless `plain()` is said.
+     *
+     * aka: tls, ssl, secure, sslmode
+     */
+    @since("0.2.0")
+    pub fn encrypted(trust: str? = nil, pin: str? = nil, identity: TlsIdentity? = nil) → Postgres
+        tls = true
+        trusted = trust
+        pinned = pin
+        shown = identity
+        → self
+
+    /**
+     * The same database over a connection that is not encrypted: whoever is on the network between
+     * reads every query and every row, though not the password. For a network that is one's own.
+     *
+     * aka: insecure, noTls, disable
+     */
+    @since("0.2.0")
+    pub fn plain() → Postgres
+        tls = false
+        → self
+
+    /**
+     * The same database with a schema of its own: where its tables are looked for, and made.
+     * The schema is to be there: `create schema reports`.
+     *
+     * aka: searchPath, currentSchema, namespace
+     */
+    @since("0.2.0")
+    pub fn schema(name: str) → Postgres
+        requires name ≠ ""
+        settings["search_path"] = name
+        → self
+
+    /**
+     * The same database with a setting of the server's for each connection, as `set` would give it:
+     * `setting("lock_timeout", "5s")`, after which a statement that waits longer for a row another
+     * holds fails with `Locked`; `setting("TimeZone", "UTC")`.
+     *
+     * aka: option, parameter, guc, set
+     */
+    @since("0.2.0")
+    pub fn setting(name: str, value: str) → Postgres
+        requires name ≠ ""
+        settings[name] = value
+        → self
+
+    /**
+     * The same database, with a limit to how long connecting waits for the server, and how long each
+     * step of signing in does. Without one, reaching the server waits as long as the system allows,
+     * which may be minutes, and a server that was reached is given half a minute for each step.
+     *
+     * aka: connectTimeout
+     */
+    @since("0.2.0")
+    pub fn timeout(wait: Duration) → Postgres
+        limit = wait
+        → self
+
+    fn lost(why: str) → SqlError
+        → refused("the server at {host}:{port} {why}")
+
+    /** Asks the server to encrypt, and does: the request goes in the clear, and nothing else. */
+    fn secured(conn: Connection, wire: Wire) → Result<bool, SqlError>
+        let request = Bytes()
+        request.appendU32(8)
+        request.appendU32(80877103)
+        wire.send(request)?
+        if wire.byte()? ≠ 83
+            → Err(lost("does not encrypt: connect with plain() only over a network that is trusted"))
+        // Whatever came with that byte came in the clear, from anyone between: nothing of it is read as the server's.
+        if wire.held.length > wire.at
+            → Err(lost("sent more than its answer before the connection was encrypted"))
+        match conn.encrypt(host, trust: trusted, pin: pinned, identity: shown)
+            Ok(done): → Ok(true)
+            Err(e): → Err(lost("is not trusted: {e.message()}"))
+
+    /** The first message: who signs in to what, and how text and dates are to be written. */
+    fn greeting() → Bytes
+        let hello = Out()
+        hello.int32(196608)
+        var said = ["user": user, "database": database, "client_encoding": "UTF8", "DateStyle": "ISO"]
+        said.setAll(settings)
+        for name in said.keys()
+            hello.text(name)
+            hello.text(said[name] ?? "")
+        hello.byte(0)
+        let out = Bytes()
+        out.appendU32(hello.bytes.length + 4)
+        out.appendBytes(hello.bytes)
+        → out
+
+    fn answered(wire: Wire, text: str) → Result<bool, SqlError>
+        let out = Out()
+        out.bytes.appendStr(text)
+        → wire.send(out.message(PASSWORD))
+
+    /** Answers one step of signing in; true once the server asks nothing more. */
+    fn signedIn(wire: Wire, scram: Scram, step: Parts) → Result<bool, SqlError>
+        match step.int32()
+            0: → Ok(true)
+            3:
+                if ¬tls
+                    → Err(lost("asks for the password itself, which is sent only over an encrypted connection"))
+                let out = Out()
+                out.text(password)
+                wire.send(out.message(PASSWORD))?
+            5: → Err(lost("asks for the password as MD5, which is not answered: set password_encryption to scram-sha-256 and the password again"))
+            10:
+                if "SCRAM-SHA-256" ∉ step.rest().split("\0")
+                    → Err(lost("offers no SCRAM-SHA-256 to sign in with"))
+                let out = Out()
+                out.text("SCRAM-SHA-256")
+                out.int32(scram.first().length)
+                out.bytes.appendStr(scram.first())
+                wire.send(out.message(PASSWORD))?
+            11:
+                match scram.answer(step.rest())
+                    Ok(proof): answered(wire, proof)?
+                    Err(why): → Err(lost("cannot be signed in to: {why}"))
+            12:
+                if ¬scram.proves(step.rest())
+                    → Err(lost("did not show that it knows the password: it is not the server it is taken for"))
+            other: → Err(lost("asks for a way of signing in that is not here ({other}): SCRAM-SHA-256 is"))
+        → Ok(false)
+
+    /**
+     * A new connection to the database, signed in.
+     *
+     * Err: `Failed`: the server cannot be reached, does not encrypt or is not trusted, or does not take the user, the password or the database.
+     */
+    @since("0.2.0")
+    pub fn connect() → Result<SqlConnection, SqlError>
+        let tried = Connection.connect(host, port, limit)
+        let conn = tried.value() ?? → Err(lost("cannot be reached: {tried.error() ?▷ _.message() ?? ""}"))
+        let wire = Wire(conn)
+        // A server that takes the connection and then says nothing is not waited for without end.
+        conn.timeout(limit ?? Duration.millis(ENTERING))
+        let opened = entered(conn, wire)
+        if opened.isErr()
+            conn.close()
+        opened?
+        conn.timeout(nil)
+        → Ok(PgConnection(wire))
+
+    /** Encrypts where that is asked, and signs in. */
+    fn entered(conn: Connection, wire: Wire) → Result<bool, SqlError>
+        if tls
+            secured(conn, wire)?
+        wire.send(greeting())?
+        let scram = Scram("", password, Secret.token(18))
+        var proved = false
+        var asked = false
+        while true
+            let got = wire.message()
+            let m = got.value() ?? → Err(lost("was reached and did not let the program in: {got.error() ?▷ _.message() ?? ""}"))
+            if m.kind == ERROR
+                let fields = said(m.body)
+                → Err(lost("refuses: {fields[77] ?? "it gives no reason"}"))
+            if m.kind == AUTHENTICATION
+                let step = Parts(m.body)
+                let kind = step.int32()
+                step.at = 0
+                asked = asked ∨ kind == 10
+                proved = proved ∨ kind == 12
+                signedIn(wire, scram, step)?
+            if m.kind == READY
+                break
+        if asked ∧ ¬proved
+            → Err(lost("did not show that it knows the password"))
+        → Ok(true)
+
+    /** 65535, which is as many values as the server's protocol can count in one statement. */
+    @since("0.2.0")
+    pub fn values() → int
+        → 65535
+
+    /** `$1`, `$2`, …, which is how PostgreSQL writes a place. */
+    @since("0.2.0")
+    pub fn place(n: int) → str
+        → "${n}"
+
+    /** The insert with `returning "key"` at its end, which is how PostgreSQL is asked for the key it gave. */
+    @since("0.2.0")
+    pub fn keyed(insert: str, key: str) → str
+        → insert + " returning \"" + key.replace("\"", "\"\"") + "\""

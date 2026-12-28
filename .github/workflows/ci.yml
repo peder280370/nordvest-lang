@@ -52,6 +52,11 @@ jobs:
       - name: Examples
         run: examples/run.sh
 
+      # std.sql.postgres against a PostgreSQL, which Docker starts: the Linux runner has Docker, the Mac has not.
+      - name: PostgreSQL
+        if: runner.os == 'Linux'
+        run: tests/postgres/run.sh
+
       # The one description of the syntax outside the compiler: its strings and comments must be the lexer's.
       - name: VS Code extension
         working-directory: ide/nv-vscode

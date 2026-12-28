@@ -1082,18 +1082,55 @@ static NvStr *b64url(const unsigned char *d, int64_t n) {
 }
 
 /* HMAC-SHA256 (RFC 2104): the hash of the message under a key that both sides hold. */
-static void hmac_sha256(NvStr *key, NvStr *message, unsigned char out[32]) {
+static void hmac_raw(const unsigned char *key, size_t kn, const unsigned char *message, size_t n, unsigned char out[32]) {
     unsigned char k[64] = {0}, inner[32];
-    if (key->len > 64) sha256((const unsigned char *)key->data, (size_t)key->len, k); else memcpy(k, key->data, (size_t)key->len);
-    size_t n = (size_t)message->len;
+    if (kn > 64) sha256(key, kn, k); else if (kn) memcpy(k, key, kn);
     unsigned char *buf = malloc(64 + (n > 32 ? n : 32));
     for (int i = 0; i < 64; i++) buf[i] = k[i] ^ 0x36;
-    memcpy(buf + 64, message->data, n);
+    if (n) memcpy(buf + 64, message, n);
     sha256(buf, 64 + n, inner);
     for (int i = 0; i < 64; i++) buf[i] = k[i] ^ 0x5c;
     memcpy(buf + 64, inner, 32);
     sha256(buf, 96, out);
     free(buf);
+}
+static void hmac_sha256(NvStr *key, NvStr *message, unsigned char out[32]) {
+    hmac_raw((const unsigned char *)key->data, (size_t)key->len, (const unsigned char *)message->data, (size_t)message->len, out);
+}
+/* The same over bytes, giving the 32 bytes. */
+NvBytes *nv_crypto_hmac_sha256_bytes(NvBytes *key, NvBytes *message) {
+    unsigned char m[32]; hmac_raw(key->data, (size_t)key->len, message->data, (size_t)message->len, m);
+    return nv_bytes_from(m, 32);
+}
+/* PBKDF2 with HMAC-SHA256 (RFC 8018): `length` bytes that follow from a password and a salt, and
+   take `rounds` hashes for each 32 of them to find. */
+NvBytes *nv_crypto_pbkdf2_sha256(NvBytes *password, NvBytes *salt, int64_t rounds, int64_t length) {
+    if (rounds < 1 || rounds > 100000000) nv_panic("PBKDF2 takes between 1 and 100000000 rounds");
+    if (length < 1 || length > 1 << 20) nv_panic("PBKDF2 gives between 1 and 1048576 bytes");
+    NvBytes *out = nv_bytes_new();
+    size_t sn = (size_t)salt->len;
+    unsigned char *first = malloc(sn + 4);
+    if (sn) memcpy(first, salt->data, sn);
+    for (uint32_t block = 1; out->len < length; block++) {
+        unsigned char u[32], t[32];
+        first[sn] = (unsigned char)(block >> 24); first[sn + 1] = (unsigned char)(block >> 16);
+        first[sn + 2] = (unsigned char)(block >> 8); first[sn + 3] = (unsigned char)block;
+        hmac_raw(password->data, (size_t)password->len, first, sn + 4, u);
+        memcpy(t, u, 32);
+        for (int64_t r = 1; r < rounds; r++) {
+            hmac_raw(password->data, (size_t)password->len, u, 32, u);
+            for (int i = 0; i < 32; i++) t[i] ^= u[i];
+        }
+        int64_t left = length - out->len;
+        nv_bytes_add(out, t, left < 32 ? left : 32);
+    }
+    free(first);
+    return out;
+}
+/* SHA-256 of bytes, as its 32 bytes. */
+NvBytes *nv_hash_sha256_bytes(NvBytes *b) {
+    unsigned char out[32]; sha256(b->data, (size_t)b->len, out);
+    return nv_bytes_from(out, 32);
 }
 NvStr *nv_crypto_hmac_sha256(NvStr *key, NvStr *message) { unsigned char m[32]; hmac_sha256(key, message, m); return hex(m, 32); }
 NvStr *nv_crypto_hmac_sha256_url(NvStr *key, NvStr *message) { unsigned char m[32]; hmac_sha256(key, message, m); return b64url(m, 32); }

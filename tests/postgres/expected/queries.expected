@@ -1,0 +1,68 @@
+the right password: open
+a wrong password: PostgreSQL: the server at localhost:54329 refuses: password authentication failed for user "nordvest"
+no such database: PostgreSQL: the server at localhost:54329 refuses: database "nowhere" does not exist
+no server: PostgreSQL: the server at localhost:54328 cannot be reached: connect to localhost:54328: refused
+by an address: open
+encrypted: true TLSv1.3
+an authority nobody knows: true
+keys 1 2
+true 7 -70000 9007199254740993 0.5 0.1 12.5
+blåbær short [0, 1, 254, 255] 2026-12-28 a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11
+{"a":[1,2]} {"a":[1,2]} {"a":[1,2]}
+nil nil nil nil true true
+2 9007199254740993 7.0 1.2345678901234567e+19 ∞ 4 x
+2026-12-28T10:15:00
+16 columns; a megabyte each way: true true
+no key asked for: BadQuery: this database gives the key of a new row only to a statement that asks for it: end it with `returning id`, or name the column, `insert(…, key: "id")`, in: insert into docs (name) values ($1)
+and nothing was put in: 1
+the same name again: Violation(unique): unique: duplicate key value violates unique constraint "docs_name_key"
+no name: Violation(not null): not null: null value in column "name" of relation "docs" violates not-null constraint
+no pages: Violation(check): check: new row for relation "docs" violates check constraint "docs_pages_check"
+the same note again: Violation(primary key): primary key: duplicate key value violates unique constraint "notes_pkey"
+a note on nothing: Violation(foreign key): foreign key: insert or update on table "notes" violates foreign key constraint "notes_doc_id_fkey"
+not SQL: BadQuery: syntax error at or near "selekt", in: selekt 1
+no such table: BadQuery: relation "nowhere" does not exist, in: delete from nowhere
+two statements: BadQuery: cannot insert multiple commands into a prepared statement, in: delete from docs where id = 99; drop table docs
+a number that is none: Failed(0): invalid input syntax for type integer [22P02]
+by zero: Failed(22012): division by zero (22012)
+a copy: BadQuery: a COPY from the program is not run: std.sql.postgres has no data to send for one, in: copy docs from stdin
+a value in a script: true
+docs still there: 1
+moved 30, ada has: 70
+ada=70 bob=50
+moved 500: failed: ada has not got 500
+ada=70 bob=50
+the second eve: true
+a failure that was passed over: failed: the transaction was undone and not kept: a statement in it had failed
+ada=70 bob=50
+the second eve, in a part of its own: true
+the same in a part of its own: 1
+ada=70 bob=50 eve=2
+met while asking: ["ada:1", "bob:1", "eve:1"]
+asked while rows arrive: 3
+ada=140 bob=100 eve=4
+rows visited: 200000, and 3 of a query that was left; then 1
+steps run: 2 1 0
+closed: NotOpen(the database): the database is closed
+a statement that sleeps: TooSlow: canceling statement due to statement timeout
+and the connection is still good: 1
+a row another holds: Locked: canceling statement due to lock timeout
+while it was held: 0
+eight tasks put in 200 rows; there are 200
+ended by the server: Failed(0): terminating connection due to administrator command [57P01]
+and asked again: 1
+ended 1 that sat unused, and asked: 1
+by certificate: open
+by certificate, from an address: open
+without the certificate: PostgreSQL: the server at localhost:54329 refuses: connection requires a valid client certificate
+a password in other letters: open
+the same in plain letters: PostgreSQL: the server at localhost:54329 refuses: password authentication failed for user "blå"
+columns before: ["id", "name"]
+columns after: ["id", "name", "more"] 7
+in a transaction: Failed(0): cached plan must not change result type [0A000]
+and after it: ["id", "name", "more", "last"]
+65535 values: 65535
+65536 values: BadQuery: a statement of this database binds at most 65535 values, and this one has 65536: write it as several statements
+a zero in text: Failed(22021): PostgreSQL keeps no text that has the character of number 0 in it: take it out, or keep bytes (bytea) (22021)
+2026-12-28T10:15:00Z 2026-12-28T10:15:00.5 infinity
+done

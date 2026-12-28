@@ -1,0 +1,24 @@
+# The PostgreSQL that tests/postgres/run.sh tries std.sql.postgres against: on port 54329 of this machine only,
+# with TLS by the certificates that run.sh makes in .certs/ before it starts this. It keeps nothing: its data
+# is in the container, and goes with it. For tests only: the password is written here.
+name: nordvest-postgres-test
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: nordvest
+      POSTGRES_PASSWORD: nordvest
+      POSTGRES_DB: nordvest
+    # The key is to be the server's own and no one else's to read, which a mounted file is not: it is copied first.
+    # Who may sign in, and how, is pg_hba.conf here: the user `certain` by a certificate, everyone else by password.
+    entrypoint: ["sh", "-c", "cp /certs/server.crt /certs/server.key /certs/ca.crt /setup/pg_hba.conf /etc/ && chown postgres /etc/server.crt /etc/server.key /etc/ca.crt /etc/pg_hba.conf && chmod 600 /etc/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/etc/server.crt -c ssl_key_file=/etc/server.key -c ssl_ca_file=/etc/ca.crt -c hba_file=/etc/pg_hba.conf"]
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - ./.certs:/certs:ro
+      - ./pg_hba.conf:/setup/pg_hba.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nordvest -d nordvest"]
+      interval: 1s
+      timeout: 3s
+      retries: 30

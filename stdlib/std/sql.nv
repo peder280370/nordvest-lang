@@ -159,13 +159,13 @@ extend SqlError
     pub fn message() → str
         example Violation("unique", "docs.name").message() == "unique: docs.name"
         match self
-            BadQuery(reason, sql): → "{reason}, in: {sql}"
+            BadQuery(reason, sql): → if sql == "" then reason else "{reason}, in: {sql}"
             Violation(rule, reason): → "{rule}: {reason}"
             Locked(reason): → reason
             TooSlow(reason): → reason
             NotOpen(what): → "{what} is closed"
             BadRow(reason): → reason
-            Failed(code, reason): → "{reason} ({code})"
+            Failed(code, reason): → if code == 0 then reason else "{reason} ({code})"
 
 /**
  * A query, or a part of one: SQL with the values that are bound to its places.
@@ -321,6 +321,9 @@ pub class Sql
     @since("0.2.0")
     pub fn toString() → str
         → text()
+
+/** The declared types of a column whose text is JSON. */
+let JSON_TYPES = ["json", "jsonb"]
 
 /**
  * One row of an answer: its columns by name, each asked for as the type it should hold.
@@ -514,14 +517,14 @@ pub class Row(names: [str], cells: [SqlValue])
     /** What a column holds as a `Value`: one that its table declares as `json` is the value its text says. */
     fn shaped(i: int) → Value
         let plain = cells[i].toValue()
-        if i ≥ len(kinds) ∨ kinds[i] ≠ "json"
+        if i ≥ len(kinds) ∨ kinds[i] ∉ JSON_TYPES
             → plain
         let text = plain.asStr() ?? → plain
         → Json.read(text).value() ?? plain
 
     /**
      * The row as a `Map` from the name of each column to what it holds. A column that its table
-     * declares with the type `json` is the list or the map that its text says.
+     * declares with the type `json` (or `jsonb`) is the list or the map that its text says.
      */
     @since("0.2.0")
     pub fn toValue() → Value
@@ -609,8 +612,20 @@ pub interface SqlConnection
     /** How many rows the last statement changed. */
     fn changes() → int
 
-    /** The key of the row that was last inserted. */
-    fn lastId() → int
+    /**
+     * The key of the row that was last inserted.
+     *
+     * nil: the database keeps no such thing (PostgreSQL), and gives a key only to a statement that asks: `SqlDriver.keyed`.
+     */
+    fn lastId() → int?
+
+    /**
+     * Says whether the conversation can still be used: false once it is known to be over. With `ask`
+     * the database is asked, which is how one that sat unused is known to be there still. As it
+     * stands true, for a database that is a file.
+     */
+    fn alive(ask: bool) → bool
+        → true
 
     /** How long one statement may run from now on, in milliseconds; 0 for as long as it takes. */
     fn timeLimit(ms: int)
@@ -635,9 +650,21 @@ pub interface SqlDriver
     fn place(n: int) → str
         → "?"
 
+    /**
+     * An `insert` as this database is to be asked for the key it gives the new row in the column
+     * `key`: the statement with `returning "id"` at its end, where that is how. As it stands the
+     * statement itself, for a database that remembers the key it gave last (`SqlConnection.lastId`).
+     */
+    fn keyed(insert: str, key: str) → str
+        → insert
+
     /** The most connections that this database is any use with at once; 0 where it sets no limit. A database in memory is one connection's own, and says 1. */
     fn most() → int
         → 0
+
+    /** The most values that one statement of this database binds: a query with more is refused before it is sent. */
+    fn values() → int
+        → 32766
 
 // ── a connection in use ───────────────────────────────────────────────────
 
@@ -658,8 +685,24 @@ class Link(conn: SqlConnection, driver: SqlDriver)
     /** What the body of a transaction on this connection panicked with: said again once the connection is given back. */
     var panicked: str? = nil
 
+    /** When the connection was last given back, in milliseconds since 1970. */
+    var usedAt: int = nowMs()
+
+    /** True where the connection can be given out: it was in use a moment ago, or answers when asked. */
+    fn fresh() → bool
+        → conn.alive(nowMs() - usedAt ≥ IDLE)
+
     fn statement(q: Sql) → Result<SqlStatement, SqlError>
-        let text = q.textWith(n → driver.place(n))
+        fits(q)?
+        → prepared(q.textWith(n → driver.place(n)))
+
+    /** Refuses a query with more values than a statement of this database binds, and says so without the values. */
+    fn fits(q: Sql) → Result<bool, SqlError>
+        if len(q.values) ≤ driver.values()
+            → Ok(true)
+        → Err(BadQuery("a statement of this database binds at most {driver.values()} values, and this one has {len(q.values)}: write it as several statements", ""))
+
+    fn prepared(text: str) → Result<SqlStatement, SqlError>
         if let st = ready[text]
             → Ok(st)
         if len(ready) ≥ KEPT
@@ -676,16 +719,18 @@ class Link(conn: SqlConnection, driver: SqlDriver)
     /** Runs a statement to its end, giving each row to `visit` until that says false. The number of rows it was given. */
     fn walk(st: SqlStatement, q: Sql, visit: fn(Row) → bool) → Result<int, SqlError>
         st.bind(q.values)?
+        // The columns are asked for after the first step: a statement may be made ready anew by it.
+        var cells = st.step()? ?? → Ok(0)
         let names = st.columns()
         let kinds = st.types()
         var count = 0
         while true
-            let cells = st.step()? ?? → Ok(count)
             count += 1
             let row = Row(names, cells)
             row.kinds = kinds
             if ¬visit(row)
                 → Ok(count)
+            cells = st.step()? ?? → Ok(count)
         → Ok(count)
 
     fn each(q: Sql, visit: fn(Row) → bool) → Result<int, SqlError>
@@ -708,9 +753,25 @@ class Link(conn: SqlConnection, driver: SqlDriver)
         each(q, row → true)?
         → Ok(conn.changes())
 
-    fn insert(q: Sql) → Result<int, SqlError>
-        each(q, row → true)?
-        → Ok(conn.lastId())
+    /**
+     * Runs an insert and gives the key of the new row: what the statement itself gives back as its
+     * first column, where it gives anything (`returning id`), and else what the connection says it gave last.
+     */
+    fn insert(q: Sql, key: str) → Result<int, SqlError>
+        fits(q)?
+        var text = q.textWith(n → driver.place(n))
+        if key ≠ ""
+            text = driver.keyed(text, key)
+        let st = prepared(text)?
+        if len(st.columns()) == 0 ∧ conn.lastId() == nil
+            → Err(BadQuery("this database gives the key of a new row only to a statement that asks for it: end it with `returning id`, or name the column, `insert(…, key: \"id\")`", text))
+        var given: [SqlValue] = []
+        let out = walk(st, q, row → firstCell(given, row))
+        st.reset()
+        out?
+        if len(given) > 0
+            → Ok(wholeOf(given[0]) ?? conn.lastId() ?? 0)
+        → Ok(conn.lastId() ?? 0)
 
     fn script(q: Sql) → Result<bool, SqlError>
         if len(q.values) > 0
@@ -768,6 +829,20 @@ fn kept(rows: [Row], row: Row) → bool
     rows.push(row)
     → true
 
+/** Keeps what the first column of a row holds, and asks for the rest of the rows all the same, so that the statement runs to its end. */
+fn firstCell(into: [SqlValue], row: Row) → bool
+    if len(into) == 0 ∧ len(row.columns) > 0
+        into.push(row.at(0))
+    → true
+
+fn wholeOf(v: SqlValue) → int?
+    → match v
+        SqlInt(n): → n
+        _:         → nil
+
+/** How long a connection may sit unused, in milliseconds, before it is asked whether it is still there. */
+let IDLE = 1000
+
 /**
  * What both a `Database` and a `Transaction` answer: a `Table` works on either.
  */
@@ -795,11 +870,12 @@ pub interface SqlRunner
     fn run(q: Sql) → Result<int, SqlError>
 
     /**
-     * Runs a statement that inserts a row, and gives the key of the row.
+     * Runs a statement that inserts a row, and gives the key of the row. `key` names the column
+     * of the key, for a database that gives it only when asked (PostgreSQL).
      *
      * Err: an `SqlError`: `Violation` where a rule of the tables was broken.
      */
-    fn insert(q: Sql) → Result<int, SqlError>
+    fn insert(q: Sql, key: str = "") → Result<int, SqlError>
 
 /**
  * A transaction in progress: what is asked through it is all kept, or all undone.
@@ -842,13 +918,13 @@ pub class Transaction(link: Link, depth: int) : SqlRunner
         → (open()?).run(q)
 
     /**
-     * Runs a statement that inserts a row, and gives the key of the row.
+     * Runs a statement that inserts a row, and gives the key of the row, as `Database.insert` does.
      *
      * Err: an `SqlError`; `NotOpen` once the transaction is over.
      */
     @since("0.2.0")
-    pub fn insert(q: Sql) → Result<int, SqlError>
-        → (open()?).insert(q)
+    pub fn insert(q: Sql, key: str = "") → Result<int, SqlError>
+        → (open()?).insert(q, key)
 
     /**
      * Gives each row of the answer to `visit`, one at a time, until it says false. The number of rows it was given.
@@ -951,19 +1027,29 @@ pub class Database(driver: SqlDriver, size: int, waitMs: int) : SqlRunner
 
     fn connected() → Result<Link, SqlError>
         match driver.connect()
-            Ok(conn):
-                if let limit = timeLimit
-                    conn.timeLimit(max(limit.ms, 0))
-                → Ok(Link(conn, driver))
+            Ok(conn): → Ok(Link(conn, driver))
             Err(e):
                 lost()
                 → Err(e)
 
+    /** A connection to ask on, with the time limit as it is now, whenever the connection was made. */
     fn take() → Result<Link, SqlError>
+        let link = found()?
+        var ms = 0
+        if let limit = timeLimit
+            ms = max(limit.ms, 0)
+        link.conn.timeLimit(ms)
+        → Ok(link)
+
+    fn found() → Result<Link, SqlError>
         if closed
             → Err(NotOpen("the database"))
-        if let link = free()
-            → Ok(link)
+        while true
+            let link = free() ?? break
+            if link.fresh()
+                → Ok(link)
+            link.close()
+            lost()
         if room()
             → connected()
         var waited = 0
@@ -975,11 +1061,13 @@ pub class Database(driver: SqlDriver, size: int, waitMs: int) : SqlRunner
                     waited += 10
         → Err(Locked("no connection became free in {waitMs} ms: all {size} are in use"))
 
+    /** Takes a connection back; one that is over is closed, and the next call makes another. */
     fn give(link: Link)
-        if closed
+        if closed ∨ ¬link.conn.alive(false)
             link.close()
             lost()
             return
+        link.usedAt = nowMs()
         idle.send(link)
 
     /**
@@ -1022,15 +1110,18 @@ pub class Database(driver: SqlDriver, size: int, waitMs: int) : SqlRunner
         → out
 
     /**
-     * Runs a statement that inserts a row, and gives the key of the row.
+     * Runs a statement that inserts a row, and gives the key of the row: the one the database gave
+     * it, or the first column of what the statement itself gives back (`… returning id`). SQLite
+     * remembers the key it gave; PostgreSQL gives it only when asked, which `key` does by naming the
+     * column: `db.insert("insert into docs (name) values ({name})", key: "id")` is right for both.
      *
-     * Err: an `SqlError`: `Violation` where a rule of the tables was broken.
-     * aka: lastInsertId
+     * Err: an `SqlError`: `Violation` where a rule of the tables was broken; `BadQuery` where the database gives no key unasked and none was asked for.
+     * aka: lastInsertId, returning
      */
     @since("0.2.0")
-    pub fn insert(q: Sql) → Result<int, SqlError>
+    pub fn insert(q: Sql, key: str = "") → Result<int, SqlError>
         let link = take()?
-        let out = link.insert(q)
+        let out = link.insert(q, key)
         give(link)
         → out
 
@@ -1462,14 +1553,21 @@ fn ownColumns(shape: Shape, entries: [str: Value]) → [str: Value]
         row[relation.column] = inColumn(there, relation.target.key())
     → row
 
-/** Puts a row into a table, a column that holds nothing left for the database to fill, and gives the key the database says it gave. */
-fn put(on: SqlRunner, table: str, row: [str: Value]) → Result<int, SqlError>
+/**
+ * Puts a row into a table, a column that holds nothing left for the database to fill, and gives the
+ * key the database says it gave in the column `key`; 0 where no column is named, and none is asked for.
+ */
+fn put(on: SqlRunner, table: str, row: [str: Value], key: str) → Result<int, SqlError>
     let names = [k for k in row.keys() if ¬row[k]!.isNil()]
-    if len(names) == 0
-        → on.insert("insert into {Sql.name(table)} default values")
-    let places = Sql.list([row[k]! for k in names])
-    let listed = Sql.joined([Sql.name(k) for k in names], ", ")
-    → on.insert("insert into {Sql.name(table)} ({listed}) values ({places})")
+    var q: Sql = "insert into {Sql.name(table)} default values"
+    if len(names) > 0
+        let places = Sql.list([row[k]! for k in names])
+        let listed = Sql.joined([Sql.name(k) for k in names], ", ")
+        q = "insert into {Sql.name(table)} ({listed}) values ({places})"
+    if key ≠ ""
+        → on.insert(q, key)
+    on.run(q)?
+    → Ok(0)
 
 /** What a row holds under a relation, as the objects of a list. */
 fn elements(entries: [str: Value], relation: Relation) → Result<[[str: Value]], SqlError>
@@ -1485,7 +1583,7 @@ fn putRelated(on: SqlRunner, relation: Relation, key: Value, entries: [str: Valu
             element[relation.column] = key
             putRow(on, relation.target, element)?
         if relation.kind == THROUGH
-            put(on, relation.link, [relation.column: key, relation.other: inColumn(element, relation.target.key())])?
+            put(on, relation.link, [relation.column: key, relation.other: inColumn(element, relation.target.key())], "")?
     → Ok(true)
 
 /** Takes out what the objects of some keys hold under a relation: the rows they own, with all of theirs, and their ties. */
@@ -1502,7 +1600,7 @@ fn dropRelated(on: SqlRunner, relation: Relation, keys: Sql) → Result<bool, Sq
  * in the entries of each object that is owned, for `keysInto` to give to the objects.
  */
 fn putRow(on: SqlRunner, shape: Shape, entries: [str: Value]) → Result<Value, SqlError>
-    let given = put(on, shape.table, ownColumns(shape, entries))?
+    let given = put(on, shape.table, ownColumns(shape, entries), if len(shape.keys) == 1 then shape.key() else "")?
     let has = inColumn(entries, shape.key())
     let key: Value = if len(shape.keys) == 1 ∧ has.isNil() then Int(given) else has
     entries[shape.key()] = key
@@ -2095,13 +2193,13 @@ pub class Session(tx: Transaction) : SqlRunner
         → tx.run(q)
 
     /**
-     * Runs a statement that inserts a row, and gives the key of the row.
+     * Runs a statement that inserts a row, and gives the key of the row, as `Database.insert` does.
      *
      * Err: an `SqlError`: `Violation` where a rule of the tables was broken.
      */
     @since("0.2.0")
-    pub fn insert(q: Sql) → Result<int, SqlError>
-        → tx.insert(q)
+    pub fn insert(q: Sql, key: str = "") → Result<int, SqlError>
+        → tx.insert(q, key)
 
 /** The body of a session, and then what it changed, written. */
 fn sessionOf<R>(tx: Transaction, body: fn(Session) → Result<R, SqlError>) → Result<R, SqlError>

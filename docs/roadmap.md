@@ -41,9 +41,9 @@ And in `std.http` itself:
 - The client opens a connection for each request; one kept open between requests is not there. Neither are compression (`gzip` waits for `archive`), `ETag` and `If-Modified-Since` for files, WebSocket, and HTTP/2.
 - A server is stopped by `stop()` from the program; stopping on Ctrl-C waits for `signal`.
 
-`sql` is written: `std.sql` and `std.sql.sqlite` ([ADR-014](decisions/ADR-014-sql.md), [Status](status.md)). Left of it:
+`sql` is written: `std.sql`, `std.sql.sqlite` and `std.sql.postgres` ([ADR-014](decisions/ADR-014-sql.md), [Status](status.md)). Left of it:
 
-- **Two more drivers.** ODBC, as a package outside the library, since it needs a driver manager and a driver on the machine that runs the program: it reaches every other database. PostgreSQL, as `std.sql.postgres`, written in Nordvest over `std.net` and its wire protocol, for a program that links statically and needs nothing installed; it needs SCRAM, and may be dropped if ODBC serves. Each implements the three interfaces of `std.sql` and says how a place is written (`$1`).
+- **One more driver.** ODBC, as a package outside the library, since it needs a driver manager and a driver on the machine that runs the program: it reaches every other database. It implements the three interfaces of `std.sql` and says how a place is written and how a key is asked for, as the two that are there do.
 - **Declined: JDBC drivers through a binding to Java.** A JVM in the process means a JDK wherever the program runs, a dynamic `libjvm`, and two collectors that do not see each other's references. A JVM beside the program, holding the connection and spoken to over a pipe, stays possible as a package.
 - `NUMERIC`, which waits for the Decimal of `bignum` and is a `str` or a float until then; SQL checked against the schema when the program is compiled; a search of text (FTS5 is compiled in, and nothing of the library names it).
 

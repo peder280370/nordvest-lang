@@ -1,0 +1,51 @@
+// std.sql.postgres, as far as a program gets without a server: a database by its address, how a
+// place and a key are written for PostgreSQL, and what is said of a server that is not there.
+// What a server answers is tests/postgres/run.sh, which needs one.
+
+import std.net
+import std.sql
+import std.sql.postgres
+import std.time
+
+/** Takes a connection and says nothing. */
+fn mute(listener: Listener)
+    let c = listener.accept()
+    sleep(2000)
+
+fn said(address: str) → str
+    match Postgres.url(address)
+        Ok(driver): → "a database"
+        Err(e): → e.message()
+
+fn main()
+    println(said("postgres://app:secret@db.example.com/app"))
+    println(said("postgresql://app@localhost:5433/app?schema=reports&connect_timeout=5"))
+    println(said("mysql://app@db.example.com/app"))
+    println(said("postgres://db.example.com/app"))
+    println(said("postgres://app@db.example.com/app?sslmode=maybe"))
+    println(said("postgres://app@db.example.com/app?ssl=true"))
+    println(said("not an address"))
+
+    // A place is `$1`, and the key of a new row is asked for by name.
+    let driver = Postgres.server("localhost", "app", user: "app", password: "secret", port: 1)
+    let q: Sql = "insert into docs (name, pages) values ({"a.pdf"}, {3})"
+    println(driver.keyed(q.textWith(n → driver.place(n)), "id"))
+    println(driver.keyed("insert into t default values", "odd\"name"))
+
+    println("{driver.values()} values")
+    println(said("postgres://app@db.example.com/app?sslcert=app.pem"))
+    println(said("postgres://app@db.example.com/app?sslcert=no.pem&sslkey=no.key"))
+
+    // Nothing listens on port 1.
+    match Database.open(driver)
+        Ok(db): println("open")
+        Err(e): println(e.message())
+
+    // A server that takes the connection and then says nothing is waited for as long as the program says.
+    let listener = Listener.bind("127.0.0.1", 0) ?? → println("cannot listen")
+    let quiet = spawn mute(listener)
+    let began = nowMs()
+    match Database.open(Postgres.server("127.0.0.1", "app", user: "app", port: listener.port).timeout(Duration.millis(200)))
+        Ok(db): println("open")
+        Err(e): println(e.message().replace("{listener.port}", "PORT"))
+    println("given up in time: {nowMs() - began < 1500}")

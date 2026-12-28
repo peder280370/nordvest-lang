@@ -1,0 +1,264 @@
+// std.sql.postgres against a server: signing in, encryption, the types of PostgreSQL as rows give
+// them, keys, errors by kind, transactions as PostgreSQL holds them, a statement asked while the
+// rows of another are arriving, a time limit, locks, tasks that ask at once, and a connection that is lost.
+
+import std.bytes
+import std.concurrent
+import std.net
+import std.sql
+import std.sql.postgres
+import std.time
+import std.value
+
+fn server() → Postgres
+    → Postgres.server("localhost", "nordvest", user: "nordvest", password: "nordvest", port: 54329).schema("queries")
+
+fn kind(e: SqlError) → str
+    match e
+        BadQuery(reason, sql): → "BadQuery"
+        Violation(rule, reason): → "Violation({rule})"
+        Locked(reason): → "Locked"
+        TooSlow(reason): → "TooSlow"
+        NotOpen(what): → "NotOpen({what})"
+        BadRow(reason): → "BadRow"
+        Failed(code, reason): → "Failed({code})"
+
+fn refused(what: str, r: Result<int, SqlError>)
+    match r
+        Ok(n): println("{what}: ran")
+        Err(e): println("{what}: {kind(e)}: {e.message()}")
+
+fn opening(what: str, driver: Postgres)
+    match Database.open(driver)
+        Ok(db):
+            println("{what}: open")
+            db.close()
+        Err(e): println("{what}: {e.message()}")
+
+/** Who may come in, and how. */
+fn signingIn() → Result<bool, SqlError>
+    opening("the right password", server())
+    opening("a wrong password", Postgres.server("localhost", "nordvest", user: "nordvest", password: "guess", port: 54329))
+    opening("no such database", Postgres.server("localhost", "nowhere", user: "nordvest", password: "nordvest", port: 54329))
+    opening("no server", Postgres.server("localhost", "nordvest", user: "nordvest", password: "nordvest", port: 54328))
+    opening("by an address", Postgres.url("postgres://nordvest:nordvest@localhost:54329/nordvest?schema=queries")?)
+    let secure = Database.open(server().encrypted(trust: ".certs/ca.crt"))?
+    let row = secure.first("select ssl, version from pg_stat_ssl where pid = pg_backend_pid()")? ?? → Ok(false)
+    println("encrypted: {row.bool("ssl")?} {row.text("version")?}")
+    secure.close()
+    match Database.open(server().encrypted())
+        Ok(db): println("an authority nobody knows: open")
+        Err(e): println("an authority nobody knows: {e.message().startsWith("PostgreSQL: the server at localhost:54329 is not trusted")}")
+    → Ok(true)
+
+/** What the types of PostgreSQL come as, and what is bound to them. */
+fn types(db: Database) → Result<bool, SqlError>
+    db.script(r"""create table things (
+        id bigint generated always as identity primary key,
+        flag boolean, small smallint, whole integer, big bigint, single real, double double precision,
+        exact numeric(20, 4), name text, short varchar(8), body bytea, day date, at timestamptz,
+        code uuid, shape json, tree jsonb)""")?
+    let shape = Map(["a": List([Int(1), Int(2)])])
+    let values: Sql = "{true}, {7}, {-70000}, {9007199254740993}, {0.5}, {0.1}, {12.5}, {"blåbær"}, {"short"}, {Bytes.of([0, 1, 254, 255])}"
+    let more: Sql = "{"2026-12-28"}, {"2026-12-28 10:15:00+00"}, {"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}, {shape}, {shape}"
+    let id = db.insert("insert into things (flag, small, whole, big, single, double, exact, name, short, body, day, at, code, shape, tree) values ({values}, {more})", key: "id")?
+    let none: str? = nil
+    let empty = db.insert("insert into things (name) values ({none}) returning id")?
+    println("keys {id} {empty}")
+    let row = (db.first("select * from things where id = {id}")?)!
+    println("{row.bool("flag")?} {row.int("small")?} {row.int("whole")?} {row.int("big")?} {row.float("single")?} {row.float("double")?} {row.float("exact")?}")
+    println("{row.text("name")?} {row.text("short")?} {(row.bytes("body")?).toArray()} {row.text("day")?} {row.text("code")?}")
+    println("{(row.json("shape")?).toJson()} {(row.json("tree")?).toJson()} {row.toValue().get("tree") ?▷ _.toJson()}")
+    let nothing = (db.first("select flag, whole, double, name, body, tree from things where id = {empty}")?)!
+    println("{nothing.optBool("flag")?} {nothing.optInt("whole")?} {nothing.optFloat("double")?} {nothing.optText("name")?} {nothing.optBytes("body")? == nil} {nothing.optJson("tree")? == nil}")
+    let sums = (db.first("select count(*) as n, sum(big) as total, avg(small) as mean, 12345678901234567890.5 as huge, {1.0 / 0.0}::float8 as far, {3}::int + 1 as four, {"x"} as alone from things")?)!
+    println("{sums.int("n")?} {sums.int("total")?} {sums.float("mean")?} {sums.float("huge")?} {sums.float("far")?} {sums.int("four")?} {sums.text("alone")?}")
+    let at = (db.first("select at at time zone 'UTC' as utc from things where id = {id}")?)!
+    println(at.text("utc")?)
+    let large = "æ".repeat(500000)
+    let bytes = Bytes.zeros(1000000)
+    bytes[999999] = 7
+    let back = (db.first("select {large} as text, {bytes}::bytea as bytes")?)!
+    println("{row.columns.length} columns; a megabyte each way: {back.text("text")? == large} {(back.bytes("bytes")?).equals(bytes)}")
+    → Ok(true)
+
+fn swallowed(tx: Transaction) → Result<int, SqlError>
+    tx.run("insert into accounts values ('eve', 1)")?
+    let again = tx.run("insert into accounts values ('eve', 2)")
+    println("the second eve: {again.isErr()}")
+    → Ok(1)
+
+fn inParts(tx: Transaction) → Result<int, SqlError>
+    tx.run("insert into accounts values ('eve', 1)")?
+    let again = tx.transaction(part → part.run("insert into accounts values ('eve', 2)"))
+    println("the second eve, in a part of its own: {again.isErr()}")
+    → tx.run("update accounts set balance = balance + 1 where name = 'eve'")
+
+fn moved(tx: Transaction, from: str, to: str, amount: int) → Result<int, SqlError>
+    tx.run("update accounts set balance = balance - {amount} where name = {from}")?
+    tx.run("update accounts set balance = balance + {amount} where name = {to}")?
+    let left = (tx.first("select balance from accounts where name = {from}")? ?? → Err(BadRow("no account {from}"))).int("balance")?
+    if left < 0
+        → Err(BadRow("{from} has not got {amount}"))
+    → Ok(left)
+
+fn balances(db: Database) → Result<str, SqlError>
+    var parts: [str] = []
+    for row in db.query("select name, balance from accounts order by name")?
+        parts.push("{row.text("name")?}={row.int("balance")?}")
+    → Ok(parts.join(" "))
+
+/** Each account doubled, asked for while the rows of the accounts are still arriving. */
+fn doubled(tx: Transaction) → Result<int, SqlError>
+    var names: [str] = []
+    tx.each("select name from accounts order by name", row → noted(tx, names, row))?
+    println("met while asking: {names}")
+    → Ok(len(names))
+
+fn noted(tx: Transaction, names: [str], row: Row) → bool
+    let name = row.text("name") ?? "?"
+    let changed = tx.run("update accounts set balance = balance * 2 where name = {name}") ?? -1
+    names.push("{name}:{changed}")
+    → true
+
+fn show(what: str, r: Result<int, SqlError>)
+    match r
+        Ok(n): println("{what}: {n}")
+        Err(e): println("{what}: failed: {e.message()}")
+
+/** Errors by kind, and transactions. */
+fn rules(db: Database) → Result<bool, SqlError>
+    db.script(r"""create table docs (id bigint generated always as identity primary key, name text not null unique, pages integer check (pages > 0));
+                  create table notes (doc_id bigint not null references docs (id), text text not null, primary key (doc_id, text));
+                  create table accounts (name text primary key, balance bigint not null);
+                  insert into accounts values ('ada', 100), ('bob', 20)""")?
+    let doc = db.insert("insert into docs (name, pages) values ({"a.pdf"}, {3})", key: "id")?
+    refused("no key asked for", db.insert("insert into docs (name) values ({"never.pdf"})"))
+    println("and nothing was put in: {(db.first("select count(*) as n from docs")?)!.int("n")?}")
+    refused("the same name again", db.run("insert into docs (name) values ({"a.pdf"})"))
+    refused("no name", db.run("insert into docs (pages) values (1)"))
+    refused("no pages", db.run("insert into docs (name, pages) values ({"b.pdf"}, {0})"))
+    db.run("insert into notes values ({doc}, {"read"})")?
+    refused("the same note again", db.run("insert into notes values ({doc}, {"read"})"))
+    refused("a note on nothing", db.run("insert into notes values ({99}, {"lost"})"))
+    refused("not SQL", db.run("selekt 1"))
+    refused("no such table", db.run("delete from nowhere"))
+    refused("two statements", db.run("delete from docs where id = 99; drop table docs"))
+    refused("a number that is none", db.run("select {"seven"}::int"))
+    refused("by zero", db.run("select 1 / {0}"))
+    refused("a copy", db.run("copy docs from stdin"))
+    println("a value in a script: {db.script("select {1}").isErr()}")
+    show("docs still there", db.run("update docs set pages = pages + 1"))
+
+    show("moved 30, ada has", db.transaction(tx → moved(tx, "ada", "bob", 30)))
+    println(balances(db)?)
+    show("moved 500", db.transaction(tx → moved(tx, "ada", "bob", 500)))
+    println(balances(db)?)
+    show("a failure that was passed over", db.transaction(tx → swallowed(tx)))
+    println(balances(db)?)
+    show("the same in a part of its own", db.transaction(tx → inParts(tx)))
+    println(balances(db)?)
+    show("asked while rows arrive", db.transaction(tx → doubled(tx)))
+    println(balances(db)?)
+
+    let seen = db.each("select n from generate_series(1, 200000) as n", row → true)?
+    let some = db.each("select n from generate_series(1, 200000) as n", row → (row.int("n") ?? 0) < 3)?
+    println("rows visited: {seen}, and {some} of a query that was left; then {(db.first("select 1 as one")?)!.int("one")?}")
+
+    let steps: [Sql] = ["create table marks (id bigint generated always as identity primary key, text text)", "alter table marks add column at timestamptz"]
+    let longer: [Sql] = ["create table marks (id bigint generated always as identity primary key, text text)", "alter table marks add column at timestamptz", "create index marks_at on marks (at)"]
+    println("steps run: {db.migrate(steps)?} {db.migrate(longer)?} {db.migrate(steps)?}")
+    → Ok(true)
+
+fn held(tx: Transaction, other: Database) → Result<int, SqlError>
+    tx.run("update accounts set balance = 0 where name = 'ada'")?
+    refused("a row another holds", other.run("update accounts set balance = 1 where name = 'ada'"))
+    → Ok(0)
+
+fn counted(db: Database, task: int) → int
+    var done = 0
+    for i in [0, 25[
+        done += db.run("insert into counted values ({task}, {i})") ?? 0
+    → done
+
+/** A time limit, a lock that is waited for, tasks that ask at once, and connections that are lost. */
+fn held_and_lost() → Result<bool, SqlError>
+    let timed = Database.open(server(), connections: 1)?
+    timed.close()
+    refused("closed", timed.run("select 1"))
+    let slow = Database(server(), 1, 1000)
+    slow.timeLimit = Duration.millis(100)
+    refused("a statement that sleeps", slow.run("select pg_sleep(5)"))
+    show("and the connection is still good", slow.run("update accounts set balance = balance where name = 'ada'"))
+    slow.close()
+
+    let db = Database.open(server().setting("lock_timeout", "200ms"))?
+    show("while it was held", db.transaction(tx → held(tx, db)))
+
+    db.script("create table counted (task integer, i integer)")?
+    let tasks = [spawn counted(db, t) for t in [0, 8[]
+    println("eight tasks put in {∑ t ∈ tasks: t.wait()} rows; there are {(db.first("select count(*) as n from counted")?)!.int("n")?}")
+    db.close()
+
+    // The server ends our one conversation: the call that meets it fails, and the next has a new one.
+    let one = Database.open(server().setting("application_name", "lost"), connections: 1)?
+    refused("ended by the server", one.run("select pg_terminate_backend(pg_backend_pid())"))
+    show("and asked again", one.run("update accounts set balance = balance where name = 'ada'"))
+    // It is ended while it sits unused: after a moment it is asked whether it is there, and is not given out.
+    let admin = Database.open(server(), connections: 1)?
+    let ended = admin.query("select pg_terminate_backend(pid) from pg_stat_activity where application_name = 'lost'")?
+    sleepMs(1200)
+    show("ended {len(ended)} that sat unused, and asked", one.run("update accounts set balance = balance where name = 'ada'"))
+    one.close()
+    admin.close()
+    → Ok(true)
+
+/** A certificate of the program's own, a password in other letters, and a server that says nothing. */
+fn others() → Result<bool, SqlError>
+    let certain = Postgres.server("localhost", "nordvest", user: "certain", port: 54329)
+    let identity = TlsIdentity.load(".certs/client.crt", ".certs/client.key").value()!
+    opening("by certificate", certain.encrypted(trust: ".certs/ca.crt", identity: identity))
+    opening("by certificate, from an address", Postgres.url("postgres://certain@localhost:54329/nordvest?sslmode=verify-full&sslrootcert=.certs/ca.crt&sslcert=.certs/client.crt&sslkey=.certs/client.key")?)
+    opening("without the certificate", Postgres.server("localhost", "nordvest", user: "certain", port: 54329).encrypted(trust: ".certs/ca.crt"))
+    opening("a password in other letters", Postgres.server("localhost", "nordvest", user: "blå", password: "pæsswørd ß→", port: 54329))
+    opening("the same in plain letters", Postgres.server("localhost", "nordvest", user: "blå", password: "password", port: 54329))
+    → Ok(true)
+
+/** A table whose columns change under a statement that is ready, more values than a statement takes, and what text cannot hold. */
+fn limits() → Result<bool, SqlError>
+    let db = Database.open(server(), connections: 1)?
+    defer db.close()
+    db.script("create table grows (id int, name text)")?
+    db.run("insert into grows values (1, {"one"})")?
+    println("columns before: {(db.first("select * from grows")?)!.columns}")
+    db.script("alter table grows add column more int default 7")?
+    let after = (db.first("select * from grows")?)!
+    println("columns after: {after.columns} {after.int("more")?}")
+    // In a transaction the failure has ended it, so nothing can be made ready anew: the error is told, and the next ask is answered.
+    db.script("alter table grows add column last int")?
+    refused("in a transaction", db.transaction(tx → tx.run("select * from grows")))
+    println("and after it: {(db.first("select * from grows")?)!.columns}")
+    let many = [i for i in [1, 65535]]
+    println("65535 values: {(db.first("select count(*) as n from unnest(array[{Sql.ints(many)}]::int[]) x")?)!.int("n")?}")
+    many.push(65536)
+    refused("65536 values", db.run("select count(*) from unnest(array[{Sql.ints(many)}]::int[]) x"))
+    refused("a zero in text", db.run("insert into grows (name) values ({"a\0b"})"))
+    let times = (db.first("select {"2026-12-28T10:15:00Z"}::timestamptz as at, {"2026-12-28T10:15:00.5"}::timestamp as local, 'infinity'::timestamptz as never")?)!
+    println("{times.text("at")?} {times.text("local")?} {times.text("never")?}")
+    → Ok(true)
+
+fn run() → Result<bool, SqlError>
+    signingIn()?
+    let db = Database.open(server())?
+    types(db)?
+    rules(db)?
+    db.close()
+    held_and_lost()?
+    others()?
+    limits()?
+    → Ok(true)
+
+fn main()
+    match run()
+        Ok(done): println("done")
+        Err(e): println("failed: {e.message()}")

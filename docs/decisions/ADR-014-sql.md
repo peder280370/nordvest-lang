@@ -50,6 +50,79 @@ is no registry of names.
 (`stdlib/std/sql/sqlite.nv`): the index of names, `nv api`, `nv test --std` and `nv doc --check --std`
 take a dotted name.
 
+### PostgreSQL in Nordvest, over the network
+
+`std.sql.postgres` is the second driver, and the one that showed what of the first was SQLite's own.
+It is written in Nordvest over `std.net` and speaks the server's protocol (version 3) itself, so a
+program carries no client library and needs nothing installed where it runs; the cost is that what
+the client library does is ours to write, and what it does beyond this is not there (below).
+
+- **Signing in is SCRAM-SHA-256** (RFC 5802, RFC 7677), which sends no password and has the server
+  show that it knows it too: a server that does not is refused. `std.crypto` has what it is made of
+  (`Hmac.sha256Bytes`, `Pbkdf2.sha256`) and `std.hash` `sha256Bytes`, in the runtime's C beside the
+  hashes that were there. MD5 is not answered, and a password is sent as it is only over TLS.
+- **Encrypted unless the server is this machine**, with the certificate checked as `std.net` checks
+  any (`trust`, `pin`); `plain()` and `sslmode=disable` say otherwise. libpq's `prefer`, which
+  encrypts without checking and falls back to the clear, is declined: `std.net` has no way to
+  accept whatever is shown, and a default that looks encrypted and is not is worse than either.
+- **Values go as text with no type said, and the server gives each place the type of what stands
+  around it**, as libpq does when it is told none. The library binds a bool as 1 or 0 and a date
+  as its text, having lost what they were; a `boolean` or a `timestamptz` column takes both that
+  way, where a place typed `bigint` or `text` would be refused. The price: a place with nothing
+  around it is text (`select {n}::int`). Bytes go and come in binary; every other column comes as
+  text and is read by its type's number.
+- **The key of a new row is asked for by name.** PostgreSQL has no last key. `SqlDriver.keyed(insert,
+  key)` is the insert as a database is to be asked (`… returning "id"` here, the statement itself
+  for SQLite), `insert(q, key:)` on a `Database`, a `Transaction` and a `Session` passes the column,
+  a `Table` passes its mapping's, and what a statement gives back as its first column is the key
+  (`returning id`, on either database). `SqlConnection.lastId` is an `int?`; where it is nil and
+  nothing was asked, the insert is refused before it runs.
+- **One answer at a time.** A statement's rows arrive on the one connection. Where another statement
+  is asked while they do (a query inside an `each` of a transaction), the rest are read into the
+  first statement and wait there. A query that is left early is read to its end.
+- **A connection can be lost**, which a file cannot. `SqlConnection.alive(ask)` says whether one is
+  still there; a `Database` closes one that is not when it is given back, and asks one that sat
+  unused for a second before giving it out. The call that met the loss fails; the next has a new one.
+- **A server that says nothing is not waited for without end.** Each step of signing in has half a
+  minute, or the program's `timeout`; the question whether a connection is still there has five
+  seconds; and a statement under a `timeLimit`, which the server holds it to
+  (`statement_timeout`), is given five seconds past it before the connection is taken for lost.
+  Without a `timeLimit` a statement is waited for as long as it runs, since nothing here knows how
+  long that may be. A `Database` gives a connection its time limit each time it hands it out, so
+  one set after opening holds for the connections that were there.
+- **Nothing that arrives before the connection is encrypted is read.** The server answers the
+  request to encrypt with one byte in the clear; more than that byte is someone between, writing
+  what would be taken for the server's first words afterwards (as in CVE-2021-23222 of libpq), and
+  is refused.
+- **A statement is made ready once, and again when its table has changed.** The server refuses to run
+  one whose columns are no longer what it was made ready with (`select *` after `alter table`); the
+  driver makes it ready anew and runs it, once, and `Link.walk` asks for the columns after the first
+  step for that reason. In a transaction the refusal has ended the transaction, so the error is told.
+- **A certificate of the program's own** (`encrypted(identity:)`, `sslcert` and `sslkey` in an
+  address) is shown to a server that lets users in by one.
+- **A time comes as RFC 3339 writes it** (`timestamp`, `timestamptz`), which is how a program gives
+  one and how a `Date` of `std.value` reads; SQLite keeps the text it was given, so both give back
+  what was written.
+- **How many values a statement binds is the driver's to say** (`SqlDriver.values`: 65535 here,
+  32766 for SQLite), and a query with more is refused before it is sent, without its text.
+- **A transaction in which a statement failed is over**, and the server answers `commit` by undoing
+  it. That is an error here (`Failed`), so a body that passed a failure by does not think it was kept.
+- **`numeric` is an int where it is one, and else a float**, as SQLite's is, until the Decimal of
+  `bignum`; `amount::text` has every digit.
+
+Left out, and not waiting to be built: sign-in by MD5 (a server of the last ten years has SCRAM) and
+Kerberos; SCRAM tied to the TLS channel (`SCRAM-SHA-256-PLUS`), since the certificate is checked;
+sockets of the file system; `COPY` (refused) and `LISTEN` and `NOTIFY` (passed over), which are
+PostgreSQL's own and no part of `std.sql`; cancelling a statement from another task (the server's
+`statement_timeout` is the time limit). None changes the three interfaces.
+
+**Declined: SASLprep**, the rule of SCRAM that makes characters alike before a password is proved
+(RFC 4013). It needs the tables of Unicode's normal forms, which the library does not have (they are
+`unicode`'s, on the roadmap), and other clients written without libpq leave it out too. A password is
+proved as it is written: one in letters outside ASCII signs in where it was set in the same
+characters (`tests/postgres` holds one), and only a password in characters that have another form
+(a ligature, a letter and its accent apart) must be given as it was set.
+
 ### SQLite travels with the compiler, as Mbed TLS does
 
 The amalgamation (3.55.0, public domain) is in the repository as it was released, under
@@ -153,6 +226,14 @@ function is not a value, so `Mapped` is given the two as lambdas:
   as said above.
 
 ## Consequences
+
+- A driver has two more things to answer, `keyed` and `alive`, each with an answer that stands for a
+  database in a file. `tests/postgres/run.sh` runs the object programs of `tests/conformance`
+  (written for SQLite) over PostgreSQL with only the driver and the types of the tables changed, and
+  they print the same but for the server's own words: that is what holds `std.sql` to being one
+  library. It needs a server (Docker) and is no part of the build; CI runs it on Linux.
+  `PostgresRuntimeTest` is part of the build, against a server of its own that checks the sign-in
+  with the JDK's hashes, goes silent, and writes what a real one would not.
 
 - The repository holds two more files that are not ours (10 MB). A new release: copy `sqlite3.c`
   and `sqlite3.h` over them, check the zip against the hash sqlite.org publishes, run

@@ -194,6 +194,9 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
             fns[name]?.takeIf { it in userFns }?.let { recordUse(c.span, name, it); return callFn(it, null, args, expected, e.span, emptyMap(), typeArgs) }
             classes[name]?.let { recordUse(c.span, name, it); return construct(it, args, expected, e.span, typeArgs) }
             vecType(name)?.let { return vecConstruct(it, args, e.span) }
+            // A file of the library means its own function before a built-in of that name, as a program does:
+            // else a module's `typeName` is the module's when it is tested as a program, and the built-in when it is used.
+            if (currentFile.startsWith("<std>")) (fileTables[currentFile]?.get(name) as? FnInfo)?.let { recordUse(c.span, name, it); return callFn(it, null, args, expected, e.span, emptyMap(), typeArgs) }
             builtinCall(name, args, typeArgs, expected, e.span)?.let { return it }
             fns[name]?.let { recordUse(c.span, name, it); return callFn(it, null, args, expected, e.span, emptyMap(), typeArgs) }
             globals[name]?.let { return callClosure(XGlobal(read(it)), args, e.span) }

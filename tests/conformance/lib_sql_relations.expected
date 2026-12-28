@@ -16,7 +16,7 @@ an author who has books: foreign key: FOREIGN KEY constraint failed
 the same book: true, the same author: true, added as 5: true
 3 Kristin (1922) by Sigrid Undset; ["The Wreath", "The Wife", "The Cross", "Afterword"]; ["novel", "Norway", "medieval"]
 ["5 Victoria (1899) by nobody; []; []"]
-undone: changed my mind (0)
+undone: changed my mind
 Kristin, 4 books
 idle: 0 written
 updated true: ["The Bridal Wreath", "The Mistress of Husaby", "The Cross", "Notes"]

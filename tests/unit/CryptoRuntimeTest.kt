@@ -75,7 +75,28 @@ class CryptoRuntimeTest : NvCompilerTestBase() {
 
     @Test fun `the runtime has the keyed hash, the secrets and the RSA check`() {
         for (name in listOf("nv_crypto_hmac_sha256", "nv_crypto_hmac_sha256_url", "nv_crypto_same", "nv_crypto_random_bytes",
-            "nv_crypto_random_token", "nv_crypto_random_hex", "nv_crypto_rsa_verify_sha256", "nv_plat_random")) assertTrue(runtimeDefines(name), name)
+            "nv_crypto_random_token", "nv_crypto_random_hex", "nv_crypto_rsa_verify_sha256", "nv_plat_random",
+            "nv_crypto_hmac_sha256_bytes", "nv_crypto_pbkdf2_sha256", "nv_hash_sha256_bytes")) assertTrue(runtimeDefines(name), name)
+    }
+
+    @Test fun `HMAC-SHA256 over bytes, SHA-256 of bytes and PBKDF2 are the JDK's`() {
+        assumeTrue(clangAvailable())
+        val random = java.util.Random(23); val lines = StringBuilder(); val expected = StringBuilder()
+        fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+        fun bytes(b: ByteArray) = "Bytes.of([${b.joinToString(", ") { (it.toInt() and 0xff).toString() }}])"
+        // Bytes of every value, which no text holds; keys and salts around the block of the hash; lengths that are no multiple of it.
+        for ((n, rounds, length) in listOf(Triple(0, 1, 32), Triple(1, 2, 20), Triple(16, 4096, 32), Triple(64, 100, 33), Triple(65, 7, 64), Triple(200, 3, 100))) {
+            val key = ByteArray(maxOf(n, 1)).also { random.nextBytes(it) }; val message = ByteArray(n * 3 % 131).also { random.nextBytes(it) }
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply { init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256")) }.doFinal(message)
+            lines.appendLine("    println(Hmac.sha256Bytes(${bytes(key)}, ${bytes(message)}).toHex())"); expected.appendLine(hex(mac))
+            lines.appendLine("    println(sha256Bytes(${bytes(message)}).toHex())"); expected.appendLine(hex(MessageDigest.getInstance("SHA-256").digest(message)))
+            // The JDK takes a password as characters, and makes bytes of them as UTF-8.
+            val password = letters(random, maxOf(n, 1)); val salt = ByteArray(n % 40 + 1).also { random.nextBytes(it) }
+            val derived = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, rounds, length * 8)).encoded
+            lines.appendLine("    println(Pbkdf2.sha256(Bytes.ofStr(\"$password\"), ${bytes(salt)}, $rounds, $length).toHex())"); expected.appendLine(hex(derived))
+        }
+        val out = runProgramOrSkip(compileOk("module test\nimport std.bytes\nimport std.crypto\nimport std.hash\nfn main()\n$lines"))
+        assertEquals(expected.toString().trim(), out.trim())
     }
 
     @Test fun `sha256 and HMAC-SHA256 are the JDK's`() {

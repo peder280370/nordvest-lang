@@ -3,6 +3,8 @@
  *
  *     a keyed hash           Hmac.sha256(key, text) → hex, Hmac.sha256Url(key, text) → Base64 for a cookie or a token
  *     check one              Hmac.verify(key, text, mac)
+ *     over bytes             Hmac.sha256Bytes(key, bytes) → the 32 bytes
+ *     a key from a password  Pbkdf2.sha256(password, salt, rounds) → 32 bytes that take `rounds` hashes to find
  *     a secret               Secret.token() → 43 letters no one can guess, Secret.hex(16), Secret.bytes(32)
  *     compare two            Secret.same(a, b): how long it takes does not tell where they differ
  *     a signature, Ed25519   Ed25519.verify(key, text, signature), Ed25519.verifyBytes(key, bytes, signature)
@@ -22,12 +24,16 @@
  */
 module std.crypto
 
+import std.bytes
+
 @extern(fn: "nv_ed25519_verify")       fn _verify(key: str, message: str, signature: str) → bool
 @extern(fn: "nv_ed25519_verify_bytes") fn _verifyBytes(key: str, bytes: [int], signature: str) → bool
 @extern(fn: "nv_tls_verify_es256")     fn _ecVerify(x: str, y: str, message: str, signature: str) → bool
 @extern(fn: "nv_tls_verify_ps256")     fn _pssVerify(modulus: str, exponent: str, message: str, signature: str) → bool
 @extern(fn: "nv_crypto_hmac_sha256")       fn _hmac(key: str, message: str) → str
 @extern(fn: "nv_crypto_hmac_sha256_url")   fn _hmacUrl(key: str, message: str) → str
+@extern(fn: "nv_crypto_hmac_sha256_bytes") fn _hmacBytes(key: any, message: any) → any
+@extern(fn: "nv_crypto_pbkdf2_sha256")     fn _pbkdf2(password: any, salt: any, rounds: int, length: int) → any
 @extern(fn: "nv_crypto_same")              fn _same(a: str, b: str) → bool
 @extern(fn: "nv_crypto_random_bytes")      fn _randomBytes(count: int) → [int]
 @extern(fn: "nv_crypto_random_token")      fn _randomToken(count: int) → str
@@ -76,6 +82,42 @@ pub class Hmac
         let hex = _same(_hmac(key, message), mac)
         let url = _same(_hmacUrl(key, message), mac)
         → hex ∨ url
+
+    /**
+     * The keyed hash of bytes under a key of bytes, as its 32 bytes: for a protocol that hashes what
+     * is no text, and hashes again what a hash gave (SCRAM, a key derived from a key).
+     *
+     * aka: hmacBytes, digest, raw
+     */
+    @since("0.2.0")
+    pub static fn sha256Bytes(key: Bytes, message: Bytes) → Bytes
+        example Hmac.sha256Bytes(Bytes.ofStr("Jefe"), Bytes.ofStr("what do ya want for nothing?")).toHex() == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        ensures result.length == 32
+        → Bytes.held(_hmacBytes(key.kept(), message.kept()))
+
+/**
+ * A key from a password: PBKDF2 with HMAC-SHA256 (RFC 8018). The same password and salt give the
+ * same bytes, and each guess at the password costs `rounds` hashes, which is what makes a guessed
+ * list of passwords slow to try. It is how SCRAM proves a password without sending it, and how a
+ * key for a cipher is made of what a person can remember.
+ */
+@since("0.2.0")
+pub class Pbkdf2
+    /**
+     * `length` bytes that follow from the password, the salt and the number of rounds.
+     *
+     * panics: `rounds` is not between 1 and 100000000, or `length` not between 1 and 1048576.
+     * aka: deriveKey, pbkdf2HmacSha256, kdf, stretch
+     */
+    @since("0.2.0")
+    pub static fn sha256(password: Bytes, salt: Bytes, rounds: int, length: int = 32) → Bytes
+        requires 1 ≤ rounds ∧ rounds ≤ 100000000
+        requires 1 ≤ length ∧ length ≤ 1048576
+        example Pbkdf2.sha256(Bytes.ofStr("password"), Bytes.ofStr("salt"), 1).toHex() == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        example Pbkdf2.sha256(Bytes.ofStr("password"), Bytes.ofStr("salt"), 4096).toHex() == "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+        example Pbkdf2.sha256(Bytes.ofStr("passwordPASSWORDpassword"), Bytes.ofStr("saltSALTsaltSALTsaltSALTsaltSALTsalt"), 4096, 40).toHex() == "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9"
+        ensures result.length == length
+        → Bytes.held(_pbkdf2(password.kept(), salt.kept(), rounds, length))
 
 /**
  * Secrets: values no one can guess, from the operating system's own source, and how to compare them.

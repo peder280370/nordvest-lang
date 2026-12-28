@@ -149,7 +149,7 @@ class SqliteConnection(handle: str) : SqlConnection
     fn changes() → int
         → _changes(handle)
 
-    fn lastId() → int
+    fn lastId() → int?
         → _lastId(handle)
 
     fn timeLimit(ms: int)
@@ -215,6 +215,11 @@ pub class Sqlite(path: str, flags: int, busyMs: int) : SqlDriver
     @since("0.2.0")
     pub fn place(n: int) → str
         → "?"
+
+    /** 32766, which is as many values as SQLite binds in one statement. */
+    @since("0.2.0")
+    pub fn values() → int
+        → 32766
 
     /** 1 for a database in memory, which is one connection's own; else 0, for no limit. */
     @since("0.2.0")

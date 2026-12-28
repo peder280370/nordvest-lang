@@ -1,0 +1,24 @@
+// std.crypto over bytes: the keyed hash of bytes under a key of bytes, a key made of a password
+// (PBKDF2), and SHA-256 of bytes: what a protocol such as SCRAM proves a password with.
+
+import std.bytes
+import std.crypto
+import std.hash
+
+fn main()
+    // RFC 4231, test case 2, and a key and a message that no text holds.
+    println(Hmac.sha256Bytes(Bytes.ofStr("Jefe"), Bytes.ofStr("what do ya want for nothing?")).toHex())
+    println(Hmac.sha256Bytes(Bytes.of([0, 255, 128]), Bytes.of([0, 0, 1])).length)
+    println(sha256Bytes(Bytes()).toHex())
+    println(sha256Bytes(Bytes.of([0])).toHex() == sha256Bytes(Bytes.of([0, 0])).toHex())
+
+    // RFC 7914, section 11: PBKDF2-HMAC-SHA-256.
+    println(Pbkdf2.sha256(Bytes.ofStr("passwd"), Bytes.ofStr("salt"), 1, 64).toHex())
+    let key = Pbkdf2.sha256(Bytes.ofStr("pencil"), Bytes.of([1, 2, 3, 4]), 4096)
+    println("{key.length} {key.toHex()}")
+    println(key.equals(Pbkdf2.sha256(Bytes.ofStr("pencil"), Bytes.of([1, 2, 3, 4]), 4096)))
+    println(key.equals(Pbkdf2.sha256(Bytes.ofStr("pencil"), Bytes.of([1, 2, 3, 5]), 4096)))
+
+    // A key from a key: what SCRAM calls the client key and the stored key.
+    let client = Hmac.sha256Bytes(key, Bytes.ofStr("Client Key"))
+    println(sha256Bytes(client).toHex())

@@ -1,0 +1,26 @@
+1 2 3
+2 b.pdf (bob, 12 pages) -
+true
+updated true | saved as 1
+1 a.pdf (ada, 4 pages) On Nets
+["3 c.pdf (ada, 40 pages) -", "1 a.pdf (ada, 4 pages) On Nets"]
+3 in all, 2 long
+saved 1; the one passed has 1, and is the one kept: true
+{"docId":1,"text":"read this","starred":true,"id":1,"weight":2.5}
+foreign key: insert or update on table "notes" violates foreign key constraint "notes_doc_id_fkey"
+both: 3
+neither: true, docs 4, notes 2
+deleted true false | bob's gone: 1
+marks: updated true, saved over 2, 2 rows
+["ada 4", "bob 2"]
+twice: primary key: duplicate key value violates unique constraint "marks_pkey"
+by a number: the key of marks is doc_id and reader: ask with `find`, and take out with `remove`
+removed true false, left 1
+book 1, which is the one passed: true; its lines point at [1, 1]
+1 Hunger ["novel", "1890"] ["1: It was in those days", "2: and left"]
+2 Pan [] []
+updated true: 3 lines
+["novel", "1890", "Kristiania"] ["It was in those days", "when I wandered", "hungry"]
+refused: primary key: duplicate key value violates unique constraint "lines_pkey"; 2 books
+deleted true: 0 lines left
+done
