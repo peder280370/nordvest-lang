@@ -21,7 +21,16 @@ object Indentation {
     internal val TRAILING = setOf("else", "defer", "spawn", "unsafe", "parallel", "then")
 
     /** +1 when the line opens a block, -1 when it leaves the one it is in, otherwise 0. */
+    /**
+     * A line that ends with the `{` of a lambda, or with the `→` after its parameters: its statements are
+     * the lines below (`xs.forEach { x →`). One pattern for this file and for the editors that go by
+     * regular expressions, so that both answer alike.
+     */
+    const val BLOCK_LAMBDA = """^(?!\s*(?://|/?\*)).*\{\s*(?:[^{}"'/]*(?:→|->))?\s*(?://.*)?$"""
+    private val blockLambda = Regex(BLOCK_LAMBDA)
+
     fun after(line: String): Int {
+        if (blockLambda.containsMatchIn(line)) return 1
         val words = PieceScanner.all(line)
             .filter { it.kind != PieceKind.WHITESPACE && it.kind != PieceKind.COMMENT && it.kind != PieceKind.DOC_COMMENT }
             .map { it to line.substring(it.start, it.end) }

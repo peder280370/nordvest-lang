@@ -37,6 +37,7 @@ fun parts(e: Expr, x: (Expr) -> Unit, block: (List<Stmt>) -> Unit) {
         }
         is QuantifierExpr -> {
             e.iterable?.let(x)
+            e.guard?.let(x)
             when (val b = e.body) { is InlineQuantifierBody -> x(b.expr); is BlockQuantifierBody -> block(b.stmts); is BareIterableBody -> x(b.iterable) }
         }
         is MatchExpr -> {

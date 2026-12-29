@@ -1,0 +1,52 @@
+// std.unicode against the test files of the Unicode Character Database: every line of NormalizationTest.txt
+// in the four forms, and every line of GraphemeBreakTest.txt. run.sh downloads the files and runs this.
+
+import std.fs
+import std.process
+import std.unicode
+
+/** The text a field of code points in hexadecimal stands for. */
+fn textOf(field: str) → str
+    → [(("0x" + word).toInt() ?? 0xFFFD).toChar().toString() for word in field.trim().split(" ") if word ≠ ""].join("")
+
+/** The rule of the file's header: which column each form of each column is. */
+fn normalised(columns: [str]) → bool
+    let c = columns.map(f → textOf(f))
+    let nfc = ∀ i ∈ [0, 2]: Unicode.nfc(c[i]) == c[1]
+    let nfc2 = ∀ i ∈ [3, 4]: Unicode.nfc(c[i]) == c[3]
+    let nfd = ∀ i ∈ [0, 2]: Unicode.nfd(c[i]) == c[2]
+    let nfd2 = ∀ i ∈ [3, 4]: Unicode.nfd(c[i]) == c[4]
+    let nfkc = ∀ i ∈ [0, 4]: Unicode.nfkc(c[i]) == c[3]
+    let nfkd = ∀ i ∈ [0, 4]: Unicode.nfkd(c[i]) == c[4]
+    → nfc ∧ nfc2 ∧ nfd ∧ nfd2 ∧ nfkc ∧ nfkd
+
+/** A line of the break test: `÷ 0020 × 0308 ÷ 0020 ÷`, which is the graphemes with × inside each. */
+fn broken(line: str) → bool
+    let wanted = [textOf(part.replace("×", " ")) for part in line.split("÷") if part.trim() ≠ ""]
+    → Unicode.graphemes(wanted.join("")) == wanted ∧ Unicode.graphemeCount(wanted.join("")) == wanted.length
+
+fn main()
+    let dir = args().get(0) ?? "."
+    var failed = 0
+    var lines = 0
+    for line in (readText(joinPath(dir, "NormalizationTest.txt")) ?? "").split("\n")
+        let columns = line.split("#")[0].split(";")
+        if columns.length < 5
+            continue
+        lines += 1
+        if ¬normalised(columns)
+            failed += 1
+            println("normalisation: {line}")
+    println("NormalizationTest.txt: {lines} lines, {failed} wrong")
+    var breaks = 0
+    var wrong = 0
+    for line in (readText(joinPath(dir, "GraphemeBreakTest.txt")) ?? "").split("\n")
+        let rule = line.split("#")[0].trim()
+        if rule == ""
+            continue
+        breaks += 1
+        if ¬broken(rule)
+            wrong += 1
+            println("graphemes: {line}")
+    println("GraphemeBreakTest.txt: {breaks} lines, {wrong} wrong")
+    exit(if failed + wrong == 0 ∧ lines > 0 ∧ breaks > 0 then 0 else 1)

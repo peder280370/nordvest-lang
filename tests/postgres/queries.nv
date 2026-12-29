@@ -254,6 +254,27 @@ fn limits() → Result<bool, SqlError>
     println("{times.text("at")?} {times.text("local")?} {times.text("never")?}")
     → Ok(true)
 
+/** An amount of money and a number beyond an int, in the columns that hold them exactly. */
+@derive(Value)
+class Account(pub owner: str, pub var balance: Decimal, pub ceiling: Decimal? = nil, pub serial: BigInt = BigInt.of(0))
+    pub var id: int? = nil
+
+fn exact() → Result<bool, SqlError>
+    let db = Database.open(server())?
+    defer db.close()
+    db.run("drop table if exists account")?
+    db.run("create table account (id serial primary key, owner text, balance numeric(30, 9), ceiling numeric, serial numeric(40))")?
+    let table = Table<Account>(db, Mapped<Account>("account", a → a.toValue(), v → Account.fromValue(v)))
+    let ada = table.insert(Account("ada", Decimal.parse("12345678901234567890.123456789")!, Decimal.parse("0.10")!, BigInt.of(2) ^ 90))?
+    _ = table.insert(Account("bo", Decimal.parse("19.99")!))?
+    for a in table.all()?
+        println("{a.id} {a.owner} {a.balance} {a.ceiling} {a.serial}")
+    ada.balance = ada.balance + Decimal.parse("0.000000001")!
+    _ = table.save(ada)?
+    println((table.get(ada.id ?? 0)?) ?▷ _.balance)
+    println((db.first("select sum(balance) as total from account")?)!.decimal("total")?)
+    → Ok(true)
+
 fn run() → Result<bool, SqlError>
     signingIn()?
     let db = Database.open(server())?
@@ -263,6 +284,7 @@ fn run() → Result<bool, SqlError>
     held_and_lost()?
     others()?
     limits()?
+    exact()?
     → Ok(true)
 
 fn main()

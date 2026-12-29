@@ -267,7 +267,7 @@ internal fun Elaborator.callMethod(recv: X, name: String, args: List<CallArg>, e
             extMethods[t.info.name]?.get(name)?.let { return callFn(it, recv, args, expected, span, emptyMap(), typeArgs) }
             err("'${t.info.name}' has no method '$name'" + memberHint(name, t.info), span)
         }
-        is TNullable -> err("the receiver may be nil; use ?. or unwrap it before calling '$name'", span)
+        is TNullable -> err("the receiver may be nil; use ?. or unwrap it before calling '$name'" + step(name, "nil"), span)
         is TMeta -> err("cannot infer the type of the receiver of '$name'; add a type annotation", span)
         else -> {
             val key = when (t) { TInt -> "int"; TFloat -> "float"; TStr -> "str"; TBool -> "bool"; TChar -> "char"; is TArray -> "array"; is TMap -> "map"; is TEnum -> t.info.name; else -> "" }
@@ -276,10 +276,14 @@ internal fun Elaborator.callMethod(recv: X, name: String, args: List<CallArg>, e
                 return callFn(f, recv, args, expected, span, m, typeArgs)
             }
             builtinMethod(recv, name, args, span)?.let { return it }
-            err("'${recv.ty.zonk().show()}' has no method '$name'" + nearest(name, builtins.names(recv.ty)), span)
+            err("'${recv.ty.zonk().show()}' has no method '$name'" + (if (t is TResult) step(name, "an Err") else "").ifEmpty { nearest(name, builtins.names(recv.ty)) }, span)
         }
     }
 }
+
+/** What to write for the `map` of other languages on a value that may be missing: the pipe that passes it by. */
+private fun step(name: String, missing: String): String =
+    if (name in setOf("map", "flatMap", "andThen", "then", "and_then", "fmap", "bind", "let")) ". A step on the value is the pipe, which $missing passes by: `x ?▷ f(_)`" else ""
 
 // ── member access ─────────────────────────────────────────────────────────
 

@@ -326,7 +326,7 @@ class JsonRuntimeTest : NvCompilerTestBase() {
                     println(Json.read(bad).error() ?? "accepted")
         """.trimIndent())
         val out = runProgram(ir).lines()
-        assertEquals("[1,-2,3.5,1000.0,9.223372036854776e+18,[true,[null]]] true true", out[0])
+        assertEquals("[1,-2,3.5,1000.0,9223372036854775808,[true,[null]]] true true", out[0])
         assertEquals(8, out.drop(1).size)
         assertTrue(out.drop(1).all { it.startsWith("json: line 1, column ") }, out.joinToString("\n"))
     }

@@ -4,6 +4,7 @@
  *     make                BigInt.of(42), BigInt.parse("123456789012345678901234567890") → BigInt?
  *     compute             a + b, a - b, a * b, a ÷ b, a % b, a ^ 20, -a, a < b, a == b
  *     more                a.pow(n), a.modPow(e, m), a.gcd(b), a.sqrt(), a.shl(k), a.divMod(b)
+ *     bits                a & b, a | b, a ⊕ b, a.bit(i)       below zero as two's complement, as an int
  *     out                 "{a}", a.toInt() → int?, a.toFloat(), a.inRadix(16), a.toBytes()
  *
  *     money               Decimal.parse("19.99") → Decimal?, Decimal.of(3)
@@ -54,6 +55,7 @@ import std.bytes
 @extern(fn: "nv_big_shl")        pure fn _shl(a: any, count: int) → any
 @extern(fn: "nv_big_shr")        pure fn _shr(a: any, count: int) → any
 @extern(fn: "nv_big_bit_length") pure fn _bitLength(a: any) → int
+@extern(fn: "nv_big_bits")       pure fn _bits(a: any, b: any, op: int) → any
 
 /**
  * A whole number of any size. It is a value: an operation gives a new number and changes none.
@@ -330,6 +332,36 @@ pub class BigInt
         requires count ≥ 0
         example BigInt.of(-5).shr(1).toInt() == -3
         → BigInt.held(_shr(store, count))
+
+    /**
+     * The bits that both have. A number below zero is taken as two's complement writes it, with ones
+     * without end above, as an `int` is: -1 is every bit.
+     */
+    @since("0.2.0")
+    pub pure fn &(other: BigInt) → BigInt
+        example (BigInt.of(12) & BigInt.of(10)).toInt() == 8 ∧ (BigInt.of(-1) & BigInt.of(2).shl(70)) == BigInt.of(2).shl(70)
+        example (BigInt.of(-12) & BigInt.of(10)).toInt() == -12 & 10
+        → BigInt.held(_bits(store, other.store, 0))
+
+    /** The bits that either has; a number below zero as for `&`. */
+    @since("0.2.0")
+    pub pure fn |(other: BigInt) → BigInt
+        example (BigInt.of(12) | BigInt.of(10)).toInt() == 14 ∧ (BigInt.of(-12) | BigInt.of(10)).toInt() == -12 | 10
+        → BigInt.held(_bits(store, other.store, 1))
+
+    /** The bits that one has and the other has not; a number below zero as for `&`. */
+    @since("0.2.0")
+    pub pure fn ⊕(other: BigInt) → BigInt
+        example (BigInt.of(12) ⊕ BigInt.of(10)).toInt() == 6 ∧ (BigInt.of(-12) ⊕ BigInt.of(10)).toInt() == -12 ⊕ 10
+        example (BigInt.of(-12) ⊕ BigInt.of(-12)).isZero()
+        → BigInt.held(_bits(store, other.store, 2))
+
+    /** Whether bit `at` is set, the lowest being 0; a number below zero as for `&`. */
+    @since("0.2.0")
+    pub pure fn bit(at: int) → bool
+        requires at ≥ 0
+        example BigInt.of(5).bit(0) ∧ ¬BigInt.of(5).bit(1) ∧ BigInt.of(5).bit(2) ∧ BigInt.of(-1).bit(500)
+        → ¬shr(at).isEven()
 
     /**
      * The number as an int.

@@ -1,0 +1,23 @@
+// std.fs: the rights and the time of a file, and links.
+
+import std.fs
+
+fn main()
+    _ = mkdir("rights")
+    let file = "rights/note.txt"
+    writeText(file, "a note\n")
+    // 0o600 is 384: the owner reads and writes, nobody else does anything.
+    println("{setMode(file, 384)} {modeOf(file)} {setMode(file, 493)} {modeOf(file)}")
+    println("{(modeOf(file) ?? 0) & 73 ≠ 0} {setMode("rights/nowhere", 384)} {modeOf("rights/nowhere")}")
+    println("{setModified(file, 1000000000)} {modifiedAt(file)} {modifiedAt("rights/nowhere")} {setModified("rights/nowhere", 0)}")
+
+    // A link is a name for another path; what is asked of it is answered for what it leads to.
+    println("{linkTo("note.txt", "rights/latest")} {isLink("rights/latest")} {isLink(file)} {linkTarget("rights/latest")} {linkTarget(file)}")
+    println("{readText("rights/latest") ?? "?"}{isFile("rights/latest")} {sizeOf("rights/latest")}")
+    println(linkTo("note.txt", "rights/latest"))        // there is something of that name already
+    // One that leads nowhere is a link all the same, and exists as nothing else.
+    println("{linkTo("gone.txt", "rights/dangling")} {isLink("rights/dangling")} {exists("rights/dangling")} {readText("rights/dangling")}")
+    // Removed, a link goes and what it named stays.
+    println("{rm("rights/latest")} {rm("rights/dangling")} {isLink("rights/latest")} {exists(file)}")
+    _ = mkdir("rights/sub")
+    println("{linkTo("sub", "rights/way")} {isDir("rights/way")} {rm("rights/way")} {isDir("rights/sub")}")

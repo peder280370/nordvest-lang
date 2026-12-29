@@ -731,7 +731,7 @@ NvStr *nv_array_join(NvArray *a, NvStr *sep) {
     for (int64_t i = 0; i < a->len; i++) { if (i) buf_s(&b, sep); str_into(&b, a->data[i], a->elem, false); }
     return buf_done(&b);
 }
-nv_word nv_array_pop(NvArray *a) { if (a->len == 0) nv_panic_c("pop from empty array"); return a->data[--a->len]; }
+nv_word nv_array_pop(NvArray *a) { if (a->len == 0) nv_panic_c("pop from empty array (popLast() gives nil for one)"); return a->data[--a->len]; }
 void nv_array_insert(NvArray *a, int64_t i, nv_word v) {
     if (i < 0 || i > a->len) bounds(i, a->len);
     array_reserve(a, a->len + 1);

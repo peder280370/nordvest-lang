@@ -148,6 +148,20 @@ tests inside one another.
   that gives a `Result` is not wrapped in another (first refused, with a message that said what to
   write instead; allowed after the same writer wrote it four times in a day: one way to pass by
   what is missing, whichever way it is missing).
+- **`??` and `?▷` bind tighter than a comparison and looser than arithmetic**, as `??` does in
+  Swift and `?:` in Kotlin: `a ?? 0 > 5` is `(a ?? 0) > 5`, and `a ?▷ f(_) == b` compares what the
+  step gave. In C# and JavaScript `??` is looser than a comparison, where `a ?? b > c` is a default
+  of a bool, which nobody means of a number that may be missing; they were first here too, and
+  `a ?▷ f(_) == b` was then `a ?▷ (f(_) == b)`, a `bool?` where a `bool` was wanted. Arithmetic
+  stays tighter, so `a ?? b + 1` is a default of `b + 1`, as in all four.
+- **A step is run or passed by whole.** `room ?▷ _ - write(x)?` writes nothing when `room` is
+  nil, exactly as `a?.f(g())` calls no `g` in Swift, Kotlin and C#; that is what passing by means,
+  and it stays. What the compiler refuses (`step-passed-by`) is an `e?` or an `e ?? → …` in a step
+  whose `e` does not read the value that comes through: leaving the function would then turn on a
+  value the test never looks at, which is what Rust refuses too, where a `?` inside the closure of
+  `map` does not leave the function around it. A call with some other effect in a step is not
+  refused, since only a `pure fn` is known to have none. `map` and `flatMap` on a `T?` or a
+  `Result` stay declined; calling one says to write the pipe.
 - **What a function that returns nothing gives is not used.** A method called on it, a member asked
   of it, or the call in a string is the error `no-value`: `q.set(k, v).toString()` compiled and was
   the text `()`. A `let` of such a call, and passing it where a type parameter stands, are left
@@ -182,7 +196,56 @@ needs one.
   its fields in an `@c` block, and no program has needed that. The one thing that would bring
   it back is bindings generated from C headers, for a library that takes structs by value.
 
+## One of these values: `x ∈ {a, b}`
+
+`[a, b]` after `∈` or `in` is the interval, which is the notation the language is built on
+(`∑ i ∈ [1, n]`, `c ∈ ['a', 'z']`), and a list of two there was the one thing with no direct
+spelling: `status ∉ [204, 304]` was true of every status between, in `std.http` itself, and
+`for port in [80, 443]` runs 364 times. No rule can tell which the writer meant, and a warning
+would stand on every interval of two literals. So the other meaning has its own notation, the
+one mathematics has for it: braces. `x ∈ {204, 304}` and `for port in {80, 443}` are exactly
+those values, of any type and any number, after `∈`, `∉` and `in` and nowhere else (it makes an
+array, in the order written; there is no set type behind it). The error `pair-is-interval` and
+the guide say so. Declined: reading two literals as a list in a condition (the same brackets
+would mean two things by where they stand), and `a..b` for the interval (above).
+
+## A lambda of several statements is the trailing one
+
+`xs.forEach { x →` with the statements on the lines below and `}` under them, as Kotlin and
+Swift write it. Braces are what tell the lexer that the lines inside count again, although the
+brackets of a call may be open around them; a lambda among the arguments stays one expression,
+and statements under it there are the error `lambda-block`. Declined: a block under `x →` inside
+the brackets with no brace (what a writer from Python tries first): where it ends would hang on
+indentation inside brackets, which join lines everywhere else.
+
+## A filter on a quantifier
+
+`∑ x ∈ xs if p(x): f(x)`, as a `for` and a comprehension have it, and as the condition under a
+∑ is written on paper. A term left out counts as the operation's own nothing (0, 1), and for `∀`
+and `∃` the filter is `p ⇒ q` and `p ∧ q`, so a claim and a proof see an ordinary quantifier.
+
 ## Other choices
+
+- A number is read in a radix with `"ff".toInt(16)` and written in one with `n.inRadix(16)`
+  (2 to 36; the prefix `0x`, `0o` or `0b` of that radix may stand in front). `s.count(…)` takes a
+  condition on a character, a text or a character, and with nothing is the length.
+- An array is not repeated with `*`: in Python the elements of `[[0] * 3] * 2` are one array
+  twice. The error says to write the comprehension `[0 for i in [0, n[]`, which makes the value
+  anew each time.
+
+- A character by its number is `\u{…}` with one to six hexadecimal digits, in a string and in a
+  `char`, as Rust, Swift and JavaScript write it: one form for every character, where the
+  `\uXXXX` and `\UXXXXXXXX` of C, Java and Python are two and the first of them needs a pair for
+  an emoji. `\uXXXX` is still read. No `\x41`: a `str` is characters, and a byte belongs in `Bytes`.
+- `main` takes no parameters: the arguments of the command line are `args()` of std.process, and
+  `fn main(args: [str])` is the error `main-parameters`. It compiled before and was called with
+  nothing in its parameter.
+- `break` and `continue` mean a loop of the function they are written in. In a lambda, also one
+  given to `forEach`, they are the error `jump-outside-loop`, as in Kotlin and Swift; Ruby and
+  Smalltalk let a block leave the method around it, which needs a closure that can unwind its
+  caller.
+- A lambda where a function that may be nil is wanted takes its parameter types from that
+  function, as if it could not be nil.
 
 - A match arm is `pattern: → expr`, or `pattern:` followed by an indented block.
 - A float always prints with a decimal point.

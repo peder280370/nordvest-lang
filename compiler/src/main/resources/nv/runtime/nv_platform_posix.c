@@ -257,9 +257,24 @@ bool nv_plat_exists(const char *p)  { struct stat st; return stat(p, &st) == 0; 
 bool nv_plat_is_file(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode); }
 bool nv_plat_is_dir(const char *p)  { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
 int  nv_plat_mkdir(const char *p)   { return mkdir(p, 0777) == 0 ? 0 : -1; }
-int  nv_plat_remove(const char *p)  { return (nv_plat_is_dir(p) ? rmdir(p) : unlink(p)) == 0 ? 0 : -1; }
+/* A link is removed as the link it is, whatever it leads to. */
+int  nv_plat_remove(const char *p)  { struct stat st; return (lstat(p, &st) == 0 && S_ISDIR(st.st_mode) ? rmdir(p) : unlink(p)) == 0 ? 0 : -1; }
 int  nv_plat_rename(const char *a, const char *b) { return rename(a, b) == 0 ? 0 : -1; }
 int64_t nv_plat_file_size(const char *p) { struct stat st; return stat(p, &st) == 0 ? (int64_t)st.st_size : -1; }
+int64_t nv_plat_file_mode(const char *p) { struct stat st; return stat(p, &st) == 0 ? (int64_t)(st.st_mode & 07777) : -1; }
+int  nv_plat_chmod(const char *p, int64_t mode) { return chmod(p, (mode_t)(mode & 07777)) == 0 ? 0 : -1; }
+int64_t nv_plat_file_mtime(const char *p) { struct stat st; return stat(p, &st) == 0 ? (int64_t)st.st_mtime : INT64_MIN; }
+int  nv_plat_set_mtime(const char *p, int64_t seconds) {
+    struct timeval tv[2]; tv[0].tv_sec = (time_t)seconds; tv[0].tv_usec = 0; tv[1] = tv[0];
+    return utimes(p, tv) == 0 ? 0 : -1;
+}
+int  nv_plat_symlink(const char *target, const char *link) { return symlink(target, link) == 0 ? 0 : -1; }
+char *nv_plat_readlink(const char *p) {
+    char b[4096]; ssize_t n = readlink(p, b, sizeof b - 1);
+    if (n < 0) return NULL;
+    b[n] = 0; return strdup(b);
+}
+bool nv_plat_is_link(const char *p) { struct stat st; return lstat(p, &st) == 0 && S_ISLNK(st.st_mode); }
 char *nv_plat_cwd(void) { char b[4096]; return getcwd(b, sizeof b) ? strdup(b) : strdup("."); }
 int  nv_plat_chdir(const char *p) { return chdir(p) == 0 ? 0 : -1; }
 char nv_plat_path_sep(void) { return '/'; }

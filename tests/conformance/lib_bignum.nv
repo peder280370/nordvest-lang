@@ -56,5 +56,9 @@ fn main()
     println("{hidden ≠ message} {hidden.modPow(d, m) == message}")
     println(BigInt.of(6).modInverse(BigInt.of(9)) == nil)
 
+    // Bits, with a number below zero as two's complement writes it.
+    let mask = BigInt.of(1).shl(100) - BigInt.of(1)
+    println("{(p & mask).inRadix(16)} {(BigInt.of(-1) & mask) == mask} {BigInt.of(12) | BigInt.of(3)} {BigInt.of(-12) ⊕ BigInt.of(10)} {p.bit(126)} {p.bit(127)}")
+
     println("{BigInt.ofFloat(1e20)!} {BigInt.ofFloat(-0.5)!} {BigInt.ofFloat(∞) == nil}")
     println(factorial(1000).toString().length)

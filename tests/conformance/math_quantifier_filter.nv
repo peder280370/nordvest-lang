@@ -1,0 +1,34 @@
+// A filter on a quantifier: `∑ x ∈ xs if p(x): f(x)`, as a `for` and a comprehension have one.
+
+record Order(item: str, price: float, paid: bool)
+
+fn main()
+    let xs = [3, -1, 4, -1, 5, -9, 2, 6]
+    // Only the elements the condition holds for count.
+    println(∑ x ∈ xs if x > 0: x)
+    println(∏ x ∈ xs if x > 2: x)
+    println(∑ i ∈ [1, 100] if i % 3 == 0 ∨ i % 5 == 0: i)
+    println(∑ x ∈ xs if x > 100: x)
+    println(∏ x ∈ xs if x > 100: x)
+
+    // Floats, and a term that could not be computed for what is left out.
+    let orders = [Order("tea", 4.5, true), Order("cup", 12.0, false), Order("pot", 30.25, true)]
+    println(∑ o ∈ orders if o.paid: o.price)
+    println(∑ x ∈ xs if x ≠ -1: 60 ÷ (x + 1))
+
+    // ∀ with a filter claims it of those elements only, and ∃ looks among them only.
+    println("{∀ x ∈ xs if x > 0: x < 10} {∀ x ∈ xs if x < 0: x == -1} {∀ x ∈ xs if x > 100: false}")
+    println("{∃ x ∈ xs if x < 0: x < -5} {∃ x ∈ xs if x > 0: x > 6} {∃ x ∈ xs if x > 100: true}")
+
+    // With the ASCII words, on every core, and in a string.
+    println(sum x in xs if x % 2 == 0: x * x)
+    println(∑ i ∈ [0, 1000[ par if i % 7 == 0: i)
+    println("{∑ x ∈ xs if x > 0: x} of {∑ x ∈ xs: x}")
+    println(positive([1, 2, 3]))
+
+    // As a statement it is a claim, and the counterexample is one the filter let through.
+    ∀ x ∈ xs if x > 0: x ≤ 6
+    println("held")
+
+fn positive(xs: [int]) → bool
+    ∀ x ∈ xs if x ≠ 0: x > 0

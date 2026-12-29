@@ -89,7 +89,7 @@ object VsCode {
                     mapOf(
                         "name" to scope("string.quoted.double"), "begin" to "\"", "end" to "\"|$",
                         "patterns" to listOf(
-                            mapOf("name" to scope("constant.character.escape"), "match" to """\\(?:u[0-9A-Fa-f]{4}|.)"""),
+                            mapOf("name" to scope("constant.character.escape"), "match" to """\\(?:u\{[0-9A-Fa-f]{1,6}\}|u[0-9A-Fa-f]{4}|.)"""),
                             mapOf(
                                 "begin" to """\{""", "end" to """\}|(?=$)""",
                                 "beginCaptures" to mapOf("0" to named("punctuation.definition.template-expression.begin")),
@@ -101,7 +101,7 @@ object VsCode {
                     ),
                     // One character or one escape. Anything else is not a literal, and colours nothing.
                     mapOf(
-                        "name" to scope("string.quoted.single"), "match" to """'(?:(\\(?:u[0-9A-Fa-f]{4}|.))|[^\\])'""",
+                        "name" to scope("string.quoted.single"), "match" to """'(?:(\\(?:u\{[0-9A-Fa-f]{1,6}\}|u[0-9A-Fa-f]{4}|.))|[^\\])'""",
                         "captures" to mapOf("1" to named("constant.character.escape")),
                     ),
                 )),
@@ -147,6 +147,7 @@ object VsCode {
         // Annotations with their arguments, a loop's label, and modifiers such as `pub(pkg)`.
         val before = """^\s*(?:(?:@\w+|(?:${words(Indentation.MODIFIERS)})\b)(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*"""
         return listOf(
+            EnterRule(Indentation.BLOCK_LAMBDA, indent = true),
             // Up to the last word, a string is passed over whole, so that `"https://…"` is not a colon and a comment;
             // and a line that opens a `/* … */` is none of this rule's, since `https://…` may stand in one.
             // A `"""` opens a raw string of several lines, which is passed over to its end or the line's: the plain string

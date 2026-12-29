@@ -178,7 +178,7 @@ class PostgresRuntimeTest : NvCompilerTestBase() {
         Server("pencil & paper").use { server ->
             val out = runProgramOrSkip(compileOk(program(server.port, "pencil & paper")))
             assertEquals("""
-                {"id":7,"tags":[1,2],"flag":1,"ratio":2.5,"title":null}
+                {"id":7,"tags":[1,2],"flag":1,"ratio":2.50,"title":null}
                 7 true 2.5 untitled
                 42
                 42

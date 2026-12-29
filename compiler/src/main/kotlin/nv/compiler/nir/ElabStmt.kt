@@ -102,9 +102,10 @@ internal fun Elaborator.elabFn(f: FnInfo) {
  * `arbitrary<T>()` the runtime draws the values itself and shrinks a counterexample before
  * reporting it, which needs the condition as a closure.
  */
-internal fun Elaborator.claim(e: QuantifierExpr): List<S> {
+internal fun Elaborator.claim(written: QuantifierExpr): List<S> {
     val fmt = nv.compiler.format.Formatter()
-    val text = fmt.expression(e)
+    val text = fmt.expression(written)
+    val e = written.plain()
     val binding = e.binding!!
     val shown = fmt.binding(binding)
     val condition = (e.body as InlineQuantifierBody).expr
@@ -188,7 +189,36 @@ private fun Elaborator.ensuresChecks(f: FnInfo, clauses: List<Pair<String, Contr
     }
 }
 
+/**
+ * A `break` or `continue` that has no loop around it in its own function, or null. A lambda, a spawned
+ * block and a `defer` are functions of their own, and the condition of a loop is not inside the loop.
+ */
+internal fun strayJump(stmts: List<Stmt>, inLoop: Boolean = false): Stmt? {
+    var found: Stmt? = null
+    fun inside(b: List<Stmt>, loop: Boolean) { if (found == null) found = strayJump(b, loop) }
+    fun x(e: Expr, loop: Boolean) {
+        if (found != null) return
+        when (e) {
+            is JumpExpr -> inside(listOf(e.stmt), loop)
+            is LambdaExpr -> parts(e, { x(it, false) }) { inside(it, false) }
+            else -> parts(e, { x(it, loop) }) { inside(it, loop) }
+        }
+    }
+    for (s in stmts) when (s) {
+        is BreakStmt, is ContinueStmt -> if (!inLoop && found == null) found = s
+        is ForStmt, is WhileStmt -> parts(s, { x(it, inLoop) }) { inside(it, true) }
+        is SpawnBlockStmt, is DeferStmt -> parts(s, { x(it, false) }) { inside(it, false) }
+        else -> parts(s, { x(it, inLoop) }) { inside(it, inLoop) }
+    }
+    return found
+}
+
 internal fun Elaborator.fnBody(stmts: List<Stmt>, span: SourceSpan?): List<S> {
+    strayJump(stmts)?.let { s ->
+        val word = if (s is BreakStmt) "break" else "continue"
+        throw ElabError("`$word` has no loop around it: it leaves or repeats a `for` or a `while` of the function it is in, and a lambda is a function of its own. " +
+            "To leave the function, `return` or `→ value`", s.span, code = "jump-outside-loop")
+    }
     val troubles = errors.size + skipped
     val out = block(stmts, tail = true).toMutableList()
     val rt = cur.retTy.head()
@@ -918,7 +948,7 @@ private fun Elaborator.assignMember(obj: X, name: String, newValue: (() -> X, Ty
  * (ADR-012), unless an element is written as something that cannot be a bound, and then it is the array.
  */
 internal fun Elaborator.iterated(e: Expr): Expr {
-    if (e !is ArrayLiteralExpr || e.elements.size != 2) return e
+    if (e !is ArrayLiteralExpr || e.these || e.elements.size != 2) return e
     fun notABound(x: Expr): Boolean = when (x) {
         is ParenExpr -> notABound(x.inner)
         is InterpolatedStringExpr, is RawStringExpr, is FloatLitExpr, is BoolLitExpr, is NilExpr,
@@ -938,7 +968,7 @@ internal fun Elaborator.bound(e: Expr, range: RangeExpr): X =
 
 private fun notAnInterval(found: String, span: SourceSpan): Nothing = throw ElabError(
     "after `in`, `[a, b]` is the interval from a to b, whose ends are int, not $found; " +
-        "for the array of these two, give it a name first: `let pair = [a, b]`", span, code = "pair-is-interval", expected = "int", found = found)
+        "for these two and nothing between them, write braces: `{a, b}`", span, code = "pair-is-interval", expected = "int", found = found)
 
 /** Loop over [iterable], binding [binding] afresh in each iteration. */
 internal fun Elaborator.forLoop(binding: Binding, iterable: Expr, label: String?, span: SourceSpan?, body: () -> List<S>): List<S> = scoped {

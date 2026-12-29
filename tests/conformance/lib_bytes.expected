@@ -10,6 +10,6 @@ Ok("NV")
 513 7 4
 1
 true
-Bytes.append requires 0 ≤ value ∧ value ≤ 255 (line 143)
+Bytes.append requires 0 ≤ value ∧ value ≤ 255 (line 144)
 Bytes.of requires isBytes(values) (line 79)
 Bytes.[] requires 0 ≤ i ∧ i < length (line 121)

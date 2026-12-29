@@ -410,8 +410,8 @@ fn floatOf(text: str) → SqlValue
 
 /** A `numeric`: an int where it is one that fits, and else the number exactly, as a decimal. What is no number (`NaN`, which the type has) is that float. */
 fn numericOf(text: str) → SqlValue
-    example numericOf("42").toValue() == Int(42) ∧ numericOf("2.50").toValue() == Float(2.5) ∧ numericOf("NaN").kind() == "float"
-    example numericOf("12345678901234567890").kind() == "decimal" ∧ numericOf("0.33333333333333333333").toValue() == Float(0.3333333333333333)
+    example numericOf("42").toValue() == Int(42) ∧ numericOf("2.50").toValue().asFloat() == 2.5 ∧ numericOf("NaN").kind() == "float"
+    example numericOf("12345678901234567890").kind() == "decimal" ∧ numericOf("0.33333333333333333333").toValue().toJson() == "0.33333333333333333333"
     if let n = text.toInt()
         → SqlInt(n)
     let d = Decimal.parse(text) ?? → floatOf(text)

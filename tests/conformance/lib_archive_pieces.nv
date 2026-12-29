@@ -1,0 +1,84 @@
+// std.archive a piece at a time: files and archives of any size, never held whole.
+
+import std.archive
+import std.bytes
+import std.fs
+import std.io
+
+/** A megabyte and a half that compresses in part. */
+fn sample() → Bytes
+    let out = Bytes()
+    var seed = 7
+    for i in [0, 30000[
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        out.appendBytes(Bytes.ofStr("line {i} of the sample, with {seed} in it\n"))
+    → out
+
+/** What takes the pieces as they are made. */
+class Seen
+    var pieces: int = 0
+    var longest: int = 0
+
+    fn take(piece: Bytes) → bool
+        pieces += 1
+        longest = max(longest, piece.length)
+        → true
+
+fn main()
+    let dir = "pieces"
+    _ = mkdir(dir)
+    _ = mkdir("{dir}/tree")
+    _ = mkdir("{dir}/tree/docs")
+    _ = mkdir("{dir}/tree/empty")
+    let big = sample()
+    println(big.length)
+    _ = writeBytes("{dir}/tree/big.txt", big)
+    writeText("{dir}/tree/docs/note.txt", "a note\n")
+    writeText("{dir}/tree/run.sh", "#!/bin/sh\n")
+    _ = setMode("{dir}/tree/run.sh", 493)
+    _ = setModified("{dir}/tree/docs/note.txt", 1700000000)
+    _ = linkTo("docs/note.txt", "{dir}/tree/latest")
+
+    // gzip: one file into another, and through any function that takes the pieces.
+    println(Gzip.compressFile("{dir}/tree/big.txt", "{dir}/big.gz"))
+    println("{sizeOf("{dir}/big.gz") < big.length ÷ 2} {Gzip.expand(readBytes("{dir}/big.gz")!)! == big}")
+    println(Gzip.expandFile("{dir}/big.gz", "{dir}/big.back"))
+    println(readBytes("{dir}/big.back")! == big)
+    let seen = Seen()
+    println("{Gzip.expandPieces(File.open("{dir}/big.gz")!.chunks(1000), piece → seen.take(piece))} {seen.pieces > 3} {seen.longest ≤ 262144}")
+    // What it holds is never more than the limit, and nothing is left of what failed.
+    println("{Gzip.expandFile("{dir}/big.gz", "{dir}/no", limit: 100000)} {exists("{dir}/no")}")
+    println(Gzip.expandFile("{dir}/tree/run.sh", "{dir}/no"))
+    println(Gzip.expandPieces(File.open("{dir}/big.gz")!.chunks(1000), piece → false))
+
+    // A directory into a tar and back: rights, times and links with it.
+    println(Tar.pack("{dir}/tree", "{dir}/tree.tar.gz"))
+    println(Tar.open("{dir}/tree.tar.gz") ?▷ _.names)
+    println(Tar.unpack("{dir}/tree.tar.gz", "{dir}/untarred"))
+    report("{dir}/untarred", big)
+    println(Tar.unpack("{dir}/tree.tar.gz", "{dir}/small", limit: 1000))
+    println(Tar.unpack("{dir}/big.gz", "{dir}/small"))
+
+    // And into a zip, which is opened without being read: each file comes from the archive when it is asked for.
+    println(Zip.pack("{dir}/tree", "{dir}/tree.zip"))
+    let zip = Zip.open("{dir}/tree.zip")!
+    println(zip.names)
+    println("{zip.text("docs/note.txt")} {zip.entry("latest") ?▷ _.isLink()} {zip.entry("big.txt") ?▷ _.size}")
+    println(zip.extract("big.txt", "{dir}/one.txt"))
+    println("{zip.extract("big.txt", "{dir}/no", limit: 1000)} {exists("{dir}/no")}")
+    println(zip.extractTo("{dir}/unzipped"))
+    report("{dir}/unzipped", big)
+
+    // A link that leads out of the directory is not made.
+    _ = mkdir("{dir}/trap")
+    _ = linkTo("/tmp", "{dir}/trap/out")
+    println(Tar.pack("{dir}/trap", "{dir}/trap.tar"))
+    println(Tar.unpack("{dir}/trap.tar", "{dir}/sprung"))
+    println(Zip.pack("{dir}/trap", "{dir}/trap.zip"))
+    println(Zip.open("{dir}/trap.zip") ?▷ _.extractTo("{dir}/sprung"))
+    println(isLink("{dir}/sprung/out"))
+
+/** What an unpacked directory holds. */
+fn report(dir: str, big: Bytes)
+    println("{readBytes("{dir}/big.txt")! == big} {readText("{dir}/docs/note.txt") ?? "?"}{isDir("{dir}/empty")}")
+    println("{(modeOf("{dir}/run.sh") ?? 0) & 511} {modifiedAt("{dir}/docs/note.txt")} {linkTarget("{dir}/latest")} {readText("{dir}/latest") ?? "?"}")

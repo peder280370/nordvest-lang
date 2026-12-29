@@ -1,0 +1,25 @@
+// A step of `?▷` is run or passed by whole; what leaves the function inside it reads the value that came.
+
+fn parse(text: str) → Result<int>
+    → Ok(text.toInt() ?? → Err("not a number: {text}"))
+
+/** The value where there is one, read; an error of reading it is passed up, and nil passes by. */
+fn width(given: str?) → Result<int?>
+    → Ok(given ?▷ parse(_)?)
+
+fn padded(given: str?) → Result<int?>
+    → Ok(given ?▷ parse("{_}0")? ?▷ _ + 1)
+
+/** What is to happen either way is taken before the pipe. */
+fn left(room: int?, text: str) → Result<int?>
+    let used = parse(text)?
+    → Ok(room ?▷ _ - used)
+
+fn first(words: [str]?) → int
+    → words ?▷ (_.first() ?? → -1) ?▷ _.length ?? 0
+
+fn main()
+    println("{width("12")} {width(nil)} {width("x")}")
+    println("{padded("4")} {padded(nil)} {padded("y")}")
+    println("{left(10, "3")} {left(nil, "3")} {left(nil, "z")}")
+    println("{first(["abc"])} {first([])} {first(nil)}")

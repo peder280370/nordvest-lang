@@ -229,6 +229,14 @@ class Elaborator(
         elabGlobals()
         for (f in userFns.toList()) force(f)
         fns.anywhere("main")?.let { m -> if (fileOf[m] != null && m in userFns) program.main = m }
+        // Nothing would be passed for them: the program would start with whatever the stack held.
+        program.main?.takeIf { it.params.isNotEmpty() }?.let { m ->
+            val d = m.decl as? FunctionDecl
+            val file = fileOf[m]
+            if (d != null && file != null) inFile(file) { guard(d.span) {
+                throw ElabError("`main` takes no parameters: the arguments of the command line are `args()` of std.process", d.span, file, code = "main-parameters")
+            } }
+        }
         if (testMode) program.tests += userFns.filter { it.isTest }
         while (pending.isNotEmpty()) force(pending.removeFirst())
         inReadingOrder()
@@ -1348,11 +1356,11 @@ class Elaborator(
         /** Functions that live in library modules and are loaded on first use. */
         val LIBRARY_NAMES = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Library modules that are planned (docs/roadmap.md) and do not exist yet: importing one says so. */
-        val PLANNED_MODULES = setOf("debug", "unicode")
+        val PLANNED_MODULES = setOf("debug")
         val STD_MODULES = listOf(
             "core", "string", "math", "collections", "iter", "fmt", "io", "fs", "process", "time", "rand", "hash",
             "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv", "crypto", "value", "mime", "toml", "template", "xml", "html", "net", "url", "http", "jwt", "sql", "sql.sqlite", "sql.postgres",
-            "bignum", "archive", "signal",
+            "bignum", "archive", "signal", "unicode",
         )
     }
 }

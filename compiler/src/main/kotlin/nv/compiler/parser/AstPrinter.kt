@@ -250,7 +250,7 @@ object AstPrinter {
             }
 
             is ArrayLiteralExpr -> {
-                append("[${node.elements.joinToString { printInline(it) }}]")
+                append(node.elements.joinToString { printInline(it) }.let { if (node.these) "{$it}" else "[$it]" })
             }
 
             is MapLiteralExpr -> {
@@ -288,6 +288,7 @@ object AstPrinter {
                 }
                 append("(Quantifier $sym")
                 node.binding?.let { append(" ${printBinding(it)}") }
+                node.guard?.let { append(" if="); printNode(it, indent + 1) }
                 node.iterable?.let { append(" in ${printInline(it)}") }
                 append(" body=")
                 when (val b = node.body) {

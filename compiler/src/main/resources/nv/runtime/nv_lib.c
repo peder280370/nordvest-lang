@@ -173,6 +173,17 @@ NvBytes *nv_file_read_bytes(NvStr *h, int64_t n) {
     }
     return b;
 }
+/* Moves to a place counted in bytes from the start of the file. In steps, since `fseek` takes a long, which on some systems ends at two gigabytes. */
+bool nv_file_seek(NvStr *h, int64_t to) {
+    FILE *f = nv_handle_get(h);
+    if (!f || to < 0 || fseek(f, 0, SEEK_SET) != 0) return false;
+    while (to > 0) {
+        long step = to > (1 << 30) ? (1 << 30) : (long)to;
+        if (fseek(f, step, SEEK_CUR) != 0) return false;
+        to -= step;
+    }
+    return true;
+}
 /* Writes the bytes. False if the file is closed or the write falls short. */
 bool nv_file_write_bytes(NvStr *h, NvBytes *b) {
     FILE *f = nv_handle_get(h);
@@ -404,6 +415,13 @@ int64_t nv_fs_mkdir(NvStr *p)   { return nv_plat_mkdir(p->data); }
 int64_t nv_fs_rm(NvStr *p)      { return nv_plat_remove(p->data); }
 int64_t nv_fs_rename(NvStr *a, NvStr *b) { return nv_plat_rename(a->data, b->data); }
 int64_t nv_fs_size(NvStr *p)    { return nv_plat_file_size(p->data); }
+int64_t nv_fs_mode(NvStr *p)    { return nv_plat_file_mode(p->data); }
+bool    nv_fs_chmod(NvStr *p, int64_t mode) { return nv_plat_chmod(p->data, mode) == 0; }
+int64_t nv_fs_mtime(NvStr *p)   { return nv_plat_file_mtime(p->data); }
+bool    nv_fs_set_mtime(NvStr *p, int64_t seconds) { return nv_plat_set_mtime(p->data, seconds) == 0; }
+bool    nv_fs_symlink(NvStr *target, NvStr *link) { return nv_plat_symlink(target->data, link->data) == 0; }
+NvStr  *nv_fs_readlink(NvStr *p) { char *c = nv_plat_readlink(p->data); return c ? take_c(c) : NULL; }
+bool    nv_fs_is_link(NvStr *p) { return nv_plat_is_link(p->data); }
 NvStr  *nv_fs_cwd(void)         { return take_c(nv_plat_cwd()); }
 int64_t nv_fs_chdir(NvStr *p)   { return nv_plat_chdir(p->data); }
 NvArray *nv_fs_list_dir(NvStr *p) {
@@ -609,6 +627,12 @@ static int64_t crc32_of(const unsigned char *d, int64_t n) {
 }
 int64_t nv_hash_crc32(NvStr *s) { return crc32_of((const unsigned char *)s->data, s->len); }
 int64_t nv_hash_crc32_bytes(NvBytes *b) { return crc32_of(b->data, b->len); }
+/* The checksum of what `sum` is the checksum of with these bytes after it: 0 is that of nothing. */
+int64_t nv_hash_crc32_more(int64_t sum, NvBytes *b) {
+    uint32_t c = (uint32_t)sum ^ 0xFFFFFFFFu;
+    for (int64_t i = 0; i < b->len; i++) c = CRC32[(c ^ b->data[i]) & 255] ^ c >> 8;
+    return (int64_t)(c ^ 0xFFFFFFFFu);
+}
 int64_t nv_hash_murmur3(NvStr *s, int64_t seed) {
     uint32_t h = (uint32_t)seed; const unsigned char *d = (const unsigned char *)s->data; int64_t n = s->len, i = 0;
     for (; i + 4 <= n; i += 4) {

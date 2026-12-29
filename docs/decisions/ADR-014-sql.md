@@ -215,6 +215,15 @@ A full object-relational mapper was declined (below). What is there is its plain
   is written for an object that did not change, and a change to the author of a book is written as
   one to the book is. What an object owns is written with its owner.
 
+- **An exact number is a `Value`** (`Dec`, holding a `Decimal` of std.bignum), so that money in a
+  `numeric` column is the same digits in the object: `@derive(Value)` takes a field of `Decimal` or
+  `BigInt`, a `Row` gives a `numeric` that is no int as a `Dec`, and one is bound as the number it
+  is. A `Value` had a float there before, which is what JSON readers give and what loses a cent. A
+  `Dec` is JSON's number written out in full, and `Json.read` gives one only where a float or an
+  int would not be the number as it was written, so a program that read floats reads the same.
+  std.value imports std.bignum and not the other way, so the conversions are `Fields.toDecimal`
+  and `toBigInt` and not methods of the numbers.
+
 A generic class cannot ask its type parameter for a method (bounds are not built), and a static
 function is not a value, so `Mapped` is given the two as lambdas:
 `Mapped<Doc>("docs", d → d.toValue(), v → Doc.fromValue(v))`.

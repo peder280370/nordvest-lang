@@ -1,0 +1,41 @@
+200 300000 true bytes application/octet-stream
+200 300000 true true
+404 404 Not Found false
+206 bytes 100000-100009/300000 true
+206 bytes 299995-299999/300000 true
+206 bytes 299990-299999/300000 10
+416 bytes */300000
+200 300000
+200 2000 Tue, 14 Nov 2023 22:13:20 GMT 206 0123456789
+HTTP/1.1 206 Partial Content|Content-Type: application/octet-stream|Accept-Ranges: bytes|Content-Range: bytes 0-99/300000|Content-Length: 100|Connection: close||
+200 2000 ["Content-Encoding: gzip"]
+HTTP/1.1 200 OK|Content-Type: text/plain|Transfer-Encoding: chunked|Connection: close||8|piece 0
+|8|piece 1
+|8|piece 2
+|0||
+HTTP/1.1 200 OK|Content-Type: text/plain|Connection: close||piece 0
+piece 1
+piece 2
+
+HTTP/1.1 200 OK|Content-Type: text/plain|Content-Length: 24|Connection: close||piece 0
+piece 1
+piece 2
+
+piece 0/piece 1/piece 2/
+["HTTP/1.1 200 OK", "HTTP/1.1 200 OK"]
+true Err("http: read a chunk: closed")
+200 took 300000 true true
+["HTTP/1.1 200 OK", "took 11 true
+HTTP/1.1 200 OK"]
+hello world
+took 2 true
+
+HTTP/1.1 413 Content Too Large false
+["HTTP/1.1 200 OK", "not read true
+HTTP/1.1 200 OK"]
+413 404
+206 5678901234 bytes 5-14/2000
+304 0 true
+206 200
+true
+0

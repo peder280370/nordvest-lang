@@ -27,6 +27,8 @@ internal fun unescape(s: String): String {
             'u' -> {
                 val close = s.indexOf('}', i)
                 if (i + 2 < s.length && s[i + 2] == '{' && close > 0) { sb.appendCodePoint(s.substring(i + 3, close).toInt(16)); i = close + 1; continue }
+                val four = s.substring(i + 2, minOf(i + 6, s.length))
+                if (four.length == 4 && four.all { it.digitToIntOrNull(16) != null }) { sb.appendCodePoint(four.toInt(16)); i += 6; continue }
                 sb.append("\\u")
             }
             else -> { sb.append('\\'); sb.append(n) }
@@ -286,7 +288,8 @@ internal fun Elaborator.withCopies(list: List<CaptureItem>, build: () -> X): X {
 }
 
 private fun Elaborator.lambda(e: LambdaExpr, expected: Ty?): X {
-    val exp = expected?.head() as? TFn
+    // Where a function or nil is wanted (`var chosen: Handler? = nil`), the lambda is the function.
+    val exp = expected?.head().let { (it as? TNullable)?.inner?.head() ?: it } as? TFn
     val tps = allTypeParams()
     // `(a, b) → …` where one tuple is passed takes the tuple apart.
     val apart = exp != null && exp.params.size == 1 && e.params.size > 1 && e.params.all { it.type == null } &&
@@ -410,6 +413,11 @@ private fun hasWildcard(e: Expr): Boolean = when (e) {
     is BinaryExpr -> hasWildcard(e.left) || hasWildcard(e.right)
     is UnaryExpr -> hasWildcard(e.operand)
     is ParenExpr -> hasWildcard(e.inner)
+    is ResultPropagateExpr -> hasWildcard(e.operand)
+    is ForceUnwrapExpr -> hasWildcard(e.operand)
+    is SafeCastExpr -> hasWildcard(e.operand)
+    is ForceCastExpr -> hasWildcard(e.operand)
+    is TypeTestExpr -> hasWildcard(e.operand)
     is IndexExpr -> hasWildcard(e.receiver) || e.indices.any { it.expr?.let(::hasWildcard) ?: false }
     is ArrayLiteralExpr -> e.elements.any(::hasWildcard)
     is InterpolatedStringExpr -> e.parts.any { it is StringInterpolationPart && hasWildcard(it.expr) }
@@ -423,10 +431,32 @@ private fun fillWildcard(e: Expr, with: Expr): Expr = when (e) {
     is BinaryExpr -> e.copy(left = fillWildcard(e.left, with), right = fillWildcard(e.right, with))
     is UnaryExpr -> e.copy(operand = fillWildcard(e.operand, with))
     is ParenExpr -> e.copy(inner = fillWildcard(e.inner, with))
+    is ResultPropagateExpr -> e.copy(operand = fillWildcard(e.operand, with))
+    is ForceUnwrapExpr -> e.copy(operand = fillWildcard(e.operand, with))
+    is SafeCastExpr -> e.copy(operand = fillWildcard(e.operand, with))
+    is ForceCastExpr -> e.copy(operand = fillWildcard(e.operand, with))
+    is TypeTestExpr -> e.copy(operand = fillWildcard(e.operand, with))
     is IndexExpr -> e.copy(receiver = fillWildcard(e.receiver, with), indices = e.indices.map { it.copy(expr = it.expr?.let { x -> fillWildcard(x, with) }) })
     is ArrayLiteralExpr -> e.copy(elements = e.elements.map { fillWildcard(it, with) })
     is InterpolatedStringExpr -> e.copy(parts = e.parts.map { if (it is StringInterpolationPart) it.copy(expr = fillWildcard(it.expr, with)) else it })
     else -> e
+}
+
+/**
+ * In a step of `?▷`, an `e?` or an `e ?? → …` whose `e` does not hold the value that comes through, or
+ * null: whether the function is left would then turn on a value the test does not read. The step
+ * itself, where it has no `_` and the value is its first argument, holds it.
+ */
+private fun Elaborator.passedBy(step: Expr): Expr? {
+    val bare = !hasWildcard(step)
+    fun reads(x: Expr) = hasWildcard(x) || (bare && (x === step || (step as? ResultPropagateExpr)?.operand === x))
+    var found: Expr? = null
+    walk(step) { n ->
+        if (found == null && n is ResultPropagateExpr && !reads(n.operand) && !reads(n)) found = n
+        if (found == null && n is BinaryExpr && n.op == BinaryOp.NULL_COALESCE && n.right is JumpExpr && !reads(n.left)) found = n
+        found == null && n !is LambdaExpr
+    }
+    return found
 }
 
 private fun Elaborator.binaryExpr(e: BinaryExpr, expected: Ty?): X {
@@ -443,6 +473,10 @@ private fun Elaborator.binaryExpr(e: BinaryExpr, expected: Ty?): X {
                 XBlock(listOf(SLet(v, value)), expr(rhs, want))
             }
             if (e.op == BinaryOp.PIPELINE) return into(l, expected)
+            passedBy(e.right)?.let { n ->
+                throw ElabError("this is in a step of `?▷` and does not read the value that comes through (`_`), so it would leave the function only when the left side has a value: " +
+                    "a step is passed by whole when there is none, and nothing in it is run. Take it before the pipe: `let v = …?`, and use `v` in the step", n.span, code = "step-passed-by")
+            }
             // `a ?▷ f(_)`: nil passes by; a value goes into f, and what f gives is the result (a `T?` either way).
             // On a Result an `Err` passes by as it is, and a value goes into f: what f gives is the new value,
             // or, where f gives a Result itself, the result (its error being of the same type).
@@ -524,7 +558,10 @@ private fun settle(l: X, r: X): Boolean {
 private fun Elaborator.arith(op: BinaryOp, l: X, r: X, span: SourceSpan?): X {
     if (!settle(l, r)) return XLazy(l.ty) { if (unresolved(l.ty)) unify(l.ty, TInt); arith(op, l, r, span) }
     val a = l.ty.head(); val b = r.ty.head()
-    fun bad(): Nothing = err("operator '${opSymbol(op)}' is not defined for ${l.ty.zonk().show()} and ${r.ty.zonk().show()}", span)
+    fun bad(): Nothing = err("operator '${opSymbol(op)}' is not defined for ${l.ty.zonk().show()} and ${r.ty.zonk().show()}" +
+        // `[0] * n`, as Python repeats a list: there the elements of `[[0] * 3] * 2` are one array twice.
+        (if (op == BinaryOp.STAR && (l.ty.head() is TArray && r.ty.head() == TInt || l.ty.head() == TInt && r.ty.head() is TArray))
+            ". An array of one value n times is a comprehension, which makes the value anew each time: `[0 for i in [0, n[]`" else ""), span)
     if (a is TVec || b is TVec) return vecArith(op, l, r, span) ?: bad()
     if (a is TPtr) return ptrArith(op, l, r, span) ?: bad()
     if (a is TClass) {
@@ -935,7 +972,7 @@ private fun Elaborator.comprehensionSize(e: ListComprehensionExpr): X {
         else -> false
     }
     if (e.generators.size != 1 || e.guard != null || e.key != null) return XInt(0)
-    val it = e.generators[0].iterable.let { if (it is ArrayLiteralExpr && it.elements.size == 2) RangeExpr(it.span, RangeKind.CLOSED, it.elements[0], it.elements[1]) else it }
+    val it = e.generators[0].iterable.let { if (it is ArrayLiteralExpr && !it.these && it.elements.size == 2) RangeExpr(it.span, RangeKind.CLOSED, it.elements[0], it.elements[1]) else it }
     if (it !is RangeExpr || !simple(it.start) || !simple(it.end)) return XInt(0)
     val open = (if (it.kind == RangeKind.OPEN || it.kind == RangeKind.HALF_OPEN_LEFT) 1 else 0) + (if (it.kind == RangeKind.OPEN || it.kind == RangeKind.HALF_OPEN_RIGHT) 1 else 0)
     val lo = expr(it.start, null); val hi = expr(it.end, null)
@@ -943,7 +980,29 @@ private fun Elaborator.comprehensionSize(e: ListComprehensionExpr): X {
     return XBin(BinaryOp.PLUS, XBin(BinaryOp.MINUS, hi, lo, TInt, null), XInt((1 - open).toLong()), TInt, null)
 }
 
-private fun Elaborator.quantifier(e: QuantifierExpr, expected: Ty?): X {
+/**
+ * A term of a quantifier that has a filter: the term where the condition holds, and else what leaves the
+ * result as it was (0 in a sum, 1 in a product, true in ∀, false in ∃). The term is not computed where
+ * the condition fails.
+ */
+private fun Elaborator.counted(e: QuantifierExpr, guard: Expr, term: () -> X): X {
+    val c = coerce(expr(guard, TBool), TBool, guard.span)
+    val v = term()
+    val one = e.op == QuantifierOp.PRODUCT
+    val without: X = when (e.op) {
+        QuantifierOp.FORALL -> XBool(true)
+        QuantifierOp.EXISTS -> XBool(false)
+        else -> when (v.ty.head()) {
+            TFloat -> XFloat(if (one) 1.0 else 0.0)
+            TInt -> XInt(if (one) 1 else 0, TInt)
+            else -> throw ElabError("a filter on ${if (one) "∏" else "∑"} needs terms that are int or float, and these are ${v.ty.zonk().show()}: there is no term to count in place of one that is left out", guard.span, code = "operator-not-defined")
+        }
+    }
+    return XIf(c, v, without, v.ty)
+}
+
+private fun Elaborator.quantifier(filtered: QuantifierExpr, expected: Ty?): X {
+    val e = filtered.plain()
     val body = e.body
     if (body is BareIterableBody || e.binding == null || e.iterable == null) {
         val src = expr((body as? BareIterableBody)?.iterable ?: e.iterable ?: err("this quantifier needs something to range over", e.span), null)
@@ -955,7 +1014,7 @@ private fun Elaborator.quantifier(e: QuantifierExpr, expected: Ty?): X {
             QuantifierOp.EXISTS -> rt("nv_array_any_true", TBool, src)
         }
     }
-    fun value(): X = when (body) {
+    fun term(): X = when (body) {
         is InlineQuantifierBody -> expr(body.expr, null)
         is BlockQuantifierBody -> {
             val last = body.stmts.lastOrNull() ?: err("empty quantifier body", body.span)
@@ -966,6 +1025,7 @@ private fun Elaborator.quantifier(e: QuantifierExpr, expected: Ty?): X {
         }
         is BareIterableBody -> err("internal: a quantifier's body was reached without what it ranges over", e.span)
     }
+    fun value(): X = e.guard?.let { counted(e, it) { term() } } ?: term()
     (e.iterable as? ParExpr)?.takeIf { it.gpu }?.let { return gpuReduce(e, it) { value() } }
     (e.iterable as? ParExpr)?.let { par ->
         // The terms are computed in parallel, then combined in order.

@@ -37,6 +37,7 @@ import std.time
 import std.value
 import std.json
 import std.fs
+import std.io
 import std.concurrent
 import std.string
 import std.encoding
@@ -49,6 +50,10 @@ import std.signal
 /** What answers a request. */
 @since("0.2.0")
 pub type Handler = (Request) → Response
+
+/** Says of a request, by its first line and its headers, whether it is one of some kind: `Server.streams` is one. */
+@since("0.2.0")
+pub type Chooser = (Request) → bool
 
 /** What stands around a handler: given the handler that comes next, it is the handler that runs first. */
 @since("0.2.0")
@@ -310,6 +315,7 @@ fn partsOf(body: str, boundary: str) → Result<[Part]>
 pub class Request(pub method: str, pub target: str, pub headers: Headers, pub body: str = "", pub remote: str = "", pub client: str = "")
     var routed: [str: str] = [:]
     var kept: [str: str] = [:]
+    var arriving: Arriving? = nil
 
     /** A request made by hand, for trying a handler or a router without a server: `Request.of("GET", "/users/7?full=1")`. */
     pub static fn of(method: str, target: str, body: str = "", headers: [str: str] = [:]) → Request
@@ -461,6 +467,49 @@ pub class Request(pub method: str, pub target: str, pub headers: Headers, pub bo
     pub fn value(name: str) → str?
         → kept[name]
 
+    /**
+     * True where the body was not read before the handler was called, which a server does for the requests
+     * its `streams` chooses: `body` is then "", and `pieces` or `saveTo` reads what comes.
+     */
+    @since("0.2.0")
+    pub fn streamed → bool
+        → arriving ≠ nil
+
+    /**
+     * The body a piece at a time, each of `size` bytes at most, read from the connection when it is asked
+     * for: a body of any length, whatever `maxBody` is, so count what is taken. A body that was read before
+     * the handler was called is one piece. The pieces end early where the sender breaks off: `complete` says.
+     *
+     * panics: `size` is less than 1.
+     * aka: bodyStream, chunks, stream
+     * see: saveTo
+     */
+    @since("0.2.0")
+    pub fn pieces(size: int = 65536) → Sequence<Bytes>
+        requires size ≥ 1
+        → bodyPieces(self, size)
+
+    /** True once the whole body has arrived: for a body that is read in `pieces`, after the last of them. */
+    @since("0.2.0")
+    pub fn complete → bool
+        → arriving ?▷ _.ended ?? true
+
+    /**
+     * Writes the body to a file, a piece at a time, and gives how many bytes it was.
+     *
+     * Err: the body is more than `limit` bytes, the sender broke off before its end, or the file cannot
+     *   be written. What was written is removed.
+     * aka: saveBody, upload, writeTo
+     */
+    @since("0.2.0")
+    pub fn saveTo(path: str, limit: int) → Result<int>
+        requires limit ≥ 0
+        let written = poured(pieces(), path, limit)
+        if written.isOk() ∧ complete
+            → written
+        _ = rm(path)
+        → if written.isErr() then written else Err("http: the body of the request ended before its length")
+
     /** Leaves a value on the request for the handlers that come after. */
     pub fn keep(name: str, value: str)
         kept[name] = value
@@ -482,6 +531,11 @@ pub class Request(pub method: str, pub target: str, pub headers: Headers, pub bo
 pub class Response(pub var status: int = 200, pub var body: str = "")
     var data: Bytes? = nil
     var head: Headers = Headers()
+    // A body that is passed through: its pieces, or the file it is (from `first`), and how long where that is known.
+    var flow: Sequence<Bytes>? = nil
+    var stored: str? = nil
+    var first: int = 0
+    var said: int? = nil
 
     /** Plain text. */
     pub static fn text(body: str, status: int = 200) → Response
@@ -527,12 +581,36 @@ pub class Response(pub var status: int = 200, pub var body: str = "")
      * aka: sendFile, serveFile
      */
     pub static fn file(path: str) → Response
-        if ¬isFile(path)
+        let size = sizeOf(path)
+        if ¬isFile(path) ∨ size < 0
             → Response.error(404)
-        let content = readText(path) ?? → Response.error(404)
         let kind = Mime.ofPath(path) ?? "application/octet-stream"
         let textual = kind.startsWith("text/") ∨ kind ∈ ["application/json", "application/javascript", "application/xml", "image/svg+xml"]
-        → Response(200, content).with("Content-Type", if textual then kind + "; charset=utf-8" else kind)
+        let r = Response(200, "").with("Content-Type", if textual then kind + "; charset=utf-8" else kind).with("Accept-Ranges", "bytes")
+        if let changed = modifiedAt(path)
+            r.head.set("Last-Modified", httpDate(changed * 1000))
+        r.stored = path
+        r.said = size
+        → r
+
+    /**
+     * A body that is made as it is sent: each piece is asked for when the one before it has gone, so the
+     * whole is never in memory. With its `length` the answer says how long it is, and the pieces must come
+     * to exactly that; without, it is sent in chunks, and to a client that only speaks HTTP/1.0 until the
+     * connection is closed. A panic while a piece is made ends the connection, since the status has gone.
+     *
+     *     Response.stream(File.open("big.log")!.chunks(65536), "text/plain")
+     *
+     * aka: streaming, chunked, generator, sendStream
+     * see: file
+     */
+    @since("0.2.0")
+    pub static fn stream(pieces: Sequence<Bytes>, contentType: str, length: int? = nil) → Response
+        requires (length ?? 0) ≥ 0
+        let r = Response(200, "").with("Content-Type", contentType)
+        r.flow = pieces
+        r.said = length
+        → r
 
     /** The headers, to read and to change. */
     pub fn headers → Headers
@@ -560,15 +638,33 @@ pub class Response(pub var status: int = 200, pub var body: str = "")
     pub fn ok → bool
         → status ∈ [200, 299]
 
-    /** The body as text. */
+    /** The body as text. One that is passed through (`file`, `stream`) is read whole for it, and is held from then on. */
     pub fn text → str
+        settle()
         if let d = data
             → d.toStr() ?? ""
         → body
 
-    /** The body as bytes. */
+    /** The body as bytes. One that is passed through (`file`, `stream`) is read whole for it, and is held from then on. */
     pub fn bytes → Bytes
+        settle()
         → data ?? Bytes.ofStr(body)
+
+    /** True for a body that is passed through a piece at a time, as that of `file` and `stream` is, and not held. */
+    @since("0.2.0")
+    pub fn streamed → bool
+        → flow ≠ nil ∨ stored ≠ nil
+
+    /** Reads a body that is passed through, so that it is held as any other. */
+    fn settle()
+        let pieces = flow ?? (stored ?▷ fileParts(_, first, said ?? 0)) ?? return
+        let all = Bytes()
+        for piece in pieces
+            all.appendBytes(piece)
+        data = all
+        flow = nil
+        stored = nil
+        said = nil
 
     /**
      * The body read as JSON.
@@ -579,8 +675,10 @@ pub class Response(pub var status: int = 200, pub var body: str = "")
         let parsed = Json.parse(text)?
         → Ok(parsed.toValue())
 
-    /** How many bytes the body is. */
+    /** How many bytes the body is; -1 for one that is passed through (`stream`) and does not say. */
     pub fn size → int
+        if streamed
+            → said ?? -1
         → data ?▷ _.length ?? body.byteLength
 
     fn raw → Bytes?
@@ -628,13 +726,17 @@ fn served(directory: str, rest: str, request: Request) → Response
 
 /**
  * A file as the answer, or 304 where the one who asks has it already. The file is marked with an `ETag`
- * made from its content, which a browser sends back as `If-None-Match` the next time; `no-cache` has it
- * ask each time, so that a changed file is seen at once and an unchanged one is not sent again.
+ * made from when it was changed and how long it is (from its content, where it is held and no file),
+ * which a browser sends back as `If-None-Match` the next time; `no-cache` has it ask each time, so that
+ * a changed file is seen at once and an unchanged one is not sent again.
  */
 fn unchanged(request: Request, response: Response) → Response
     if response.status ≠ 200
         → response
-    let mark = "\"{fnv1a(response.text)}-{response.size}\""
+    // A file is marked by when it was changed and how long it is, so that it is not read to be marked: it is passed
+    // through, a piece at a time, and a part of it can be asked for.
+    let changed = response.stored ?▷ modifiedAt(_)
+    let mark = changed ?▷ "\"{_.toHex()}-{response.size.toHex()}\"" ?? "\"{fnv1a(response.text)}-{response.size}\""
     let known = [m.trim().removePrefix("W/") for m in (request.header("If-None-Match") ?? "").split(",")]
     if mark ∈ known ∨ "*" ∈ known
         → Response(304, "").with("ETag", mark).with("Cache-Control", "no-cache")
@@ -731,8 +833,10 @@ pub class Router
      * `/static/css/site.css` with `public/css/site.css`, and a directory with its `index.html`.
      * No path leads out of the directory, and a file whose name begins with a dot is not given (but for
      * what is under `.well-known`); a link in the directory is followed, so it holds none to what is not
-     * to be read. Each file is given with an `ETag` of its content, and a browser
-     * that has it already is answered 304 and no content.
+     * to be read. Each file is passed through a piece at a time, whatever its length, and a part of it is
+     * given to one who asks for a part (`Range`: a film that is wound forward, a download taken up again).
+     * Each is given with an `ETag` of when it was changed and how long it is, and a browser that has it
+     * already is answered 304 and no content.
      *
      * aka: static, serveStatic, fileServer
      */
@@ -817,6 +921,12 @@ let COMPRESSIBLE = ["application/json", "application/javascript", "application/x
 
 /** A body smaller than this is sent as it is: the saving would be less than the header that says it is compressed. */
 let WORTH_COMPRESSING = 1024
+/** How much of a body that is passed through is read and written at a time. */
+let PIECE = 65536
+/** A file up to this size is read whole where it is to be compressed; a larger one is passed through as it is. */
+let HELD = 1048576
+/** How much of a body that a handler left unread is read past, to answer on the same connection; beyond it the connection is closed. */
+let PASSED = 1048576
 
 /** True if one who sent this `Accept-Encoding` takes gzip: it is named, and not with `q=0`. */
 fn takesGzip(accepted: str) → bool
@@ -842,8 +952,12 @@ fn packed(request: Request, response: Response) → Response
     let textual = kind.startsWith("text/") ∨ kind ∈ COMPRESSIBLE ∨ kind.endsWith("+json") ∨ kind.endsWith("+xml")
     if ¬textual ∨ response.size < WORTH_COMPRESSING ∨ response.status ∉ [200, 299] ∨ response.status ∈ [204, 206]
         → response
+    // What is passed through stays as it is, but for a file small enough to hold, and not where a part of it is asked for.
+    if response.streamed ∧ (response.stored == nil ∨ response.size > HELD ∨ request.headers.has("Range"))
+        → response
     if response.headers.has("Content-Encoding") ∨ ¬takesGzip(request.header("Accept-Encoding") ?? "")
         → response.with("Vary", "Accept-Encoding")
+    response.headers.remove("Accept-Ranges")
     response.data = Gzip.compress(response.bytes)
     → response.with("Content-Encoding", "gzip").with("Vary", "Accept-Encoding")
 
@@ -884,6 +998,102 @@ fn headLines(c: Connection, limit: int) → Result<Headers?, NetError>
             → Ok(nil)
         headers.add(line.slice(0, colon), line.slice(colon + 1))
 
+/** The bytes of a file from a place, `count` of them, a piece at a time. */
+fn fileParts(path: str, from: int, count: int) → Sequence<Bytes>
+    if let f = File.open(path)
+        var left = if from == 0 ∨ f.seek(from) then count else 0
+        while left > 0
+            let piece = f.readBytes(min(left, PIECE)) ?? break
+            left -= piece.length
+            yield piece
+        f.close()
+
+/**
+ * A body as it arrives on a connection: `left` bytes of it, or chunks, each after a line that gives its
+ * size, or (`open`) all there is until the other side closes.
+ */
+class Arriving(c: Connection, var left: int, chunked: bool, open: bool = false)
+    var ended: bool = false
+    var broken: bool = false
+
+    /** The next piece, of `size` bytes at most; nil at the end of the body, and where it breaks off. */
+    fn next(size: int) → Bytes?
+        if chunked ∧ left == 0 ∧ ¬ended ∧ ¬broken
+            opened()
+        if left == 0 ∧ ¬open
+            ended = ¬broken
+        if ended ∨ broken
+            → nil
+        let piece = arrived(c, if open then size else min(size, left))
+        left -= if open then 0 else piece ?▷ _.length ?? 0
+        // Without a piece, a body that lasts until the connection closes has ended, and any other is cut short.
+        ended = piece == nil ∧ open
+        broken = piece == nil ∧ ¬open
+        if chunked ∧ left == 0 ∧ ¬broken
+            broken = lineOf(c, 1024) ≠ ""
+        → piece
+
+    /** Reads the line before a chunk, which gives its size; after the last, the lines that end the body. */
+    fn opened()
+        let line = lineOf(c, 1024) ?? ";"
+        let size = hexNumber(line.split(";")[0].trim()) ?? -1
+        broken = size < 0
+        left = max(size, 0)
+        if size == 0
+            ended = trailed()
+
+    /** Reads past the lines after the last chunk. False if the connection ends first. */
+    fn trailed() → bool
+        while true
+            let line = lineOf(c, 8192) ?? → false
+            if line == ""
+                → true
+
+    /** Reads past what is left of the body, where that is no more than `most` bytes. True if it is at its end. */
+    fn passed(most: int) → bool
+        var room = most
+        while room ≥ 0
+            let piece = next(PIECE) ?? break
+            room -= piece.length
+        → ended
+
+/** What has arrived on a connection; nil at its end, and where reading fails. */
+fn arrived(c: Connection, count: int) → Bytes?
+    match c.read(count)
+        Ok(piece): → piece
+        Err(e): → nil
+
+/** The next line of a connection; nil at its end, and where reading fails. */
+fn lineOf(c: Connection, limit: int) → str?
+    match c.readLine(limit)
+        Ok(line): → line
+        Err(e): → nil
+
+fn arrivingPieces(a: Arriving) → Sequence<Bytes>
+    while true
+        yield a.next(PIECE) ?? break
+
+/** The body of a request a piece at a time: what arrives, or what was read before the handler was called. */
+fn bodyPieces(request: Request, size: int) → Sequence<Bytes>
+    if let a = request.arriving
+        while true
+            yield a.next(size) ?? break
+    else if request.body ≠ ""
+        yield Bytes.ofStr(request.body)
+
+/** Writes pieces to a file and gives how many bytes they were. */
+fn poured(pieces: Sequence<Bytes>, path: str, limit: int) → Result<int>
+    let f = File.create(path) ?? → Err("http: {path} cannot be written")
+    defer f.close()
+    var total = 0
+    for piece in pieces
+        total += piece.length
+        if total > limit
+            → Err("http: the body is more than {limit} bytes")
+        if ¬f.writeBytes(piece)
+            → Err("http: {path} cannot be written")
+    → Ok(total)
+
 /** A body sent in chunks, each after a line that gives its size. nil where it is more than `limit` bytes. */
 fn chunked(c: Connection, limit: int) → Result<str?, NetError>
     var pieces: [str] = []
@@ -908,23 +1118,73 @@ fn chunked(c: Connection, limit: int) → Result<str?, NetError>
  * end in two places is one that carries another past the first of them, so it is refused (RFC 9112, 6.3).
  */
 fn bodyOf(c: Connection, headers: Headers, limit: int) → Result<str?, NetError>
+    let length = lengthOf(headers)?
+    if length < 0
+        → chunked(c, limit)
+    if length > limit
+        → Ok(nil)
+    → Ok(c.readText(length)?)
+
+/** How long the headers say the body is: its bytes, 0 where they say nothing, and -1 where it comes in chunks. */
+fn lengthOf(headers: Headers) → Result<int, NetError>
     let encodings = headers.all("Transfer-Encoding")
     let lengths = headers.all("Content-Length").unique()
     if encodings.length > 0 ∧ lengths.length > 0
         → Err(Other("read a body", "it has both a Content-Length and a Transfer-Encoding"))
     if encodings.length > 0
-        → if encodings.map(e → e.lower()) == ["chunked"] then chunked(c, limit) else Err(Other("read a body", "its Transfer-Encoding is not `chunked`"))
+        → if encodings.map(e → e.lower()) == ["chunked"] then Ok(-1) else Err(Other("read a body", "its Transfer-Encoding is not `chunked`"))
     if lengths.length > 1
         → Err(Other("read a body", "it has two different Content-Lengths"))
-    let said = lengths.first() ?? → Ok("")
+    let said = lengths.first() ?? → Ok(0)
     if said == "" ∨ said.length > 18 ∨ (∃ d ∈ said.chars(): ¬d.isDigit())
         → Err(Other("read a body", "its Content-Length is not a number"))
-    let length = said.toInt() ?? → Err(Other("read a body", "its Content-Length is not a number"))
-    if length > limit
-        → Ok(nil)
-    → Ok(c.readText(length)?)
+    → Ok(said.toInt() ?? → Err(Other("read a body", "its Content-Length is not a number")))
 
-fn incoming(c: Connection, maxHead: int, maxBody: int) → Incoming
+/**
+ * The part of a body of `size` bytes that a `Range` header asks for, as where it begins and how many
+ * bytes it is; no bytes where the body has none of what is asked.
+ *
+ * nil: the header asks for several parts or is not understood, and the whole is the answer (RFC 9110, 14.2).
+ */
+fn partOf(asked: str, size: int) → (int, int)?
+    example partOf("bytes=0-99", 1000) == (0, 100) ∧ partOf("bytes=900-", 1000) == (900, 100) ∧ partOf("bytes=-10", 1000) == (990, 10)
+    example partOf("bytes=990-2000", 1000) == (990, 10) ∧ partOf("bytes=-5000", 1000) == (0, 1000)
+    example partOf("bytes=1000-", 1000) == (0, 0) ∧ partOf("bytes=-0", 1000) == (0, 0) ∧ partOf("bytes=0-", 0) == (0, 0)
+    example partOf("bytes=0-1,5-6", 1000) == nil ∧ partOf("lines=1-2", 1000) == nil ∧ partOf("bytes=9-3", 1000) == nil ∧ partOf("bytes=a-", 1000) == nil
+    let ends = (if asked.lower().startsWith("bytes=") then asked.slice(6).trim().split("-") else []).map(e → e.trim())
+    if ends.length ≠ 2 ∨ (∃ e ∈ ends: e.length > 18 ∨ (∃ d ∈ e.chars(): ¬d.isDigit()))
+        → nil
+    if ends[0] == ""
+        let last = ends[1].toInt() ?? → nil
+        → if last == 0 then (0, 0) else (max(0, size - last), min(last, size))
+    let from = ends[0].toInt() ?? → nil
+    let to = min(if ends[1] == "" then size - 1 else ends[1].toInt() ?? 0, size - 1)
+    if ends[1] ≠ "" ∧ (ends[1].toInt() ?? 0) < from
+        → nil
+    → if from ≥ size then (0, 0) else (from, to - from + 1)
+
+/**
+ * The answer to a request that asks for a part of a file (`Range`): 206 with that part, 416 where the file
+ * has none of it, and the answer as it is for any other request, and where the file has changed since the
+ * client read the part it has (`If-Range`).
+ */
+fn ranged(request: Request, response: Response) → Response
+    let asked = request.header("Range") ?? → response
+    let size = response.said ?? → response
+    if response.stored == nil ∨ response.status ≠ 200 ∨ request.method ∉ ["GET", "HEAD"]
+        → response
+    let had = request.header("If-Range")
+    if had ≠ nil ∧ had ≠ response.header("Last-Modified") ∧ had ≠ response.header("ETag")
+        → response
+    let (from, count) = partOf(asked, size) ?? → response
+    if count == 0
+        → Response.error(416).with("Content-Range", "bytes */{size}")
+    response.status = 206
+    response.first = from
+    response.said = count
+    → response.with("Content-Range", "bytes {from}-{from + count - 1}/{size}")
+
+fn incoming(c: Connection, maxHead: int, maxBody: int, streams: Chooser? = nil) → Incoming
     var first = ""
     match c.readLine(8192)
         Ok(line): first = line ?? → Gone("closed")
@@ -943,6 +1203,15 @@ fn incoming(c: Connection, maxHead: int, maxBody: int) → Incoming
     let bodied = headers.has("Content-Length") ∨ headers.has("Transfer-Encoding")
     if bodied ∧ (headers["Expect"] ?? "").lower() == "100-continue"
         _ = c.write("HTTP/1.1 100 Continue\r\n\r\n")
+    // One whose body the handler is to read is handed over with the body still to come.
+    let bare = Request(words[0].upper(), words[1], headers, "", c.remote, c.peerName)
+    bare.keep("http.version", words[2])
+    if bodied ∧ (streams ?▷ _(bare) ?? false)
+        match lengthOf(headers)
+            Ok(length): bare.arriving = Arriving(c, max(length, 0), length < 0)
+            Err(Other(what, why)): → Rejected(400, why)
+            Err(e): → Gone(e.message())
+        → Asked(bare)
     var body = ""
     match bodyOf(c, headers, maxBody)
         Ok(text): body = text ?? → Rejected(413, "the body of the request is larger than this server takes")
@@ -952,22 +1221,75 @@ fn incoming(c: Connection, maxHead: int, maxBody: int) → Incoming
     request.keep("http.version", words[2])
     → Asked(request)
 
-/** Writes a response. `bare` leaves the body out, as the answer to HEAD does; `close` says this is the last on its connection. */
-fn sent(c: Connection, response: Response, bare: bool, close: bool) → Result<int, NetError>
+/**
+ * Writes a response. `bare` leaves the body out, as the answer to HEAD does; `close` says this is the last
+ * on its connection; `old` that the client speaks HTTP/1.0, and takes no chunks.
+ */
+fn sent(c: Connection, response: Response, bare: bool, close: bool, old: bool = false) → Result<int, NetError>
     let status = response.status
     let headers = response.headers
+    // Not `∉ [204, 304]`, which is every status from the one to the other.
+    let bodied = status ≥ 200 ∧ status ∉ {204, 304}
+    let chunks = bodied ∧ response.size < 0 ∧ ¬old
     if ¬headers.has("Date")
         headers.set("Date", httpDate(nowMs()))
-    if status ≥ 200 ∧ status ∉ [204, 304]
+    if bodied ∧ response.size ≥ 0
         headers.set("Content-Length", "{response.size}")
-    headers.set("Connection", if close then "close" else "keep-alive")
+    if chunks
+        headers.set("Transfer-Encoding", "chunked")
+    // A body of no stated length that cannot go in chunks ends where the connection does.
+    headers.set("Connection", if close ∨ (bodied ∧ response.size < 0 ∧ old) then "close" else "keep-alive")
     let head = "HTTP/1.1 {status} {reason(status)}\r\n" + headers.toString() + "\r\n"
-    if bare ∨ status < 200 ∨ status ∈ [204, 304]
+    if bare ∨ ¬bodied
         → c.write(head)
+    if let path = response.stored
+        c.write(head)?
+        → fileSent(c, path, response.first, response.size)
+    if let pieces = response.flow
+        c.write(head)?
+        let sending = Sending(c, pieces, response.said, chunks)
+        if let message = _caught(() → sending.run())
+            eprintln("http: a body panicked while it was sent: {message}")
+            → Err(Other("send a body", "it panicked"))
+        → sending.result
     if let data = response.raw
         c.write(head)?
         → c.writeBytes(data)
     → c.write(head + response.body)
+
+/** Writes `count` bytes of a file from a place. The file is closed whatever happens. */
+fn fileSent(c: Connection, path: str, from: int, count: int) → Result<int, NetError>
+    let f = File.open(path) ?? → Err(Other("send {path}", "it cannot be opened"))
+    defer f.close()
+    var left = if from == 0 ∨ f.seek(from) then count else -1
+    while left > 0
+        let piece = f.readBytes(min(left, PIECE)) ?? break
+        left -= piece.length
+        c.writeBytes(piece)?
+    // Shorter than the length that was said: only the end of the connection can tell the client so.
+    → if left == 0 then Ok(count) else Err(Other("send {path}", "it is not as long as it was"))
+
+/** A body being written from its pieces, in a class so that a panic in what makes them can be caught. */
+class Sending(c: Connection, pieces: Sequence<Bytes>, length: int?, chunks: bool)
+    var result: Result<int, NetError> = Ok(0)
+
+    fn run()
+        result = written()
+
+    fn written() → Result<int, NetError>
+        var total = 0
+        for piece in pieces if piece.length > 0
+            total += piece.length
+            if total > (length ?? total)
+                → Err(Other("send a body", "it is longer than the length it said"))
+            if chunks
+                c.write("{piece.length.toHex()}\r\n")?
+            c.writeBytes(piece)?
+            if chunks
+                c.write("\r\n")?
+        if chunks
+            c.write("0\r\n\r\n")?
+        → if total == (length ?? total) then Ok(total) else Err(Other("send a body", "it is shorter than the length it said"))
 
 // ── The server ────────────────────────────────────────────────────────────────
 
@@ -1025,6 +1347,14 @@ pub class Server(handler: Handler)
     pub var maxHead: int = 65536
     pub var idle: Duration = Duration(30000)
     pub var maxConnections: int = 256
+    /**
+     * Which requests are handed to the handler before their bodies are read: those this gives true for, as
+     * `r → r.method == "PUT" ∧ r.path.startsWith("/files/")`. Such a request has no `body`; its handler reads
+     * what comes with `request.pieces()` or `request.saveTo(path, limit)`, a piece at a time, so the body
+     * may be longer than memory, and `maxBody` does not count for it. With nil, the body of every request is read first.
+     */
+    @since("0.2.0")
+    pub var streams: Chooser? = nil
     /** Who the server is, for `https:`. With one, every connection is encrypted (TLS) before anything is read; without, none is. */
     pub var identity: TlsIdentity? = nil
     var listener: Listener? = nil
@@ -1155,20 +1485,50 @@ pub class Server(handler: Handler)
         if (identity ?▷ c.encryptAs(_).isErr()) ?? false
             return
         while ¬stopping
-            match incoming(c, maxHead, maxBody)
+            match incoming(c, maxHead, maxBody, streams)
                 Gone(why): return
                 Rejected(status, why):
                     _ = sent(c, Response.error(status, why), false, true)
+                    lingered(c)
                     return
                 Asked(request):
-                    let response = rescued(handler, request)
-                    let wish = (request.header("Connection") ?? "").lower()
-                    let old = request.value("http.version") == "HTTP/1.0"
-                    let last = stopping ∨ wish == "close" ∨ (old ∧ wish ≠ "keep-alive") ∨ response.header("Connection") == "close"
-                    if sent(c, response, request.method == "HEAD", last).isErr() ∨ last
+                    if ¬answered(c, request)
                         return
 
+    /** Answers one request. False where it is the last on its connection. */
+    fn answered(c: Connection, request: Request) → bool
+        let response = ranged(request, rescued(handler, request))
+        let wish = (request.header("Connection") ?? "").lower()
+        let old = request.value("http.version") == "HTTP/1.0"
+        // What the handler left of a body it was to read is read past, or the next request would begin inside it.
+        let unread = ¬(request.arriving ?▷ _.passed(PASSED) ?? true)
+        let last = stopping ∨ unread ∨ wish == "close" ∨ (old ∧ wish ≠ "keep-alive") ∨ response.header("Connection") == "close" ∨ (old ∧ response.size < 0)
+        let went = sent(c, response, request.method == "HEAD", last, old).isOk()
+        if unread
+            lingered(c)
+        → went ∧ ¬last
+
+    /**
+     * Before a connection is closed with some of a request unread: says that no more will be written, and reads
+     * past a little of what still comes. Closed at once, the system would tell the sender that the connection
+     * broke, and the answer that says why would be lost on its way.
+     */
+    fn lingered(c: Connection)
+        c.finish()
+        c.timeout(Duration(500))
+        var room = PASSED
+        while room > 0
+            let piece = arrived(c, PIECE) ?? break
+            room -= piece.length
+
 // ── The client ────────────────────────────────────────────────────────────────
+
+/** The first line of an answer. Where the request could not be sent whole (`unsent` says why) and no answer came either, that is the error. */
+fn firstLine(c: Connection, origin: str, unsent: str?) → Result<str>
+    let line = plain(c.readLine(8192))
+    if unsent ≠ nil ∧ (line.isErr() ∨ line == Ok(nil))
+        → Err(unsent)
+    → Ok(line? ?? → Err("http: {origin} closed the connection without an answer"))
 
 /** A connection to where an address is: encrypted for `https:`, where the host must show who it is. */
 fn reached(at: Url, timeout: Duration, trust: str?, pin: str?, identity: TlsIdentity?) → Result<Connection, NetError>
@@ -1176,7 +1536,7 @@ fn reached(at: Url, timeout: Duration, trust: str?, pin: str?, identity: TlsIden
         → Connection.secure(at.host, at.portOrDefault ?? 443, timeout, trust, pin, identity)
     → Connection.connect(at.host, at.portOrDefault ?? 80, timeout)
 
-fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration, trust: str?, pin: str?, identity: TlsIdentity?) → Result<Response>
+fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration, trust: str?, pin: str?, identity: TlsIdentity?, into: str? = nil, from: str? = nil) → Result<Response>
     if at.scheme ∉ ["http", "https"] ∨ at.host == ""
         → Err("http: {at} is not an http: or https: address")
     let c = plain(reached(at, timeout, trust, pin, identity))?
@@ -1190,17 +1550,23 @@ fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration,
     if ¬head.has("Accept")
         head.set("Accept", "*/*")
     // Asked for here, a compressed answer is expanded here; one that the caller asked for is the caller's to read.
-    let expands = ¬head.has("Accept-Encoding")
+    // What goes to a file is written as it comes, so it is asked for as it is.
+    let expands = ¬head.has("Accept-Encoding") ∧ into == nil
     if expands
         head.set("Accept-Encoding", "gzip")
-    if body ≠ "" ∨ method ∈ ["POST", "PUT", "PATCH"]
-        head.set("Content-Length", "{body.byteLength}")
+    let sending = from ?▷ sizeOf(_)
+    if (sending ?? 0) < 0
+        → Err("http: {from ?? ""} cannot be read")
+    if body ≠ "" ∨ sending ≠ nil ∨ method ∈ ["POST", "PUT", "PATCH"]
+        head.set("Content-Length", "{sending ?? body.byteLength}")
     plain(c.write("{method} {at.target} HTTP/1.1\r\n" + head.toString() + "\r\n" + body))?
+    // A server may answer before it has read the whole of a body (413) and take no more: its answer is still read.
+    let unsent = from ?▷ fileSent(c, _, 0, sending ?? 0).error() ?▷ "http: {_.message()}"
     // An answer may be led by ones that say only "carry on".
     var status = 100
     var found = Headers()
     while status ∈ [100, 199]
-        let first = plain(c.readLine(8192))? ?? → Err("http: {at.origin} closed the connection without an answer")
+        let first = firstLine(c, at.origin, unsent)?
         let words = first.split(" ")
         status = (if words.length ≥ 2 ∧ words[0].startsWith("HTTP/") then words[1].toInt() else nil) ?? → Err("http: {at.origin} did not answer in HTTP: {first}")
         found = plain(headLines(c, 1048576))? ?? → Err("http: the headers of the answer from {at.origin} are not headers")
@@ -1208,7 +1574,18 @@ fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration,
     for name in found.names()
         for value in found.all(name)
             response.headers.add(name, value)
-    if method == "HEAD" ∨ status ∈ [204, 304]
+    if method == "HEAD" ∨ status == 204 ∨ status == 304
+        → Ok(response)
+    // Into a file goes the answer that was asked for, a piece at a time; one that says no is read as any other.
+    if let path = if status ∈ [200, 299] then into else nil
+        let length = if (found["Transfer-Encoding"] ?? "").lower().contains("chunked") then -1 else found["Content-Length"] ?▷ _.trim().toInt()
+        let coming = Arriving(c, max(length ?? 0, 0), length == -1, length == nil)
+        let size = poured(arrivingPieces(coming), path, 4611686018427387904)?
+        if ¬coming.ended
+            _ = rm(path)
+            → Err("http: the answer from {at.origin} ended before its length")
+        response.stored = path
+        response.said = size
         → Ok(response)
     if (found["Transfer-Encoding"] ?? "").lower().contains("chunked")
         response.body = plain(chunked(c, MOST))? ?? → Err("http: the answer from {at.origin} is longer than {MOST} bytes")
@@ -1276,13 +1653,42 @@ pub class Http
      * aka: request, do, exchange
      */
     pub static fn send(method: str, url: str, body: str = "", headers: [str: str] = [:], timeout: Duration? = nil, redirects: int = 5, trust: str? = nil, pin: str? = nil, identity: TlsIdentity? = nil) → Result<Response>
+        → followed(method, url, body, headers, timeout, redirects, trust, pin, identity, nil, nil)
+
+    /**
+     * Fetches an address into a file, a piece at a time as it comes: an answer of any length, which is never
+     * in memory whole. The file is written only for an answer that says it went well (200 to 299); any other
+     * is the answer as `get` gives it, and no file. The answer's `text` and `bytes` read the file.
+     *
+     * Err: as `get`; the file cannot be written; or the answer ends before its length, and then the file is removed.
+     * aka: fetchTo, saveTo, wget
+     */
+    @since("0.2.0")
+    pub static fn download(url: str, to: str, headers: [str: str] = [:], timeout: Duration? = nil, redirects: int = 5, trust: str? = nil, pin: str? = nil, identity: TlsIdentity? = nil) → Result<Response>
+        → followed("GET", url, "", headers, timeout, redirects, trust, pin, identity, to, nil)
+
+    /**
+     * Sends a file as the body of a request, a piece at a time, as the media type given: a file of any length.
+     * The method is PUT unless another is said.
+     *
+     * Err: as `get`, and the file cannot be read.
+     * aka: putFile, sendFile
+     */
+    @since("0.2.0")
+    pub static fn upload(url: str, path: str, contentType: str, method: str = "PUT", headers: [str: str] = [:], timeout: Duration? = nil, trust: str? = nil, pin: str? = nil, identity: TlsIdentity? = nil) → Result<Response>
+        let all = headers.copy()
+        all["Content-Type"] = contentType
+        → followed(method, url, "", all, timeout, 5, trust, pin, identity, nil, path)
+
+    static fn followed(method: str, url: str, body: str, headers: [str: str], timeout: Duration?, redirects: int, trust: str?, pin: str?, identity: TlsIdentity?, into: str?, from: str?) → Result<Response>
         var at = Url.parse(url)?
+        var file = from
         var verb = method.upper()
         var payload = body
         let limit = timeout ?? Duration(30000)
         var carried = headers
         for hop in [0, redirects]
-            let response = once(verb, at, payload, carried, limit, trust, pin, identity)?
+            let response = once(verb, at, payload, carried, limit, trust, pin, identity, into, file)?
             let onward = if response.status ∈ [301, 302, 303, 307, 308] then response.header("Location") else nil
             let to = onward ?? → Ok(response)
             if redirects == 0
@@ -1296,4 +1702,5 @@ pub class Http
             if response.status ∈ [301, 302, 303] ∧ verb ∉ ["GET", "HEAD"]
                 verb = "GET"
                 payload = ""
+                file = nil
         → Err("http: more than {redirects} redirects from {url}")

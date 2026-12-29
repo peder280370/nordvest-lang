@@ -71,6 +71,7 @@ sealed class IOError
 @extern(fn: "nv_file_read_bytes")  fn _fileReadBytes(file: str, count: int) → any?
 @extern(fn: "nv_file_read_text")   fn _fileReadText(file: str, count: int) → str?
 @extern(fn: "nv_file_write_bytes") fn _fileWriteBytes(file: str, values: any) → bool
+@extern(fn: "nv_file_seek")        fn _fileSeek(file: str, to: int) → bool
 /** True if the path exists. */
 @extern(fn: "nv_file_exists")      pub fn fileExists(path: str) → bool
 
@@ -169,6 +170,19 @@ pub class File(handle: str, pub path: str)
     fn pieces(size: int) → Sequence<Bytes>
         while true
             yield readBytes(size) ?? break
+
+    /**
+     * Go to a place in the file, counted in bytes from its start: what is read or written next is there.
+     * False if the file is closed or has no places (a pipe). A place beyond the end of a file that is read
+     * gives nothing to read.
+     *
+     * panics: `to` is negative.
+     * aka: position, skip, lseek, fseek
+     */
+    @since("0.2.0")
+    pub fn seek(to: int) → bool
+        requires to ≥ 0
+        → _fileSeek(handle, to)
 
     /** Write bytes. False if the file is closed or the write fails. */
     @since("0.2.0")

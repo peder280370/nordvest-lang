@@ -94,7 +94,7 @@
           "patterns": [
             {
               "name": "constant.character.escape.nordvest",
-              "match": "\\\\(?:u[0-9A-Fa-f]{4}|.)"
+              "match": "\\\\(?:u\\{[0-9A-Fa-f]{1,6}\\}|u[0-9A-Fa-f]{4}|.)"
             },
             {
               "begin": "\\{",
@@ -143,7 +143,7 @@
         },
         {
           "name": "string.quoted.single.nordvest",
-          "match": "'(?:(\\\\(?:u[0-9A-Fa-f]{4}|.))|[^\\\\])'",
+          "match": "'(?:(\\\\(?:u\\{[0-9A-Fa-f]{1,6}\\}|u[0-9A-Fa-f]{4}|.))|[^\\\\])'",
           "captures": {
             "1": {
               "name": "constant.character.escape.nordvest"

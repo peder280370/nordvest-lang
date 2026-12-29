@@ -1,0 +1,265 @@
+/**
+ * Unicode: normal forms, characters as a reader counts them, kinds, and case.
+ *
+ *     one way of writing    Unicode.nfc(s), Unicode.nfd(s), Unicode.nfkc(s), Unicode.nfkd(s)
+ *                           Unicode.normalize(s, Form.NFC), Unicode.isNormalized(s)
+ *     the same text         Unicode.equivalent(a, b)        "é" as one code point, and as e with an accent
+ *     whatever the case     Unicode.fold(s), Unicode.caseless(a, b)     "Straße" and "STRASSE"
+ *     characters            Unicode.graphemes(s) → [str], Unicode.graphemeCount(s), Unicode.first(s, n)
+ *     what kind             Unicode.category(c) → "Lu", Unicode.isLetter(c), isMark, isNumber, …
+ *
+ * A `str` is UTF-8, a `char` a code point, and `s.length` counts code points. That is not what a reader
+ * counts: "é" may be two code points, a flag is two, a family of four people seven. A *grapheme* is what
+ * a reader takes for one character, and it is what to count where a text is cut short, turned around or
+ * measured for a screen.
+ *
+ * The same letters can be written as different code points, and `==` compares code points. Text that
+ * comes from outside and is to be compared, looked up or used as a key is normalised first: NFC, the
+ * short form, is what nearly all text is in already. NFKC and NFKD also take apart what only looks
+ * different ("ﬁ" becomes "fi", "①" becomes "1"), which is for searching, and loses what was written.
+ *
+ * To compare without case, fold both: `lower()` is for showing a text, and gets "ß" and the Greek
+ * sigma at the end of a word wrong for comparing. Nothing here depends on a language or a place:
+ * the Turkish i without a dot is not folded to i.
+ *
+ * A byte that is no UTF-8 is read as U+FFFD, the replacement character. The tables are those of the
+ * version `Unicode.version()` says, and travel with a program that uses them, some 60 kilobytes.
+ */
+module std.unicode
+
+@extern(fn: "nv_unicode_normalize")      fn _normalize(text: str, form: int) → str
+@extern(fn: "nv_unicode_fold")           fn _fold(text: str) → str
+@extern(fn: "nv_unicode_category")       fn _category(c: char) → str
+@extern(fn: "nv_unicode_combining")      fn _combining(c: char) → int
+@extern(fn: "nv_unicode_version")        fn _version() → str
+@extern(fn: "nv_unicode_graphemes")      fn _graphemes(text: str) → [str]
+@extern(fn: "nv_unicode_grapheme_count") fn _graphemeCount(text: str) → int
+
+/**
+ * A way of writing a text that everything equivalent to it is written in (Unicode Standard Annex 15).
+ *
+ * aka: NormalizationForm, Normalizer
+ */
+@since("0.2.0")
+pub enum Form
+    /** Composed: each letter with its marks as one code point where there is one. What text is nearly always in. */
+    NFC,
+    /** Decomposed: each letter followed by its marks, in a fixed order. */
+    NFD,
+    /** As NFC, with what only looks different made the same first: "ﬁ" is "fi". For searching; not what was written. */
+    NFKC,
+    /** As NFD, with what only looks different made the same first. */
+    NFKD
+
+/**
+ * What the Unicode standard says of text: its normal forms, its graphemes, the kinds of its characters,
+ * and how to compare it without case.
+ *
+ * aka: unicodedata, Normalizer, ICU, utf8proc
+ */
+@since("0.2.0")
+pub class Unicode
+    /** The version of the Unicode standard the tables are from: "16.0.0". */
+    @since("0.2.0")
+    pub static fn version() → str
+        → _version()
+
+    /**
+     * A text in a normal form: two texts that are equivalent are the same code points after it.
+     *
+     * aka: normalise, toNormalForm
+     */
+    @since("0.2.0")
+    pub static fn normalize(text: str, form: Form = Form.NFC) → str
+        example Unicode.normalize("e\u{301}") == "é"
+        example Unicode.normalize("é", Form.NFD) == "e\u{301}"
+        example Unicode.normalize("ﬁ①", Form.NFKC) == "fi1"
+        → _normalize(text, form.ordinal)
+
+    /** A text composed (NFC): "e" and an accent after it become "é". What to do to text from outside before it is compared or kept. */
+    @since("0.2.0")
+    pub static fn nfc(text: str) → str
+        example Unicode.nfc("A\u{30A}") == "Å" ∧ Unicode.nfc("한") == "한"
+        // Marks come into the one order whatever order they were written in.
+        example Unicode.nfc("a\u{323}\u{302}") == Unicode.nfc("a\u{302}\u{323}")
+        → _normalize(text, 0)
+
+    /** A text decomposed (NFD): "é" becomes "e" and an accent after it. */
+    @since("0.2.0")
+    pub static fn nfd(text: str) → str
+        example Unicode.nfd("Å").length == 2 ∧ Unicode.nfd("한").length == 3
+        → _normalize(text, 1)
+
+    /** A text composed, with what only looks different made the same (NFKC): "ﬁ" becomes "fi", "①" becomes "1", a wide "Ａ" becomes "A". */
+    @since("0.2.0")
+    pub static fn nfkc(text: str) → str
+        example Unicode.nfkc("ＡＢＣ x² ½") == "ABC x2 1⁄2"
+        → _normalize(text, 2)
+
+    /** A text decomposed, with what only looks different made the same (NFKD). */
+    @since("0.2.0")
+    pub static fn nfkd(text: str) → str
+        example Unicode.nfkd("ﬁé") == "fie\u{301}"
+        → _normalize(text, 3)
+
+    /** True if a text is in a normal form already: normalising it would change nothing. */
+    @since("0.2.0")
+    pub static fn isNormalized(text: str, form: Form = Form.NFC) → bool
+        example Unicode.isNormalized("é") ∧ ¬Unicode.isNormalized("e\u{301}") ∧ Unicode.isNormalized("e\u{301}", Form.NFD)
+        → _normalize(text, form.ordinal) == text
+
+    /**
+     * True if two texts are the same to a reader though their code points may differ: equal once both are normalised.
+     *
+     * aka: canonicallyEqual, sameText
+     */
+    @since("0.2.0")
+    pub static fn equivalent(a: str, b: str) → bool
+        example Unicode.equivalent("é", "e\u{301}") ∧ "é" ≠ "e\u{301}"
+        example ¬Unicode.equivalent("ﬁ", "fi")
+        → _normalize(a, 1) == _normalize(b, 1)
+
+    /**
+     * A text with its case taken away, for comparing and for keys: not for showing, since it is no way
+     * of writing the text. One letter may become several: "ß" is "ss".
+     *
+     * aka: caseFold, casefold, foldCase
+     * see: caseless
+     */
+    @since("0.2.0")
+    pub static fn fold(text: str) → str
+        example Unicode.fold("Straße") == "strasse" ∧ Unicode.fold("ΌΣΟΣ") == Unicode.fold("όσος")
+        example Unicode.fold("İ") ≠ "i"
+        → _fold(text)
+
+    /**
+     * True if two texts are the same but for their case and for how they are written: "Straße" and
+     * "STRASSE", "É" and "e" with an accent after it.
+     *
+     * aka: equalsIgnoreCase, sameIgnoringCase, caseInsensitiveEquals
+     */
+    @since("0.2.0")
+    pub static fn caseless(a: str, b: str) → bool
+        example Unicode.caseless("Straße", "STRASSE") ∧ Unicode.caseless("É", "e\u{301}") ∧ ¬Unicode.caseless("a", "b")
+        → _normalize(_fold(_normalize(a, 1)), 1) == _normalize(_fold(_normalize(b, 1)), 1)
+
+    /**
+     * A text as what a reader takes for its characters, each a `str` of one code point or several: a
+     * letter with its marks, a flag, an emoji with what joins it to others, a line break of two
+     * (Unicode Standard Annex 29, the extended grapheme clusters).
+     *
+     * aka: characters, graphemeClusters, userPerceivedCharacters
+     */
+    @since("0.2.0")
+    pub static fn graphemes(text: str) → [str]
+        example Unicode.graphemes("e\u{301}a") == ["e\u{301}", "a"]
+        example Unicode.graphemes("🇳🇴🇩🇰").length == 2 ∧ Unicode.graphemes("👨‍👩‍👧‍👦").length == 1 ∧ Unicode.graphemes("a\r\nb").length == 3
+        example Unicode.graphemes("") == []
+        → _graphemes(text)
+
+    /**
+     * How many characters a reader takes a text to have.
+     *
+     * aka: graphemeLength, characterCount
+     */
+    @since("0.2.0")
+    pub static fn graphemeCount(text: str) → int
+        example Unicode.graphemeCount("👍🏽 née") == 5 ∧ "👍🏽 née".length == 6
+        → _graphemeCount(text)
+
+    /**
+     * The first `count` characters of a text as a reader counts them, and the whole where it has no more:
+     * a text cut short without a letter losing its accent or a flag half of itself.
+     *
+     * panics: `count` is negative.
+     * aka: truncate, take, prefix
+     */
+    @since("0.2.0")
+    pub static fn first(text: str, count: int) → str
+        requires count ≥ 0
+        example Unicode.first("e\u{301}🇳🇴x", 2) == "e\u{301}🇳🇴" ∧ Unicode.first("ab", 5) == "ab"
+        → _graphemes(text).take(count).join("")
+
+    /** A text with its characters, as a reader counts them, in the opposite order: an accent stays on its letter. */
+    @since("0.2.0")
+    pub static fn reversed(text: str) → str
+        example Unicode.reversed("ae\u{301}🇳🇴") == "🇳🇴e\u{301}a"
+        → _graphemes(text).reversed().join("")
+
+    /**
+     * The general category of a character, as the two letters the standard gives it: "Lu" an upper-case
+     * letter, "Ll" a lower-case one, "Mn" a mark, "Nd" a digit, "Zs" a space, "Sm" a symbol of
+     * mathematics, "Cc" a control, and "Cn" for a code point that has no character.
+     *
+     * aka: generalCategory, charType, getType
+     */
+    @since("0.2.0")
+    pub static fn category(c: char) → str
+        example Unicode.category('A') == "Lu" ∧ Unicode.category('é') == "Ll" ∧ Unicode.category('٣') == "Nd" ∧ Unicode.category('∑') == "Sm"
+        example Unicode.category('\u{301}') == "Mn" ∧ Unicode.category('\u{378}') == "Cn"
+        → _category(c)
+
+    /** True for a letter of any script (the categories L…). */
+    @since("0.2.0")
+    pub static fn isLetter(c: char) → bool
+        example Unicode.isLetter('ж') ∧ Unicode.isLetter('漢') ∧ ¬Unicode.isLetter('∑') ∧ ¬Unicode.isLetter('7')
+        → _category(c).startsWith("L")
+
+    /** True for a mark that stands on or beside the character before it: an accent, a vowel sign (the categories M…). */
+    @since("0.2.0")
+    pub static fn isMark(c: char) → bool
+        example Unicode.isMark('\u{301}') ∧ ¬Unicode.isMark('e')
+        → _category(c).startsWith("M")
+
+    /** True for a digit, a letter that is a number or any other number: "7", "٣", "Ⅷ", "½" (the categories N…). */
+    @since("0.2.0")
+    pub static fn isNumber(c: char) → bool
+        example Unicode.isNumber('٣') ∧ Unicode.isNumber('Ⅷ') ∧ Unicode.isNumber('½') ∧ ¬Unicode.isNumber('x')
+        → _category(c).startsWith("N")
+
+    /** True for a digit of the decimal system in any script: "7" and "٣", not "½" (the category Nd). */
+    @since("0.2.0")
+    pub static fn isDigit(c: char) → bool
+        example Unicode.isDigit('٣') ∧ ¬Unicode.isDigit('½')
+        → _category(c) == "Nd"
+
+    /** True for punctuation: a full stop, a bracket, a dash, a quotation mark of any kind (the categories P…). */
+    @since("0.2.0")
+    pub static fn isPunctuation(c: char) → bool
+        example Unicode.isPunctuation('»') ∧ Unicode.isPunctuation('—') ∧ ¬Unicode.isPunctuation('+')
+        → _category(c).startsWith("P")
+
+    /** True for a symbol: of mathematics, of money, an emoji (the categories S…). */
+    @since("0.2.0")
+    pub static fn isSymbol(c: char) → bool
+        example Unicode.isSymbol('∑') ∧ Unicode.isSymbol('€') ∧ Unicode.isSymbol('+') ∧ ¬Unicode.isSymbol('!')
+        → _category(c).startsWith("S")
+
+    /** True for a space of any width, and for what separates lines and paragraphs (the categories Z…). A tab and a line break are controls. */
+    @since("0.2.0")
+    pub static fn isSeparator(c: char) → bool
+        example Unicode.isSeparator(' ') ∧ Unicode.isSeparator('\u{A0}') ∧ ¬Unicode.isSeparator('\n')
+        → _category(c).startsWith("Z")
+
+    /** True for an upper-case letter (the category Lu). */
+    @since("0.2.0")
+    pub static fn isUpper(c: char) → bool
+        example Unicode.isUpper('Ж') ∧ ¬Unicode.isUpper('ж') ∧ ¬Unicode.isUpper('漢')
+        → _category(c) == "Lu"
+
+    /** True for a lower-case letter (the category Ll). */
+    @since("0.2.0")
+    pub static fn isLower(c: char) → bool
+        example Unicode.isLower('ж') ∧ ¬Unicode.isLower('Ж')
+        → _category(c) == "Ll"
+
+    /**
+     * The combining class of a character: 0 for one that stands by itself, and for a mark a number that
+     * says where on its letter it goes, which is what orders the marks of a normal form.
+     *
+     * aka: canonicalCombiningClass, ccc
+     */
+    @since("0.2.0")
+    pub static fn combining(c: char) → int
+        example Unicode.combining('a') == 0 ∧ Unicode.combining('\u{301}') == 230 ∧ Unicode.combining('\u{323}') == 220
+        → _combining(c)

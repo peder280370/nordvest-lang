@@ -99,7 +99,7 @@ The type of an integer literal is `int` (64-bit signed) unless the context deman
 
 **Ordinary strings** are delimited by `"..."`. They support:
 
-- Escape sequences: `\n`, `\t`, `\r`, `\\`, `\"`, `\0`, `\uXXXX` (Unicode code point).
+- Escape sequences: `\n`, `\t`, `\r`, `\\`, `\"`, `\0`, `\{` (a brace that opens no interpolation), and a code point by its number: `\uXXXX` with four hexadecimal digits, or `\u{X…}` with one to six, which reaches those beyond U+FFFF (`"\u{1F600}"`). A character literal takes the same. A number that is no character (beyond U+10FFFF, or half of a surrogate pair) is an error.
 - String interpolation: `{expr}` embeds the result of `expr` (converted via its `str()` method). `{expr:fmt}` passes a format specifier — e.g., `{x:.4f}` for four decimal places.
 - Nested braces inside an interpolated expression are allowed and properly matched by the lexer's interpolation mode stack.
 
@@ -345,21 +345,28 @@ Operators are listed from lowest to highest precedence:
 
 | Level | Operators | Associativity |
 |-------|-----------|---------------|
-| 1 | `∨` / `\|\|` | left |
-| 2 | `∧` / `&&` | left |
-| 3 | `¬` / `!` | prefix (right) |
-| 4 | `==` `!=`/`≠` `<` `>` `<=`/`≤` `>=`/`≥` `is` | non-associative |
-| 5 | `▷` / `\|>` | left |
-| 6 | `\|` (bitwise OR) | left |
-| 7 | `⊕` / `xor` (bitwise XOR) | left |
-| 8 | `&` (bitwise AND) | left |
-| 9 | `<<` `>>` | left |
-| 10 | `+` `-` | left |
-| 11 | `*` `/` `%` `÷` | left |
-| 12 | unary `-` `~` | prefix (right) |
-| 13 | `^` (exponentiation) | right |
-| 14 | `?.` `!` `?` `as?` `as!` | postfix / left |
-| 15 | `()` `[]` `.` | left |
+| 1 | `▷` / `\|>` | left |
+| 2 | `⇒` / `==>` | right |
+| 3 | `∨` / `\|\|` | left |
+| 4 | `∧` / `&&` | left |
+| 5 | `¬` / `!` | prefix (right) |
+| 6 | `==` `!=`/`≠` `<` `>` `<=`/`≤` `>=`/`≥` `∈` `∉` `is` | non-associative |
+| 7 | `??` `?▷` / `?\|>` | left |
+| 8 | `\|` (bitwise OR) | left |
+| 9 | `⊕` / `xor` (bitwise XOR) | left |
+| 10 | `&` (bitwise AND) | left |
+| 11 | `<<` `>>` | left |
+| 12 | `+` `-` | left |
+| 13 | `*` `/` `%` `÷` | left |
+| 14 | unary `-` `~` | prefix (right) |
+| 15 | `^` (exponentiation) | right |
+| 16 | `?.` `!` `?` `as?` `as!` | postfix / left |
+| 17 | `()` `[]` `.` | left |
+
+`??` and `?▷` bind tighter than a comparison and looser than arithmetic, as the same operators do in
+Swift and Kotlin: `count ?? 0 > 5` is `(count ?? 0) > 5`, `a ?▷ f(_) == b` is `(a ?▷ f(_)) == b`, and
+`a ?? b + 1` is `a ?? (b + 1)`. A step that compares is written in brackets: `n ?▷ (_ > 2) ?? false`.
+`▷` binds loosest of all, so its step is a whole expression: `x ▷ _ + 1 > 2` is `(x + 1) > 2`.
 
 Unary minus binds looser than `^`, as in mathematics: `-x^2` is `-(x^2)`, and a negative base is written `(-x)^2`. The exponent may carry a sign of its own: `2^-1` is `2^(-1)`. Unary minus still binds tighter than `*` and `+`: `-x * y` is `(-x) * y`.
 
@@ -434,9 +441,11 @@ fn process(raw: [float]) → [float]
 
 Desugaring: `a ▷ f(_, b)` ≡ `f(a, b)`.
 
-`?▷` is the same pipe for a value that may be missing: `a ?▷ f(_)` is `f(a)` when `a` has a value and `nil` when it has none, and its type is nullable. It binds as `??` does, so a default may follow a chain of them. A left-hand side that can never be nil is an error.
+`?▷` is the same pipe for a value that may be missing: `a ?▷ f(_)` is `f(a)` when `a` has a value and `nil` when it has none, and its type is nullable. It binds as `??` does, tighter than a comparison (4.1), so a default may follow a chain of them and what they come to may be compared: `a ?▷ f(_) == b`. A left-hand side that can never be nil is an error.
 
 On a `Result` it does the same with a failure: `r ?▷ f(_)` is the `Err` of `r` as it is, or `f` of its value. Where `f` gives a value the outcome is `Ok` of it, and where `f` gives a `Result` itself the outcome is that `Result`, which must fail with the same type of error; so steps that can each fail follow one another, and the first error is the one that comes out. A `??` at the end gives the value or another.
+
+A step is run or passed by whole, as `a?.f(x)` does not compute `x` for a nil, so what is to happen either way is written before the pipe. The compiler refuses the case it can see: an `e?` or an `e ?? → …` inside a step, where `e` does not read the value that comes through, would leave the function only when there is a value (`step-passed-by`). `given ?▷ parse(_)?` is accepted: it reads the value, and passes the error of reading it up.
 
 ```
 let port = read("port") ?▷ parse(_) ?▷ _ + 1000 ?? 8080     // read and parse each give a Result
@@ -458,6 +467,7 @@ Quantifiers desugar to loops over anything a `for` runs over (§5.4). The bindin
 | `∃ x ∈ coll: pred` | `bool` | `true` if `pred` holds for at least one element |
 | `∑ x ∈ coll: expr` | numeric | Sum of `expr` over each element |
 | `∏ x ∈ coll: expr` | numeric | Product of `expr` over each element |
+| `∑ x ∈ coll if cond: expr` | as without `if` | Only the elements `cond` holds for: a term that is left out counts as 0 in `∑` and 1 in `∏`, and is not computed; `∀ … if p: q` claims `q` of those elements only (`p ⇒ q`), and `∃ … if p: q` looks among them only (`p ∧ q`) |
 | `∑ coll` | numeric | Direct sum of the collection elements |
 | `∏ coll` | numeric | Direct product of the collection elements |
 
@@ -951,6 +961,17 @@ items.forEach { item →
 
 Curly braces `{}` are used exclusively for trailing lambda bodies — they are not general block delimiters.
 
+A brace whose line ends after the `→` of its parameters (or after the brace itself, where there are none) holds statements on the lines below, indented as any block is, and the `}` stands under the line the brace is on. What the lambda gives is its last expression, or what `→ value` leaves it with; a `break` or `continue` in it means a loop of its own, never one around the call (`jump-outside-loop`). The block is measured against the line its brace is on, also where that line is an argument inside the brackets of another call:
+
+```
+let lengths = words.map { text →
+    let n = text.toInt() ?? → -1
+    → digitsOf(n)
+}
+```
+
+A lambda written among the arguments, inside the brackets, is always one expression; statements on the lines below it there are the error `lambda-block`, which says to write this form. `nv fmt` writes a trailing lambda in braces, and without the empty `()` where it is the only argument.
+
 ### 6.6 Contracts
 
 A function body may open with `requires` and `ensures` lines. Each takes a `bool` condition.
@@ -986,7 +1007,7 @@ The same holds for the other clauses, all checked while the program runs and lef
 - `assert cond` is a statement.
 - A `∀ x ∈ xs: p` claim at the top level of a file is a law: type-checked in every build, run by `nv test`.
 
-`x ∈ xs` and `x ∉ xs` (`in` for `∈`) are `bool` expressions at the precedence of the comparisons. The right side is an array, a map (membership of a key), a string (a substring), any value with a `contains` method, or an interval. `[a, b]` there is the closed interval when `x` is an `int`, `float` or `char`, and a two-element array otherwise. `p ⇒ q` (`==>`) is false only when `p` is true and `q` is false, does not evaluate `q` when `p` is false, binds looser than `∨` and associates to the right.
+`x ∈ xs` and `x ∉ xs` (`in` for `∈`) are `bool` expressions at the precedence of the comparisons. The right side is an array, a map (membership of a key), a string (a substring), any value with a `contains` method, or an interval. `[a, b]` there is the closed interval when `x` is an `int`, `float` or `char`, and a two-element array otherwise. Exactly some values, and nothing between them, are written in braces, as a set is on paper: `status ∈ {204, 304}`, `day ∉ {6, 7}`. Braces stand after `∈`, `∉` and `in` only, also where something is iterated (`for port in {80, 443}`, `∑ p ∈ {2, 3, 5}: p`), with one element or many of one type; they are visited in the order written. `p ⇒ q` (`==>`) is false only when `p` is true and `q` is false, does not evaluate `q` when `p` is false, binds looser than `∨` and associates to the right.
 
 `÷` rounds towards negative infinity and `%` takes the sign of its left operand, so `a == (a ÷ b) * b + a % b` holds only when the operands have the same sign or the division is exact. `/` on two `int`s gives a `float`. `÷` and `%` by an `int` zero panic.
 

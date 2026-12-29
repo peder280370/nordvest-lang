@@ -72,7 +72,7 @@ pub sealed class SqlValue
     SqlDecimal(d: Decimal)
 
 extend SqlValue
-    /** The same as a `Value`: `Nil`, `Int`, `Float`, `Str`, bytes as a `List` of them, and a decimal as the nearest `Float`. */
+    /** The same as a `Value`: `Nil`, `Int`, `Float`, `Str`, bytes as a `List` of them, and a decimal as a `Dec`. */
     @since("0.2.0")
     pub fn toValue() → Value
         example SqlInt(3).toValue() == Int(3)
@@ -83,7 +83,7 @@ extend SqlValue
             SqlFloat(x): → Float(x)
             SqlText(s): → Str(s)
             SqlBlob(bytes): → List([Int(b) for b in bytes.toArray()])
-            SqlDecimal(d): → Float(d.toFloat())
+            SqlDecimal(d): → Dec(d)
 
     /** Which kind this is, for a message: `null`, `int`, `float`, `text`, `bytes` or `decimal`. */
     @since("0.2.0")
@@ -104,6 +104,7 @@ fn boundOf(v: Value) → SqlValue
         Bool(b): → SqlInt(if b then 1 else 0)
         Int(n): → SqlInt(n)
         Float(x): → SqlFloat(x)
+        Dec(d): → SqlDecimal(d)
         Str(s): → SqlText(s)
         Date(text): → SqlText(text)
         _: → SqlText(v.toJson())

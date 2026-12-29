@@ -48,6 +48,18 @@ a different result.
 | `guard cond else` | `guard let x = e else` only; on a condition, `if` with the `return` below it |
 | `@Test`, `@Override`, an annotation of your own | Only the annotations of the language exist, in lower case: an unknown one is an error |
 | `elif` | `else if` |
+| `fn main(args)`, `argv` | `fn main()` takes no parameters: the arguments are `args()` of `std.process` |
+| `x in [204, 304]`, `for p in [80, 443]` meaning those two | After `∈` (`in`), two numbers in square brackets are the interval from the first to the last. Exactly these values are written in braces: `x ∈ {204, 304}`, `for p in {80, 443}` |
+| `"\u00e9"`, `"\x41"`, `"\U0001F600"` | `"\u{E9}"`, `"\u{41}"`, `"\u{1F600}"`: a character by its number, in a string and in a `char`; `\u00E9` with four digits also works |
+| `len(s)` as what a reader sees, `s.normalize("NFC")`, `s.casefold()` | `s.length` counts characters by number (code points). `Unicode.graphemeCount(s)`, `Unicode.nfc(s)`, `Unicode.fold(s)` of `std.unicode` |
+| `xs.pop()` on what may be empty, `xs.pop() ?? d` | `xs.popLast()` gives a `T?`; `pop()` panics on an empty array |
+| `break` inside `forEach(x → …)` | A lambda is a function of its own, so that is the error `jump-outside-loop`: a `for` loop, or `find`, `any`, `takeWhile` |
+| A lambda of several statements among the arguments: `f(x =>` and lines below, `lambda` with a block | After the brackets, in braces: `xs.forEach { x →`, the statements on the lines below, `}` under them. Inside the brackets a lambda is one expression |
+| `opt.map(f)`, `result.map(f)`, `and_then` | The pipe: `x ?▷ f(_)`, which nil or an `Err` passes by. What must happen either way is written before it: a step that is passed by is not run |
+| `[0] * n`, `Array(n).fill(0)` | `[0 for i in [0, n[]`: the value is made anew for each element |
+| `int("ff", 16)`, `parseInt(s, 16)`, `n.toString(16)` | `"ff".toInt(16)` gives an `int?`, and `n.inRadix(16)` the text |
+| `sum(x for x in xs if x > 0)` | `∑ x ∈ xs if x > 0: x`: a quantifier takes a filter as a `for` does |
+| Reading a whole upload or a large file into memory | `Response.file`, `Response.stream(pieces)`, `req.saveTo(path)`, `Http.download`, and `Gzip.expandFile`, `Tar.unpack`, `Zip.pack` of `std.archive` pass a `Sequence<Bytes>` through |
 | `this` | `self`, and inside a class a bare field or method name is enough |
 | `try` / `catch` / `finally` | There is none. A function returns `Result<T>` (or is declared `throws E`); `match` handles both outcomes, `?` passes an error up, `defer` runs on the way out |
 | Calling a function and ignoring its error | A `Result` that is dropped is a compile error. `_ = f()` discards one on purpose |
@@ -387,6 +399,8 @@ fn main()
     // `?▷` passes a value on to the next step and a nil past it; `_` is the value.
     print("{"10".toInt() ?▷ half(_) ?▷ _ + 1}")
     print("{"7".toInt() ?▷ half(_) ?▷ _ + 1 ?? 0}")
+    // `??` and `?▷` bind tighter than a comparison and looser than arithmetic.
+    print("{"7".toInt() ?? 0 > 5} {"10".toInt() ?▷ half(_) == 5} {"x".toInt() ?? 2 + 3}")
     // On a Result an Err passes by the same way, and a step that gives a Result is not wrapped in another.
     print("{parse("12") ?▷ _ * 2} {parse("12") ?▷ parse("{_}0") ?? 0} {parse("x") ?▷ _ * 2 ?? -1}")
     let size = match parse("x")             // a value in one arm and nil in another: an int?
@@ -402,6 +416,7 @@ fn main()
 Ok(12) Err("not a number: twelve")
 6
 0
+true true 5
 Ok(24) 120 -1
 no size
 ```

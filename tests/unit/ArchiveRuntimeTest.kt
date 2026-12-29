@@ -22,7 +22,8 @@ import java.util.zip.ZipOutputStream
  */
 class ArchiveRuntimeTest : NvCompilerTestBase() {
     @Test fun `the runtime defines what the module calls`() {
-        for (name in listOf("nv_deflate_expand", "nv_deflate_compress", "nv_deflate_adler32", "nv_hash_crc32_bytes")) assertTrue(runtimeDefines(name), name)
+        for (name in listOf("nv_deflate_expand", "nv_deflate_compress", "nv_deflate_adler32", "nv_hash_crc32_bytes",
+            "nv_deflate_expand_through", "nv_deflate_compress_through", "nv_hash_crc32_more", "nv_file_seek")) assertTrue(runtimeDefines(name), name)
     }
 
     /** Bytes that compress in part: words repeated, runs, and stretches with no pattern. */
@@ -142,6 +143,104 @@ class ArchiveRuntimeTest : NvCompilerTestBase() {
             generateSequence { zip.nextEntry }.map { it.name to zip.readBytes().size }.toList()
         }
         assertEquals(listOf("docs/" to 0, "docs/blåbær.txt" to 4, "big.bin" to big.size, "stored.txt" to 8, "added.txt" to 11, "run.sh" to 10), streamed)
+    }
+
+    @Test fun `gzip a piece at a time reads the JDK's and is read by it`() = inTemp { dir ->
+        val data = sample(3_000_000, 5)
+        File(dir, "plain").writeBytes(data)
+        // Two members one after another, and a header with a name and a comment in it.
+        File(dir, "java.gz").outputStream().use { out ->
+            GZIPOutputStream(out).also { it.write(data, 0, 1_000_000); it.finish() }
+            GZIPOutputStream(out).also { it.write(data, 1_000_000, 2_000_000); it.finish() }
+        }
+        val out = runProgramOrSkip(compileOk("""
+            import std.archive
+            import std.bytes
+            import std.fs
+            import std.io
+            fn main()
+                let dir = "${nv(dir)}"
+                println(Gzip.expandFile(joinPath(dir, "java.gz"), joinPath(dir, "back")))
+                println(readBytes(joinPath(dir, "back"))!.equals(readBytes(joinPath(dir, "plain"))!))
+                println(Gzip.expandFile(joinPath(dir, "java.gz"), joinPath(dir, "no"), limit: 2999999).isErr() ∧ ¬exists(joinPath(dir, "no")))
+                // In pieces of three bytes, so that every field of the header and the end lies across two.
+                var made = 0
+                println(Gzip.expandPieces(File.open(joinPath(dir, "java.gz"))!.chunks(3), piece → piece.length > 0))
+                for level in [0, 1, 6, 9]
+                    println(Gzip.compressFile(joinPath(dir, "plain"), joinPath(dir, "nv-{level}.gz"), level))
+        """))
+        assertEquals("Ok(3000000)\ntrue\ntrue\nOk(3000000)" + "\nOk(3000000)".repeat(4), out)
+        val sizes = listOf(0, 1, 6, 9).map { level ->
+            val file = File(dir, "nv-$level.gz")
+            assertArrayEquals(data, GZIPInputStream(file.inputStream()).use { it.readBytes() }, "level $level")
+            file.length()
+        }
+        val zlib = ByteArrayOutputStream().also { GZIPOutputStream(it).use { s -> s.write(data) } }.size()
+        assertTrue(sizes[0] > data.size && sizes[2] < zlib * 1.05 && sizes[3] < zlib * 1.05 && sizes[2] < sizes[1], "$sizes, where zlib gives $zlib")
+    }
+
+    @Test fun `a directory packed a piece at a time is read by the JDK, and the JDK's zip is unpacked`() = inTemp { dir ->
+        val big = sample(2_500_000, 7)
+        val tree = File(dir, "tree").also { File(it, "docs/deep").mkdirs(); File(it, "empty").mkdirs() }
+        File(tree, "big.bin").writeBytes(big)
+        File(tree, "docs/blåbær.txt").writeText("søt")
+        File(tree, "docs/deep/nothing").writeBytes(ByteArray(0))
+        File(tree, "run.sh").also { it.writeText("#!/bin/sh\n"); it.setExecutable(true) }
+        ZipOutputStream(File(dir, "java.zip").outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("in/big.bin")); zip.write(big); zip.closeEntry()
+            zip.setLevel(0)
+            zip.putNextEntry(ZipEntry("in/stored.txt")); zip.write("as it is".toByteArray()); zip.closeEntry()
+        }
+        val out = runProgramOrSkip(compileOk("""
+            import std.archive
+            import std.bytes
+            import std.fs
+            fn main()
+                let dir = "${nv(dir)}"
+                println(Zip.pack(joinPath(dir, "tree"), joinPath(dir, "nv.zip")))
+                println(Tar.pack(joinPath(dir, "tree"), joinPath(dir, "nv.tar.gz")))
+                let java = Zip.open(joinPath(dir, "java.zip"))!
+                println(java.extractTo(joinPath(dir, "out")))
+                println(readBytes(joinPath(dir, "out/in/big.bin"))!.equals(readBytes(joinPath(dir, "tree/big.bin"))!))
+                println(readText(joinPath(dir, "out/in/stored.txt")))
+                println(java.extractTo(joinPath(dir, "small"), limit: 1000).isErr())
+                println(Tar.unpack(joinPath(dir, "nv.tar.gz"), joinPath(dir, "untarred")))
+                println(readBytes(joinPath(dir, "untarred/big.bin"))!.equals(readBytes(joinPath(dir, "tree/big.bin"))!))
+        """))
+        assertEquals("Ok(7)\nOk(7)\nOk(2)\ntrue\nas it is\ntrue\nOk(4)\ntrue", out)
+        val names = listOf("big.bin", "docs/", "docs/blåbær.txt", "docs/deep/", "docs/deep/nothing", "empty/", "run.sh")
+        ZipFile(File(dir, "nv.zip")).use { zip ->
+            assertEquals(names, zip.entries().toList().map { it.name }.sorted())
+            assertArrayEquals(big, zip.getInputStream(zip.getEntry("big.bin")).readBytes())
+            assertEquals("søt", zip.getInputStream(zip.getEntry("docs/blåbær.txt")).readBytes().decodeToString())
+        }
+        // As a stream: the sizes of each file come after its bytes, which is what the JDK then reads.
+        val streamed = ZipInputStream(File(dir, "nv.zip").inputStream()).use { zip ->
+            generateSequence { zip.nextEntry }.map { it.name to zip.readBytes().size }.toList().sortedBy { it.first }
+        }
+        assertEquals(names.zip(listOf(big.size, 0, 4, 0, 0, 0, 10)), streamed)
+        assertTrue(Files.isExecutable(File(dir, "untarred/run.sh").toPath()))
+    }
+
+    @Test fun `archives a piece at a time survive a collection at every allocation`() = inTemp { dir ->
+        File(dir, "tree/sub").mkdirs()
+        File(dir, "tree/a.txt").writeText("nordvest og blåbær, ".repeat(60))
+        File(dir, "tree/sub/b.txt").writeText("b")
+        val ir = compileOk("""
+            import std.archive
+            import std.bytes
+            import std.fs
+            fn main()
+                let dir = "${nv(dir)}"
+                println(Zip.pack(joinPath(dir, "tree"), joinPath(dir, "t.zip")))
+                println(Zip.open(joinPath(dir, "t.zip")) ?▷ _.extractTo(joinPath(dir, "z")))
+                println(Tar.pack(joinPath(dir, "tree"), joinPath(dir, "t.tgz")))
+                println(Tar.unpack(joinPath(dir, "t.tgz"), joinPath(dir, "t")))
+                println("{readText(joinPath(dir, "z/a.txt")) ?▷ _.length} {readText(joinPath(dir, "t/sub/b.txt"))}")
+        """)
+        val calm = runProgramOrSkip(ir)
+        assertEquals("Ok(3)\nOk(2)\nOk(3)\nOk(2)\n1200 b", calm)
+        assertEquals(calm, runProgramOrSkip(ir, env = mapOf("NV_GC" to "stress")))
     }
 
     @Test fun `archives survive a collection at every allocation`() {

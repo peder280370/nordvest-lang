@@ -7,6 +7,7 @@ import nv.compiler.lexer.TokenKind.*
 
 private val FN_MODIFIERS = setOf("pure", "static", "override")
 private val ORDER = setOf(BinaryOp.LT, BinaryOp.GT, BinaryOp.LEQ, BinaryOp.GEQ)
+private val MEMBERSHIP = setOf(BinaryOp.ELEM_OF, BinaryOp.NOT_ELEM_OF)
 
 /**
  * Every annotation that can be written, with the names of the arguments it takes where those are
@@ -209,8 +210,11 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             when (tokens[i].kind) {
                 THEN -> if (depth == 0) return true
                 NEWLINE, INDENT, EOF -> return false
-                LPAREN, LBRACKET, LBRACE -> depth++
-                RPAREN, RBRACKET, RBRACE -> depth--
+                LPAREN, LBRACE -> depth++
+                RPAREN, RBRACE -> depth--
+                // An interval may open with `]` and close with `[`: `if i ∈ [a, b[ then …`.
+                LBRACKET -> if (tokens[i].rangeClose) depth-- else depth++
+                RBRACKET -> if (tokens[i].rangeOpen) depth++ else depth--
                 else -> {}
             }
             i++
@@ -302,7 +306,14 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         while (end < tokens.size - 1 && tokens[end].kind != NEWLINE && tokens[end].kind != EOF) end++
         val lineKinds = (first until end).map { tokens[it].kind }
         val opener = lineKinds.firstOrNull { it != PUB && it != DOC_COMMENT }
+        // `f(x →` with statements on the lines below, inside the brackets: the lambda of several statements of other languages.
+        val arrow = (first until i).lastOrNull { kind(it) == ARROW && kind(it - 1) in setOf(IDENT, RPAREN) && tokens[it + 1].span.start.line > tokens[it].span.start.line }
+        val inBrackets = arrow != null && (first until arrow).count { kind(it) == LPAREN } > (first until arrow).count { kind(it) == RPAREN } &&
+            (first until arrow).none { kind(it) == LBRACE }
         return when {
+            inBrackets && t.span.start.line > tokens[arrow!!].span.start.line ->
+                idiom("lambda-block", "a lambda inside the brackets of a call is one expression. One of several statements stands after the brackets, in braces, " +
+                    "with its statements on the lines below: `xs.forEach { x →`, the lines indented, and `}` under them")
             // `class Square(side: float) : Rect(side, side)`: the call of a superclass's constructor in other languages.
             t.kind == LPAREN && kind(i - 1) == IDENT && opener in setOf(CLASS, STRUCT, RECORD) &&
                 (first until i - 1).any { kind(it) == COLON && kind(it - 1) in setOf(RPAREN, IDENT, GT) } ->
@@ -1914,9 +1925,23 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     }
 
     /** After the collection of a for loop, comprehension or quantifier: `par` asks for all cores, `gpu` for the graphics processor. */
+    /** `{a, b, c}` after `∈` or `in`: exactly those values, however many, where `[a, b]` is an interval. */
+    private fun parseTheseValues(): Expr {
+        val start = peek().span
+        expect(LBRACE)
+        val elements = mutableListOf<Expr>()
+        if (at(RBRACE)) errors += ParseError.Idiom("syntax", "`{}` after `∈` holds the values that are meant: `x ∈ {a, b}`", peek().span)
+        while (!at(RBRACE) && !at(EOF)) {
+            elements += parseExpr()
+            if (match(COMMA) == null) break
+        }
+        expect(RBRACE)
+        return ArrayLiteralExpr(spanFrom(start), elements, these = true)
+    }
+
     private fun parseIterable(): Expr {
         val start = peek().span
-        val e = parseExpr()
+        val e = if (at(LBRACE)) parseTheseValues() else parseExpr()
         if (at(IDENT) && peek().text == "par") { word(); return ParExpr(spanFrom(start), e) }
         if (at(IDENT) && peek().text == "gpu") { word(); return ParExpr(spanFrom(start), e, gpu = true) }
         return e
@@ -2411,16 +2436,20 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             val operand = parseNotExpr()
             return UnaryExpr(spanFrom(start), UnaryOp.NOT, operand)
         }
-        return parseNullCoalesceExpr()
+        return parseCompareExpr()
     }
 
+    /**
+     * `??` and `?▷` bind tighter than a comparison and looser than arithmetic, so that `a ?? 0 > 5` and
+     * `a ?▷ f(_) == b` compare what the left side comes to, as they read. `?▷` stands with `??`, so that
+     * `a ?▷ f(_) ?? d` is what f gives, or d.
+     */
     private fun parseNullCoalesceExpr(): Expr {
         val start = peek().span
-        var left = parseCompareExpr()
-        // `?▷` stands with `??`, so that `a ?▷ f(_) ?? d` is what f gives, or d.
+        var left = parseBitOrExpr()
         while (at(NULL_COALESCE) || at(NIL_PIPELINE)) {
-            if (advance().kind == NIL_PIPELINE) { left = BinaryExpr(spanFrom(start), BinaryOp.NIL_PIPELINE, left, parseCompareExpr()); continue }
-            val right = parseJump() ?: parseCompareExpr()
+            if (advance().kind == NIL_PIPELINE) { left = BinaryExpr(spanFrom(start), BinaryOp.NIL_PIPELINE, left, parseBitOrExpr()); continue }
+            val right = parseJump() ?: parseBitOrExpr()
             left = BinaryExpr(spanFrom(start), BinaryOp.NULL_COALESCE, left, right)
         }
         return left
@@ -2444,7 +2473,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     private fun parseCompareExpr(): Expr {
         val start = peek().span
-        val left = parseBitOrExpr()
+        val left = parseNullCoalesceExpr()
         val op = when {
             at(EQ) -> BinaryOp.EQ
             at(NEQ) -> BinaryOp.NEQ
@@ -2457,11 +2486,11 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             else -> return left
         }
         advance()
-        val right = parseBitOrExpr()
+        val right = if (op in MEMBERSHIP && at(LBRACE)) parseTheseValues() else parseNullCoalesceExpr()
         // `0 ≤ i < n`, as it is written on paper: say what to write, and read the rest so that one error is all there is.
         if (op in ORDER && (at(LT) || at(GT) || at(LEQ) || at(GEQ))) {
             val second = advance()
-            parseBitOrExpr()
+            parseNullCoalesceExpr()
             errors += ParseError.Idiom("chained-comparison", "a comparison is not chained: `a ≤ b < c` is written `a ≤ b ∧ b < c`, or `b ∈ [a, c[` when it says that b is in an interval", second.span)
         }
         return BinaryExpr(spanFrom(start), op, left, right)
@@ -2867,7 +2896,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             when (tokens[i].kind) {
                 // The last bracket of `[a, b[` closes, although it is written as an opening one.
                 LBRACKET -> if (tokens[i].rangeClose) { depth--; if (depth == 0) return false } else depth++
-                RBRACKET -> {
+                RBRACKET -> if (tokens[i].rangeOpen) depth++ else {
                     depth--
                     if (depth == 0) return false
                 }
@@ -2985,18 +3014,21 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         if (match(ELEM_OF) == null) match(IN)
 
         val iterable = parseIterable()
+        // A filter, as a `for` and a comprehension have: `∑ x ∈ xs if p(x): f(x)`.
+        val guard = if (match(IF) != null) parseExpr() else null
+        if (guard != null && !at(COLON) && !at(ARROW)) expect(COLON)
 
         return if (at(COLON)) {
             advance()
             val bodyExpr = parseExpr()
-            QuantifierExpr(spanFrom(start), op, binding, iterable, InlineQuantifierBody(spanFrom(start), bodyExpr))
+            QuantifierExpr(spanFrom(start), op, binding, iterable, InlineQuantifierBody(spanFrom(start), bodyExpr), guard)
         } else if (at(ARROW)) {
             advance()
             expectNewline()
             expectIndent("quantifier block")
             val stmts = parseStmtList()
             expectDedent()
-            QuantifierExpr(spanFrom(start), op, binding, iterable, BlockQuantifierBody(spanFrom(start), stmts))
+            QuantifierExpr(spanFrom(start), op, binding, iterable, BlockQuantifierBody(spanFrom(start), stmts), guard)
         } else {
             QuantifierExpr(spanFrom(start), op, binding, iterable, BareIterableBody(spanFrom(start), iterable))
         }

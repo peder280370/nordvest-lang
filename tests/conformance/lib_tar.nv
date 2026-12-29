@@ -34,11 +34,23 @@ fn main()
     println("{Tar.open("out.tar.gz") ?▷ _.names.length} {Tar.open("out.tar") ?▷ _.names.length} {Tar.open("nowhere.tar").isErr()}")
 
     println(tar.extractTo("unpacked"))
-    println("{readText("unpacked/readme.txt") ?? "?"}{isDir("unpacked/logs")} {exists("unpacked/latest")} {readText(joinPath("unpacked", long)) ?? "?"}")
+    println("{readText("unpacked/readme.txt") ?? "?"}{isDir("unpacked/logs")} {readText(joinPath("unpacked", long)) ?? "?"}")
+    // Each with the rights and the time the archive says, and the link as a link.
+    println("{modeOf("unpacked/bin/run.sh")} {modeOf("unpacked/readme.txt")} {modifiedAt("unpacked/readme.txt")} {modifiedAt("unpacked/logs")}")
+    println("{isLink("unpacked/latest")} {linkTarget("unpacked/latest")} {readText("unpacked/latest") == readText("unpacked/readme.txt")}")
+    println(tar.extractTo("unpacked"))                  // again, over what is there
     let evil = Tar()
     evil.addText("fine.txt", "fine")
     evil.addText("../outside.txt", "not fine")
     println("{evil.extractTo("unpacked")} {exists("unpacked/fine.txt")} {exists("outside.txt")}")
+    // A link may name nothing outside the directory, and no file is written through a link.
+    let leading = Tar()
+    leading.addLink("docs/out", "../../elsewhere")
+    println(leading.extractTo("unpacked"))
+    let through = Tar()
+    through.addText("latest/planted.txt", "planted")
+    println(through.extractTo("unpacked"))
+    println(exists("unpacked/planted.txt"))
 
     // What is not a tar, one cut short, and one with a header changed.
     println(Tar.read(Bytes.ofStr("this is not a tar archive. " * 40)).error() ?? "read")

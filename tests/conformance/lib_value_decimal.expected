@@ -1,0 +1,9 @@
+1 ada 12345678901234567890.123456789 0.10 1237940039285380274899124224
+2 bo 19.99 nil 0
+{"owner":"ada","balance":12345678901234567890.123456789,"limit":0.10,"serial":1237940039285380274899124224,"id":1}
+Ok(12345678901234567890.123456789)
+Ok("7.25 3 nil")
+'balance' is bool, where an exact number was expected
+'serial' is 2.5, which has a fraction, where a whole number was expected
+Ok("bo: 59.97 true 19.99 20.0 -19.99 true")
+Ok(true)

@@ -10,6 +10,7 @@ fn describe(v: Value) → str
         Bool(b): → if b then "yes" else "no"
         Int(n): → "the int {n}"
         Float(x): → "the float {x}"
+        Dec(d): → "the decimal {d}"
         Str(s): → "the text '{s}'"
         Date(text): → "the date {text}"
         List(items): → "{len(items)} items"

@@ -252,7 +252,7 @@ internal fun Elaborator.membership(left: Expr, right: Expr, span: SourceSpan): X
     // As where something is iterated, `[a, b]` after ∈ is the closed interval (ADR-012).
     val interval = when {
         r is RangeExpr -> r
-        r is ArrayLiteralExpr && r.elements.size == 2 && (lh == TInt || lh == TFloat || lh == TChar) -> RangeExpr(r.span, RangeKind.CLOSED, r.elements[0], r.elements[1])
+        r is ArrayLiteralExpr && !r.these && r.elements.size == 2 && (lh == TInt || lh == TFloat || lh == TChar) -> RangeExpr(r.span, RangeKind.CLOSED, r.elements[0], r.elements[1])
         else -> null
     }
     if (interval != null) {

@@ -1,0 +1,34 @@
+1413240
+Ok(1413240)
+true true
+Ok(1413240)
+true
+Ok(1413240) true true
+Err("the data expands to more than the limit of 100000 bytes") false
+Err("the data is not gzip")
+Err("what was expanded could not be written")
+Ok(6)
+Ok(["big.txt", "docs/", "docs/note.txt", "empty/", "latest", "run.sh"])
+Ok(3)
+true a note
+true
+493 1700000000 docs/note.txt a note
+
+Err("the files of the tar are more than the limit of 1000 bytes")
+Err("the data is not a tar")
+Ok(6)
+["big.txt", "docs/", "docs/note.txt", "empty/", "latest", "run.sh"]
+Ok("a note
+") true 1413240
+Ok(1413240)
+Err("big.txt is 1413240 bytes, more than the limit of 1000") false
+Ok(3)
+true a note
+true
+493 1700000000 docs/note.txt a note
+
+Ok(1)
+Err("the tar holds the link out to /tmp, which is outside pieces/sprung")
+Ok(1)
+Err("the zip holds the link out to /tmp, which is outside pieces/sprung")
+false

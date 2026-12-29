@@ -1,0 +1,36 @@
+// An exact number in a Value: a Decimal or a BigInt field of a type that derives Value, through a table, JSON and a template.
+
+import std.bignum
+import std.json
+import std.sql
+import std.sql.sqlite
+import std.template
+import std.value
+
+@derive(Value)
+class Account(pub owner: str, pub var balance: Decimal, pub limit: Decimal? = nil, pub serial: BigInt = BigInt.of(0))
+    pub var id: int? = nil
+
+fn accounts() → Mapped<Account>
+    → Mapped<Account>("account", a → a.toValue(), v → Account.fromValue(v))
+
+fn run() → Result<bool, SqlError>
+    let db = Database.open(Sqlite.memory())?
+    db.run("create table account (id integer primary key, owner text, balance text, \"limit\" text, serial text)")?
+    let table = Table<Account>(db, accounts())
+    let ada = table.insert(Account("ada", Decimal.parse("12345678901234567890.123456789")!, Decimal.parse("0.10")!, BigInt.of(2) ^ 90))?
+    let bo = table.insert(Account("bo", Decimal.parse("19.99")!))?
+    for a in table.all()?
+        println("{a.id} {a.owner} {a.balance} {a.limit} {a.serial}")
+    let v = ada.toValue()
+    println(v.toJson())
+    println(Account.fromValue(Json.read(v.toJson()) ?? Nil) ?▷ _.balance)
+    println(Account.fromValue(Json.read("\{\"owner\":\"x\",\"balance\":\"7.25\",\"serial\":3}") ?? Nil) ?▷ "{_.balance} {_.serial} {_.limit}")
+    println(Account.fromValue(Json.read("\{\"owner\":\"x\",\"balance\":true,\"serial\":3}") ?? Nil).error())
+    println(Account.fromValue(Json.read("\{\"owner\":\"x\",\"balance\":1,\"serial\":2.5}") ?? Nil).error())
+    let page = Template.parse(r"{{ a.owner }}: {{ a.balance * 3 }} {{ a.balance > 19 }} {{ (a.balance + 0.005).toFixed(2) }} {{ a.balance.toFixed(1) }} {{ -a.balance }} {{ a.balance == 19.99 }}")!
+    println(page.render(Map(["a": bo.toValue()])))
+    → Ok(true)
+
+fn main()
+    println(run())

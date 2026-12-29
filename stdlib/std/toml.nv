@@ -523,6 +523,8 @@ fn inlineOf(v: Value) → Result<str>
         Bool(b): → Ok("{b}")
         Int(n): → Ok("{n}")
         Float(x): → Ok(if x.isNaN() then "nan" else if x.isInfinite() then (if x < 0.0 then "-inf" else "inf") else "{x}")
+        // TOML has no exact number: it is written with its digits, which a reader takes as an integer or a float.
+        Dec(d): → Ok(d.toString())
         Str(s): → Ok(v.toJson())
         Date(text): → Ok(text)
         List(items):

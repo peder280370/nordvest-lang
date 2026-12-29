@@ -113,7 +113,20 @@ internal class Builtins(private val e: Elaborator) {
             XRt(sym, listOf(recv) + ps.mapIndexed { i, (ty, dflt) -> if (i < args.size) arg(i, ty) else dflt!! }, ret)
         }
         val text = TStr to null; val whole = TInt to null
-        s("length,len,count,size", "nv_str_len", TInt)
+        s("length,len,size", "nv_str_len", TInt)
+        // `count()` is the length, as of an array; with a condition, the characters it holds for; with a text or a character, how often it stands there.
+        m("count") {
+            if (none()) return@m rt("nv_str_len", TInt, recv)
+            if (args.size != 1) err("'count' takes a condition on a character, a text or a character, or nothing", span)
+            if (args[0].expr is nv.compiler.parser.LambdaExpr) return@m rt("nv_array_count_where", TInt, rt("nv_str_chars", TArray(TChar), recv), fn(0, listOf(TChar), TBool))
+            val x = arg(0)
+            when (x.ty.head()) {
+                TStr -> rt("nv_str_count", TInt, recv, x)
+                TChar -> rt("nv_str_count", TInt, recv, rt("nv_char_to_str", TStr, x))
+                is TFn -> rt("nv_array_count_where", TInt, rt("nv_str_chars", TArray(TChar), recv), coerce(x, TFn(listOf(TChar), TBool), span))
+                else -> err("'count' takes a condition on a character (`c → c.isDigit()`), a text or a character, and this is ${x.ty.zonk().show()}", span)
+            }
+        }
         s("byteLength", "nv_str_byte_len", TInt)
         s("isEmpty", "nv_str_is_empty", TBool)
         s("upper,toUpper,toUpperCase,uppercase,uppercased", "nv_str_to_upper", TStr)
@@ -136,7 +149,12 @@ internal class Builtins(private val e: Elaborator) {
         s("repeat", "nv_str_repeat", TStr, whole)
         s("reversed,reverse", "nv_str_reverse", TStr)
         s("slice,substring,substr", "nv_str_slice", TStr, whole, TInt to XInt(Long.MAX_VALUE))
-        s("toInt,parseInt", "nv_str_to_int", TNullable(TInt))
+        // `"ff".toInt(16)`: the digits of that radix, with or without the prefix that says it (`0x`, `0o`, `0b`).
+        m("toInt", "parseInt") {
+            if (none()) rt("nv_str_to_int", TNullable(TInt), recv)
+            else if (args.size == 1) rt("nv_str_to_int_radix", TNullable(TInt), recv, arg(0, TInt))
+            else err("'$name' takes 0 to 1 argument(s): the radix", span)
+        }
         s("toFloat,parseFloat", "nv_str_to_float", TNullable(TFloat))
         s("padLeft,padStart", "nv_str_pad_left", TStr, whole, TStr to XStr(" "))
         s("padRight,padEnd", "nv_str_pad_right", TStr, whole, TStr to XStr(" "))
@@ -160,6 +178,7 @@ internal class Builtins(private val e: Elaborator) {
         m("get") { rt("nv_array_at", TNullable(el), recv, arg(0, TInt)) }
         m("push", "append", "add") { rt("nv_array_push", TUnit, recv, word(copyIfStruct(arg(0, el)))) }
         m("pop", "removeLast") { unword(rt("nv_array_pop", TWord, recv), el) }
+        m("popLast") { rt("nv_array_pop_last", TNullable(el), recv) }
         m("insert") { rt("nv_array_insert", TUnit, recv, arg(0, TInt), word(arg(1, el))) }
         m("removeAt") { unword(rt("nv_array_remove_at", TWord, recv, arg(0, TInt)), el) }
         m("remove") { rt("nv_array_remove", TBool, recv, word(arg(0, el))) }
@@ -299,6 +318,7 @@ internal class Builtins(private val e: Elaborator) {
         }
         m("toHex", "hex") { rt("nv_format", TStr, recv, XSym("nv_desc_int"), XStr("x")) }
         m("toBinary") { rt("nv_format", TStr, recv, XSym("nv_desc_int"), XStr("b")) }
+        m("inRadix", "toRadix") { rt("nv_int_in_radix", TStr, recv, arg(0, TInt)) }
     } }
 
     private val float: Members = with(e) { Members {

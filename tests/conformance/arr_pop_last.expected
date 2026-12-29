@@ -1,0 +1,10 @@
+3 2 [1]
+1 nil -1 0
+cba
+3.0 4.0 1
+0.0
+pop from empty array (popLast() gives nil for one)
+the array was to hold something
+expected true
+nothing was to be left
+no panic

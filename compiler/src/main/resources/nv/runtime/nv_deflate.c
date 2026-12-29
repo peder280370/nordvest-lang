@@ -5,6 +5,10 @@
  * nv_deflate_expand reads a stream of blocks and nv_deflate_compress writes one. What is around
  * the stream (the headers and checksums of gzip, zlib and zip) is Nordvest, in archive.nv.
  * Work space is malloc's: it holds bytes and numbers, and no object.
+ *
+ * The two `_through` functions do the same a piece at a time, for what is larger than memory: they ask
+ * a closure for the next bytes when they need them and give another what they have made, so the
+ * state between two pieces is this file's own stack and nothing has to be put down and taken up.
  */
 #include "nv_runtime.h"
 #include <stdlib.h>
@@ -37,12 +41,45 @@ typedef struct {
     const unsigned char *in; int64_t n, at;
     uint64_t bits; int cnt;                     /* bits taken from the input and not yet used, the next one lowest */
     unsigned char *out; int64_t on, cap, limit;
+    /* A piece at a time: where the input comes from and the piece now read, which the stack keeps alive;
+       where the output goes, how much of it has gone, and how much of `out` from its start has gone already
+       and is kept only to be copied from. */
+    void *source; NvBytes *held;
+    void *sink; int64_t total, sent;
 } Reader;
 
-enum { BAD = -1, TOO_LARGE = -2, SHORT = -3 };
+enum { BAD = -1, TOO_LARGE = -2, SHORT = -3, REFUSED = -4 };
 
+typedef nv_word (*Give)(void *);
+typedef nv_word (*Take)(void *, nv_word);
+
+/* The next piece of the input that has a byte in it. False when there is none. */
+static int more(Reader *r) {
+    while (r->source) {
+        NvBytes *b = (NvBytes *)((Give)((NvClosure *)r->source)->fn)(r->source);
+        if (!b) { r->source = NULL; break; }
+        if (b->len == 0) continue;
+        r->held = b; r->in = b->data; r->n = b->len; r->at = 0;
+        return 1;
+    }
+    return 0;
+}
 static void fill(Reader *r) {
-    while (r->cnt <= 56 && r->at < r->n) { r->bits |= (uint64_t)r->in[r->at++] << r->cnt; r->cnt += 8; }
+    do {
+        while (r->cnt <= 56 && r->at < r->n) { r->bits |= (uint64_t)r->in[r->at++] << r->cnt; r->cnt += 8; }
+    } while (r->cnt <= 56 && more(r));
+}
+/* Give the sink what it has not had. Unless that is all there will be, the last WINDOW bytes stay, at the front. */
+static int pour(Reader *r, int all) {
+    if (r->on > r->sent) {
+        NvBytes *b = nv_bytes_from(r->out + r->sent, r->on - r->sent);
+        r->total += r->on - r->sent;
+        if (!((Take)((NvClosure *)r->sink)->fn)(r->sink, NV_W(b))) return REFUSED;
+    }
+    int64_t keep = all ? 0 : r->on < WINDOW ? r->on : WINDOW;
+    memmove(r->out, r->out + r->on - keep, (size_t)keep);
+    r->on = r->sent = keep;
+    return 0;
 }
 /* The next k bits as a number, or SHORT. k is at most 16. */
 static int take(Reader *r, int k) {
@@ -98,8 +135,9 @@ static int symbol(Reader *r, const Code *c) {
     return BAD;
 }
 static int grow(Reader *r, int64_t more) {
-    if (r->limit >= 0 && r->on + more > r->limit) return TOO_LARGE;
+    if (r->limit >= 0 && r->total + r->on - r->sent + more > r->limit) return TOO_LARGE;
     if (r->on + more <= r->cap) return 0;
+    if (r->sink) return pour(r, 0);                         /* its room is fixed, and enough once it is poured */
     int64_t cap = r->cap < 4096 ? 4096 : r->cap * 2;
     while (cap < r->on + more) cap *= 2;
     unsigned char *p = realloc(r->out, (size_t)cap);
@@ -116,9 +154,12 @@ static int stored(Reader *r) {
     int e = grow(r, len);
     if (e) return e;
     while (len > 0 && r->cnt > 0) { r->out[r->on++] = (unsigned char)take(r, 8); len--; }
-    if (len > r->n - r->at) return SHORT;
-    memcpy(r->out + r->on, r->in + r->at, (size_t)len);
-    r->on += len; r->at += len;
+    while (len > 0) {
+        if (r->at == r->n && !more(r)) return SHORT;
+        int64_t k = len < r->n - r->at ? len : r->n - r->at;
+        memcpy(r->out + r->on, r->in + r->at, (size_t)k);
+        r->on += k; r->at += k; len -= (int)k;
+    }
     return 0;
 }
 /* The symbols of a block: bytes, and copies of what was written so many bytes back. */
@@ -193,23 +234,49 @@ static int dynamic(Reader *r, Code *lit, Code *dist) {
 /* Expand the stream that begins at `start` of `in` onto the end of `out`, which grows by no more than
    `limit` bytes (below 0: by as many as there are). Gives how many bytes of `in` the stream was, or
    -1 for what is no stream, -2 for one that holds more than the limit, -3 for one that is cut short. */
-int64_t nv_deflate_expand(NvBytes *in, int64_t start, int64_t limit, NvBytes *out) {
-    if (start < 0 || start > in->len) return BAD;
-    Reader r = { in->data, in->len, start, 0, 0, NULL, 0, 0, limit };
+/* The blocks of a stream, to its last. */
+static int blocks(Reader *r) {
     Code *lit = room(2 * sizeof(Code)), *dist = lit + 1;
     int e = 0;
     for (int last = 0; !last && !e; ) {
-        last = take(&r, 1);
-        int kind = take(&r, 2);
+        last = take(r, 1);
+        int kind = take(r, 2);
         if (last < 0 || kind < 0) { e = SHORT; break; }
-        if (kind == 0) e = stored(&r);
-        else if (kind == 1) { fixed_codes(lit, dist); e = coded(&r, lit, dist); }
-        else if (kind == 2) { e = dynamic(&r, lit, dist); if (!e) e = coded(&r, lit, dist); }
+        if (kind == 0) e = stored(r);
+        else if (kind == 1) { fixed_codes(lit, dist); e = coded(r, lit, dist); }
+        else if (kind == 2) { e = dynamic(r, lit, dist); if (!e) e = coded(r, lit, dist); }
         else e = BAD;
     }
+    free(lit);
+    return e;
+}
+int64_t nv_deflate_expand(NvBytes *in, int64_t start, int64_t limit, NvBytes *out) {
+    if (start < 0 || start > in->len) return BAD;
+    Reader r = { in->data, in->len, start, 0, 0, NULL, 0, 0, limit };
+    int e = blocks(&r);
     if (!e) nv_bytes_add(out, r.out, r.on);
-    free(lit); free(r.out);
+    free(r.out);
     return e ? e : r.at - r.cnt / 8 - start;                /* whole bytes that were taken and not used are given back */
+}
+/* Expand a stream that comes a piece at a time: `source` is a closure that gives the next NvBytes, or null
+   when there is no more, and `sink` one that takes what was made, a piece at a time, and says whether to go
+   on. No more than `limit` bytes are made (below 0: as many as there are). Gives how many were made, or -1,
+   -2, -3 as nv_deflate_expand does, or -4 where the sink said to stop. What was asked of the source and is
+   after the stream (a checksum, the next file) is put onto `rest`. */
+int64_t nv_deflate_expand_through(void *source, void *sink, int64_t limit, NvBytes *rest) {
+    enum { ROOM = 8 * WINDOW };                             /* the window, a stored block, and then some */
+    Reader r;
+    memset(&r, 0, sizeof r);
+    r.limit = limit; r.source = source; r.sink = sink;
+    r.out = room(ROOM); r.cap = ROOM;
+    int e = blocks(&r);
+    if (!e) e = pour(&r, 1);
+    free(r.out);
+    if (e) return e;
+    r.bits >>= r.cnt & 7; r.cnt -= r.cnt & 7;
+    for (; r.cnt > 0; r.cnt -= 8, r.bits >>= 8) { unsigned char b = (unsigned char)r.bits; nv_bytes_add(rest, &b, 1); }
+    nv_bytes_add(rest, r.in + r.at, r.n - r.at);
+    return r.total;
 }
 
 /* ── compressing ────────────────────────────────────────────────────────── */
@@ -412,43 +479,83 @@ static int longest(Packer *p, int64_t i, int *back) {
 }
 static void note(Packer *p, int lit, int dist) { p->lit[p->count] = (uint16_t)lit; p->dist[p->count++] = (uint16_t)dist; }
 
-/* The bytes as a DEFLATE stream. level 0 only wraps them; from 1 to 9 more is searched for less. */
-NvBytes *nv_deflate_compress(NvBytes *in, int64_t level) {
+static void packer(Packer *p, int64_t level) {
     static const int DEPTH[10] = { 0, 4, 8, 16, 32, 64, 128, 256, 1024, 4096 };
     if (level < 0) level = 0;
     if (level > 9) level = 9;
-    Packer p;
-    memset(&p, 0, sizeof p);
-    p.in = in->data; p.n = in->len; p.depth = DEPTH[level]; p.lazy = level >= 4;
-    p.lit = room(SYMBOLS * sizeof(uint16_t)); p.dist = room(SYMBOLS * sizeof(uint16_t));
-    p.head = room(((size_t)1 << HASH_BITS) * sizeof(int64_t)); p.prev = room(WINDOW * sizeof(int64_t));
-    for (int i = 0; i < 1 << HASH_BITS; i++) p.head[i] = -1;
-    if (level == 0) as_it_is(&p.w, p.in, 0, p.n, 1);
-    else {
-        int64_t i = 0;
-        while (i < p.n) {
-            if (p.count > SYMBOLS - 300) block(&p, i, 0);
-            int back = 0, len = longest(&p, i, &back);
-            remember(&p, i);
-            /* a longer stretch that begins one byte on is worth this byte written as it is */
-            while (p.lazy && len >= 3 && len < 258 && i + 1 < p.n) {
-                int back2 = 0, len2 = longest(&p, i + 1, &back2);
-                if (len2 <= len) break;
-                note(&p, p.in[i], 0);
-                i++; remember(&p, i);
-                len = len2; back = back2;
-            }
-            if (len < 3) { note(&p, p.in[i], 0); i++; continue; }
-            note(&p, len, back);
-            for (int k = 1; k < len; k++) remember(&p, i + k);
-            i += len;
+    memset(p, 0, sizeof *p);
+    p->depth = DEPTH[level]; p->lazy = level >= 4;
+    p->lit = room(SYMBOLS * sizeof(uint16_t)); p->dist = room(SYMBOLS * sizeof(uint16_t));
+    p->head = room(((size_t)1 << HASH_BITS) * sizeof(int64_t)); p->prev = room(WINDOW * sizeof(int64_t));
+}
+static void unpacker(Packer *p) { free(p->w.o); free(p->lit); free(p->dist); free(p->head); free(p->prev); }
+
+/* Write n bytes as blocks, the last of them the last of the stream if `last` says so. Nothing before these
+   bytes is looked back to, so what is packed a piece at a time is each piece by itself. */
+static void pack(Packer *p, const unsigned char *in, int64_t n, int last) {
+    p->in = in; p->n = n; p->from = 0; p->count = 0;
+    for (int i = 0; i < 1 << HASH_BITS; i++) p->head[i] = -1;
+    if (p->depth == 0) { as_it_is(&p->w, in, 0, n, last); return; }
+    int64_t i = 0;
+    while (i < p->n) {
+        if (p->count > SYMBOLS - 300) block(p, i, 0);
+        int back = 0, len = longest(p, i, &back);
+        remember(p, i);
+        /* a longer stretch that begins one byte on is worth this byte written as it is */
+        while (p->lazy && len >= 3 && len < 258 && i + 1 < p->n) {
+            int back2 = 0, len2 = longest(p, i + 1, &back2);
+            if (len2 <= len) break;
+            note(p, p->in[i], 0);
+            i++; remember(p, i);
+            len = len2; back = back2;
         }
-        block(&p, p.n, 1);
+        if (len < 3) { note(p, p->in[i], 0); i++; continue; }
+        note(p, len, back);
+        for (int k = 1; k < len; k++) remember(p, i + k);
+        i += len;
     }
+    block(p, p->n, last);
+}
+
+/* The bytes as a DEFLATE stream. level 0 only wraps them; from 1 to 9 more is searched for less. */
+NvBytes *nv_deflate_compress(NvBytes *in, int64_t level) {
+    Packer p;
+    packer(&p, level);
+    pack(&p, in->data, in->len, 1);
     to_byte(&p.w);
     NvBytes *out = nv_bytes_from(p.w.o, p.w.n);
-    free(p.w.o); free(p.lit); free(p.dist); free(p.head); free(p.prev);
+    unpacker(&p);
     return out;
+}
+
+/* Compress what comes a piece at a time: `source` gives the next NvBytes or null, `sink` takes what was made
+   and says whether to go on. The pieces are gathered into stretches of a megabyte, each packed by itself (so
+   nothing is found that was seen more than a stretch ago, which costs little), and what each made is given
+   on at once. False where the sink said to stop. */
+bool nv_deflate_compress_through(void *source, void *sink, int64_t level) {
+    enum { STRETCH = 1 << 20 };
+    Packer p;
+    packer(&p, level);
+    unsigned char *gathered = room(STRETCH);
+    NvBytes *piece = NULL; int64_t at = 0;                  /* the piece being read, and how far into it */
+    bool ok = true;
+    for (int last = 0; !last && ok; ) {
+        int64_t n = 0;
+        while (n < STRETCH) {
+            if (!piece || at == piece->len) { piece = (NvBytes *)((Give)((NvClosure *)source)->fn)(source); at = 0; if (!piece) break; }
+            int64_t k = piece->len - at < STRETCH - n ? piece->len - at : STRETCH - n;
+            memcpy(gathered + n, piece->data + at, (size_t)k);
+            n += k; at += k;
+        }
+        last = piece == NULL;
+        pack(&p, gathered, n, last);
+        if (last) to_byte(&p.w);
+        if (p.w.n > 0) ok = ((Take)((NvClosure *)sink)->fn)(sink, NV_W(nv_bytes_from(p.w.o, p.w.n))) != 0;
+        p.w.n = 0;                                          /* the bits of an unfinished byte stay for the next */
+    }
+    free(gathered);
+    unpacker(&p);
+    return ok;
 }
 
 /* Adler-32, the checksum of zlib. */

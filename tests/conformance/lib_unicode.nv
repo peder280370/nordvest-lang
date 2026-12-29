@@ -1,0 +1,49 @@
+// std.unicode: texts that are the same though written differently, characters as a reader counts them,
+// what kind a character is, and comparing without case.
+
+import std.unicode
+
+fn codes(text: str) → str
+    → text.chars().map(c → c.toInt().toHex().upper()).join(" ")
+
+fn main()
+    println(Unicode.version())
+
+    // The same word, written with one code point for é and with two.
+    let short = "caf\u{E9}"
+    let long = "cafe\u{301}"
+    println("{short} {long} {short == long} {short.length} {long.length}")
+    println("{Unicode.equivalent(short, long)} {Unicode.nfc(long) == short} {Unicode.nfd(short) == long}")
+    println("{codes(Unicode.nfc(long))} | {codes(Unicode.nfd(short))}")
+    println("{Unicode.isNormalized(short)} {Unicode.isNormalized(long)} {Unicode.isNormalized(long, Form.NFD)}")
+    // Marks come into one order, and Korean syllables are made of their letters.
+    println("{codes(Unicode.nfd("a\u{302}\u{323}"))} | {codes(Unicode.nfc("a\u{302}\u{323}"))}")
+    println("{codes(Unicode.nfd("한글"))} | {Unicode.nfc(Unicode.nfd("한글")) == "한글"}")
+    // What only looks different: for searching, and not what was written.
+    println("{Unicode.nfkc("ﬁ ① ｘ² ㎏ Ⅷ")} | {Unicode.nfc("ﬁ ①") == "ﬁ ①"} | {codes(Unicode.nfkd("ǆ"))}")
+    println("{Unicode.normalize("Å", Form.NFD).length} {Unicode.normalize("Å", Form.NFKC) == "Å"} {Unicode.nfc("plain ascii")}")
+    // A map keyed by text from outside: normalise the key.
+    var seen: [str: int] = [:]
+    for word in [short, long, "tea"]
+        seen[Unicode.nfc(word)] = (seen[Unicode.nfc(word)] ?? 0) + 1
+    println(seen)
+
+    // Characters as a reader counts them.
+    let text = "e\u{301}🇳🇴👨‍👩‍👧‍👦👍🏽க்ஷ"
+    println("{text.length} {text.byteLength} {Unicode.graphemeCount(text)}")
+    println(Unicode.graphemes(text).map(g → g.length))
+    println("{Unicode.graphemes("a\r\nb").length} {Unicode.graphemes("각").length} {Unicode.graphemes("\u{1100}\u{1161}\u{11A8}").length} {Unicode.graphemes("")}")
+    println("{Unicode.first("née Åse", 3)}|{Unicode.first("🇳🇴🇩🇰🇸🇪", 2)}|{Unicode.first("ab", 9)}|{Unicode.first("ab", 0)}|")
+    println("{Unicode.reversed("noe\u{308}l")} {Unicode.reversed("🇳🇴!")}")
+
+    // What kind a character is.
+    println(['A', 'é', 'ǅ', '中', '\u{301}', '7', '٣', 'Ⅷ', '½', '_', '-', '(', '«', '!', '+', '€', '^', '©', ' ', '\n', '\u{200D}', '\u{E000}', '\u{378}'].map(c → Unicode.category(c)))
+    println("{Unicode.isLetter('ж')} {Unicode.isLetter('7')} {Unicode.isMark('\u{301}')} {Unicode.isNumber('½')} {Unicode.isDigit('½')} {Unicode.isDigit('٣')}")
+    println("{Unicode.isPunctuation('»')} {Unicode.isSymbol('∑')} {Unicode.isSeparator('\u{2003}')} {Unicode.isUpper('Σ')} {Unicode.isLower('σ')} {Unicode.isUpper('中')}")
+    println("{Unicode.combining('a')} {Unicode.combining('\u{301}')} {Unicode.combining('\u{323}')} {Unicode.combining('\u{94D}')}")
+    println("naïve café №5".chars().filter(c → Unicode.isLetter(c)).length)
+
+    // Without case.
+    println("{Unicode.fold("Straße")} {Unicode.fold("ΌΣΟΣ")} {Unicode.fold("ǅ")} {Unicode.fold("ﬃ")} {Unicode.fold("Ꮿ")}")
+    println("{Unicode.caseless("Straße", "STRASSE")} {Unicode.caseless("ΌΣΟΣ", "όσος")} {Unicode.caseless("É", "e\u{301}")} {Unicode.caseless("resume", "résumé")}")
+    println("{"STRASSE".lower() == "Straße".lower()} {Unicode.fold("İ") == "i"} {Unicode.fold("I") == "i"}")

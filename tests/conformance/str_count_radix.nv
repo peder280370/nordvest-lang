@@ -1,0 +1,30 @@
+// A number read and written in a radix, and what a string holds counted.
+
+import std.bytes
+
+fn main()
+    // toInt(radix): the digits of that radix, with or without the prefix that says it.
+    println("{"ff".toInt(16)} {"FF".toInt(16)} {"0xff".toInt(16)} {"-7f".toInt(16)} {"101".toInt(2)} {"0b101".toInt(2)}")
+    println("{"777".toInt(8)} {"0o777".toInt(8)} {"zz".toInt(36)} {"0b1".toInt(16)} {" 1f ".toInt(16)}")
+    println("{"g".toInt(16)} {"".toInt(16)} {"0x".toInt(16)} {"12".toInt(2)} {"8000000000000000".toInt(16)} {"7fffffffffffffff".toInt(16)}")
+    // Without a radix it is as a program writes a number.
+    println("{"255".toInt()} {"0xff".toInt()} {"0b11".toInt()} {"ff".toInt()} {"0o7".toInt()}")
+    // And back.
+    println("{255.inRadix(16)} {(-255).inRadix(16)} {5.inRadix(2)} {0.inRadix(7)} {1295.inRadix(36)}")
+    let lowest = -9223372036854775807 - 1
+    println("{lowest.inRadix(2).length} {lowest.inRadix(16).toInt(16) == lowest}")
+    println(∀ n ∈ [-300, 300]: ∀ r ∈ [2, 36]: n.inRadix(r).toInt(r) == n)
+
+    // count: the characters a condition holds for, or how often a text or a character stands there.
+    let text = "Bananas, 12 of them, and 3 more"
+    println("{text.count(c → c.isDigit())} {text.count("an")} {text.count('a')} {text.count()} {text.count("")}")
+    println("{text.count(vowel)} {"".count(c → true)} {"ææ".count('æ')}")
+
+    // One byte at the end of a Bytes is `append`.
+    let b = Bytes()
+    b.append(255)
+    b.append(0)
+    println(b.toHex())
+
+fn vowel(c: char) → bool
+    → c ∈ "aeiou".chars()

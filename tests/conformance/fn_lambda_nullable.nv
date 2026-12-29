@@ -1,0 +1,26 @@
+// A lambda where a function or nil is wanted takes its parameter types from the function type.
+
+type Chooser = (str) → bool
+
+class Filter
+    pub var chosen: Chooser? = nil
+    pub var scale: ((int) → int)? = nil
+
+    fn keeps(word: str) → bool
+        → chosen ?▷ _(word) ?? true
+
+fn chosenOf(words: [str], wanted: Chooser? = nil) → int
+    → words.count(w → wanted ?▷ _(w) ?? true)
+
+fn main()
+    let f = Filter()
+    println(f.keeps("anything"))
+    f.chosen = w → w.length > 3
+    println("{f.keeps("abc")} {f.keeps("abcd")}")
+    f.scale = n → n * 2
+    println(f.scale ?▷ _(21))
+    let later: Chooser? = w → w.startsWith("a")
+    println(later ?▷ _("abc"))
+    println("{chosenOf(["a", "bb", "ccc"])} {chosenOf(["a", "bb", "ccc"], w → w.length > 1)}")
+    f.chosen = nil
+    println(f.keeps(""))

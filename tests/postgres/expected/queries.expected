@@ -67,4 +67,8 @@ and after it: ["id", "name", "more", "last"]
 65536 values: BadQuery: a statement of this database binds at most 65535 values, and this one has 65536: write it as several statements
 a zero in text: Failed(22021): PostgreSQL keeps no text that has the character of number 0 in it: take it out, or keep bytes (bytea) (22021)
 2026-12-28T10:15:00Z 2026-12-28T10:15:00.5 infinity
+1 ada 12345678901234567890.123456789 0.10 1237940039285380274899124224
+2 bo 19.990000000 nil 0
+12345678901234567890.123456790
+12345678901234567910.113456790
 done

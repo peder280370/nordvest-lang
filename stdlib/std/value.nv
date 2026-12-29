@@ -20,6 +20,7 @@
  */
 module std.value
 
+import std.bignum
 import std.string
 
 /**
@@ -35,6 +36,8 @@ pub sealed class Value
     Bool(b: bool)
     Int(n: int)
     Float(x: float)
+    /** A number with a fraction, or beyond an int, that is exact: an amount of money, a `numeric` of a database. */
+    Dec(d: Decimal)
     Str(s: str)
     Date(text: str)
     List(items: [Value])
@@ -67,7 +70,7 @@ fn jsonNumber(x: float) → str
     → if x.isNaN() ∨ x.isInfinite() then "null" else "{x}"
 
 extend Value
-    /** Which kind of value this is: `nil`, `bool`, `int`, `float`, `str`, `date`, `list` or `map`. */
+    /** Which kind of value this is: `nil`, `bool`, `int`, `float`, `decimal`, `str`, `date`, `list` or `map`. */
     pub fn kind() → str
         example Int(3).kind() == "int"
         example Map([:]).kind() == "map"
@@ -76,6 +79,7 @@ extend Value
             Bool(b): → "bool"
             Int(n): → "int"
             Float(x): → "float"
+            Dec(d): → "decimal"
             Str(s): → "str"
             Date(text): → "date"
             List(items): → "list"
@@ -111,7 +115,7 @@ extend Value
             _: → nil
 
     /**
-     * The number of a `Float`, or of an `Int` as a float.
+     * The number of a `Float`, or of an `Int` or a `Dec` as the nearest float.
      *
      * nil: this is not a number.
      */
@@ -121,6 +125,22 @@ extend Value
         match self
             Float(x): → x
             Int(n): → n.toFloat()
+            Dec(d): → d.toFloat()
+            _: → nil
+
+    /**
+     * The number of a `Dec`, or of an `Int`, exactly.
+     *
+     * nil: this is neither. A `Float` is not one, since it is the nearest float to what was meant:
+     *   `Fields.toDecimal` takes it as it is written.
+     * aka: asNumeric, asBigDecimal
+     */
+    @since("0.2.0")
+    pub fn asDecimal() → Decimal?
+        example Int(7).asDecimal() == Decimal.of(7) ∧ Float(7.5).asDecimal() == nil
+        match self
+            Dec(d): → d
+            Int(n): → Decimal.of(n)
             _: → nil
 
     /**
@@ -327,6 +347,7 @@ fn jsonOf(v: Value, indent: int, line: str) → str
         Bool(b): → "{b}"
         Int(n): → "{n}"
         Float(x): → jsonNumber(x)
+        Dec(d): → d.toString()
         Str(s): → jsonQuoted(s)
         Date(text): → jsonQuoted(text)
         List(items):
@@ -433,6 +454,22 @@ pub class Fields
             → Str(n)
         → Nil
 
+    /** An exact number as a Value, a `Dec`; `Nil` for nil. */
+    @since("0.2.0")
+    pub static fn ofDecimal(x: Decimal?) → Value
+        example Fields.ofDecimal(Decimal.ofBig(BigInt.of(1999), 2)).toJson() == "19.99"
+        if let d = x
+            → Dec(d)
+        → Nil
+
+    /** A whole number of any size as a Value, a `Dec` without places; `Nil` for nil. */
+    @since("0.2.0")
+    pub static fn ofBigInt(x: BigInt?) → Value
+        example Fields.ofBigInt(BigInt.of(2) ^ 70).toJson() == "1180591620717411303424"
+        if let n = x
+            → Dec(Decimal.ofBig(n))
+        → Nil
+
     /** `Nil`: what a field that holds nil is written as. */
     @since("0.2.0")
     pub static fn none() → Value
@@ -502,6 +539,36 @@ pub class Fields
         if let x = v.asFloat()
             → Ok(x)
         → Err("'{what}' is {v.kind()}, where a number was expected")
+
+    /**
+     * The exact number a value holds: a `Dec`, an `Int`, a `Float` as it is written (0.1 is 0.1), or a
+     * `Str` that writes a number, which is how JSON often carries an amount.
+     *
+     * Err: the value is none of those.
+     */
+    @since("0.2.0")
+    pub static fn toDecimal(v: Value, what: str) → Result<Decimal, str>
+        example Fields.toDecimal(Str("19.99"), "price") == Ok(Decimal.ofBig(BigInt.of(1999), 2))
+        example Fields.toDecimal(Float(0.1), "rate").value() ?▷ _.toString() == "0.1"
+        example Fields.toDecimal(Str("a lot"), "price").isErr()
+        let found = match v
+            Float(x): Decimal.ofFloat(x)
+            Str(s): Decimal.parse(s)
+            _: v.asDecimal()
+        let d = found ?? → Err("'{what}' is {v.kind()}, where an exact number was expected")
+        → Ok(d)
+
+    /**
+     * The whole number of any size a value holds: a `Dec` or an `Int`, a `Float` that is whole, or a `Str` that writes one.
+     *
+     * Err: the value is none of those, or has a fraction.
+     */
+    @since("0.2.0")
+    pub static fn toBigInt(v: Value, what: str) → Result<BigInt, str>
+        example Fields.toBigInt(Str("12345678901234567890"), "n").value() ?▷ _.toString() == "12345678901234567890"
+        example Fields.toBigInt(Int(3), "n") == Ok(BigInt.of(3)) ∧ Fields.toBigInt(Float(2.5), "n").isErr()
+        let d = (Fields.toDecimal(v, what)?).normalized()
+        → if d.scale > 0 then Err("'{what}' is {d}, which has a fraction, where a whole number was expected") else Ok(d.whole())
 
     /**
      * The bool a value holds: a `Bool`, or the `Int` 0 or 1, which is how a database keeps one.

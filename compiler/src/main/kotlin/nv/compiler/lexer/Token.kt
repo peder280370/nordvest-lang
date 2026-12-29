@@ -12,12 +12,14 @@ package nv.compiler.lexer
  *                as-is in the raw text; the parser/evaluator resolves them).
  * @param span    Source location of this token.
  * @param rangeClose  True for a `[` that closes an interval, as in `[a, b[` and `]a, b[`.
+ * @param rangeOpen   True for a `]` that opens an interval, as in `]a, b]` and `]a, b[`.
  */
 data class Token(
     val kind: TokenKind,
     val text: String,
     val span: SourceSpan,
     val rangeClose: Boolean = false,
+    val rangeOpen: Boolean = false,
 ) {
     override fun toString(): String = "Token($kind, ${text.take(40).replace("\n", "\\n")}, ${span.start.line}:${span.start.col})"
 }

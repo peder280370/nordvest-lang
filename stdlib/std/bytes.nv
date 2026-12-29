@@ -138,6 +138,7 @@ pub class Bytes
      * Add one byte at the end.
      *
      * panics: value is outside [0, 255].
+     * aka: push, add, appendByte, writeByte, put
      */
     pub pure fn append(value: int)
         requires 0 ≤ value ∧ value ≤ 255

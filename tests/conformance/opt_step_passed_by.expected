@@ -1,0 +1,4 @@
+Ok(12) Ok(nil) Err("not a number: x")
+Ok(41) Ok(nil) Err("not a number: y0")
+Ok(7) Ok(nil) Err("not a number: z")
+3 -1 0

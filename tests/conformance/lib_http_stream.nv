@@ -1,0 +1,134 @@
+// std.http: bodies that are passed through a piece at a time, in both directions, and a part of a file.
+
+import std.bytes
+import std.fs
+import std.hash
+import std.http
+import std.io
+import std.net
+
+fn counted(n: int) → Sequence<Bytes>
+    for i in [0, n[
+        yield Bytes.ofStr("piece {i}\n")
+
+fn failing() → Sequence<Bytes>
+    yield Bytes.ofStr("begun\n")
+    let none: [int] = []
+    yield Bytes.ofStr("{none[3]}")
+
+fn handle(request: Request) → Response
+    match request.path
+        "/file": → Response.file("served/big.bin")
+        "/page": → Response.file("served/page.txt")
+        "/pieces": → Response.stream(counted(3), "text/plain")
+        "/measured": → Response.stream(counted(3), "text/plain", length: 24)
+        "/short": → Response.stream(counted(2), "text/plain", length: 24)
+        "/failing": → Response.stream(failing(), "text/plain")
+        "/upload":
+            if ¬request.streamed
+                → Response.text("held {request.body.byteLength}\n")
+            match request.saveTo("served/taken.bin", 300000)
+                Ok(n): → Response.text("took {n} {request.complete}\n")
+                Err(why): → Response.text(why + "\n", 413)
+        "/ignored": → Response.text("not read {request.streamed}\n")
+        _: → Response.error(404)
+
+/** One request written by hand, and all that comes back until the server closes. */
+fn raw(port: int, text: str) → str
+    let c = Connection.connect("127.0.0.1", port)!
+    defer c.close()
+    _ = c.write(text)
+    → (c.readAllText() ?? "?").replace("\r\n", "|")
+
+/** An answer without the header that says when. */
+fn undated(answer: str) → str
+    → [line for line in answer.split("|") if ¬line.startsWith("Date:") ∧ ¬line.startsWith("Last-Modified:")].join("|")
+
+fn main()
+    _ = mkdir("served")
+    // Three hundred thousand bytes whose every byte says where it is, so that a part of them can be told.
+    let big = Bytes()
+    for i in [0, 300000[
+        big.appendInt((i * 7 + i ÷ 251) % 256, 1)
+    _ = writeBytes("served/big.bin", big)
+    writeText("served/page.txt", "0123456789" * 200)
+    _ = setModified("served/page.txt", 1700000000)
+    let server = Server(compressed(handle))
+    server.streams = r → r.path == "/upload" ∨ r.path == "/ignored"
+    let port = server.start("127.0.0.1", 0)!
+    let base = "http://127.0.0.1:{port}"
+
+    // A file is passed through: the whole, and then into a file on this side.
+    let whole = Http.get(base + "/file")!
+    println("{whole.status} {whole.bytes.length} {whole.bytes == big} {whole.header("Accept-Ranges")} {whole.header("Content-Type")}")
+    let fetched = Http.download(base + "/file", "served/copy.bin")!
+    println("{fetched.status} {fetched.size} {readBytes("served/copy.bin")! == big} {fetched.body == ""}")
+    let missing = Http.download(base + "/nowhere", "served/none.bin")!
+    println("{missing.status} {missing.text.trim()} {exists("served/none.bin")}")
+
+    // A part of it.
+    let part = Http.get(base + "/file", headers: ["Range": "bytes=100000-100009"])!
+    println("{part.status} {part.header("Content-Range")} {part.bytes.toArray() == big.slice(100000, 100010).toArray()}")
+    let tail = Http.get(base + "/file", headers: ["Range": "bytes=-5"])!
+    println("{tail.status} {tail.header("Content-Range")} {tail.bytes.toArray() == big.slice(299995, 300000).toArray()}")
+    let rest = Http.get(base + "/file", headers: ["Range": "bytes=299990-"])!
+    println("{rest.status} {rest.header("Content-Range")} {rest.size}")
+    let beyond = Http.get(base + "/file", headers: ["Range": "bytes=300000-"])!
+    println("{beyond.status} {beyond.header("Content-Range")}")
+    let several = Http.get(base + "/file", headers: ["Range": "bytes=0-1,5-6"])!
+    println("{several.status} {several.size}")
+    // A part of a file that has changed since is the whole file; of one that has not, the part.
+    let stale = Http.get(base + "/page", headers: ["Range": "bytes=0-9", "If-Range": "Mon, 01 Jan 2001 00:00:00 GMT", "Accept-Encoding": "identity"])!
+    let fresh = Http.get(base + "/page", headers: ["Range": "bytes=0-9", "If-Range": "Tue, 14 Nov 2023 22:13:20 GMT", "Accept-Encoding": "identity"])!
+    println("{stale.status} {stale.size} {stale.header("Last-Modified")} {fresh.status} {fresh.text}")
+    println(undated(raw(port, "HEAD /file HTTP/1.1\r\nHost: x\r\nRange: bytes=0-99\r\nConnection: close\r\n\r\n")))
+    // A small file of text is compressed for one who takes that, whole; a part of it is not.
+    let packed = Http.get(base + "/page")!
+    println("{packed.status} {packed.text.length} {undated(raw(port, "GET /page HTTP/1.1\r\nHost: x\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n")).split("|").filter(l → l.startsWith("Content-Encoding") ∨ l.startsWith("Accept-Ranges"))}")
+
+    // Pieces made as they are sent: in chunks, with a length, and to a client of HTTP/1.0 until the end.
+    println(undated(raw(port, "GET /pieces HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")))
+    println(undated(raw(port, "GET /pieces HTTP/1.0\r\n\r\n")))
+    println(undated(raw(port, "GET /measured HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")))
+    println(Http.get(base + "/pieces")!.text.replace("\n", "/"))
+    // Two on one connection: the chunks end the first, so the second is answered.
+    println(undated(raw(port, "GET /pieces HTTP/1.1\r\nHost: x\r\n\r\nGET /measured HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")).split("|").filter(l → l.startsWith("HTTP")))
+    // Pieces that fall short of what was said, and ones that panic, end the connection, and the server lives.
+    println("{Http.get(base + "/short").isErr()} {Http.get(base + "/failing") ?▷ _.status}")
+
+    // A body sent from a file, read by the handler a piece at a time: larger than the server holds.
+    server.maxBody = 1000
+    let sent = Http.upload(base + "/upload", "served/big.bin", "application/octet-stream")!
+    println("{sent.status} {sent.text.trim()} {sha256Bytes(readBytes("served/taken.bin")!) == sha256Bytes(big)}")
+    // In chunks, and with a second request behind it on the connection.
+    println(undated(raw(port, "PUT /upload HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;x=y\r\n world\r\n0\r\nTrailer: t\r\n\r\nGET /measured HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")).split("|").filter(l → l.startsWith("HTTP") ∨ l.startsWith("took")))
+    println(readText("served/taken.bin"))
+    // One that breaks off is no file; one the handler does not read is read past.
+    println(undated(raw(port, "PUT /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\nab")).split("|").last())
+    let broken = Connection.connect("127.0.0.1", port)!
+    _ = broken.write("PUT /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\nonly this")
+    broken.finish()
+    println("{(broken.readAllText() ?? "?").split("\r\n")[0]} {exists("served/taken.bin")}")
+    broken.close()
+    println(undated(raw(port, "POST /ignored HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhelloGET /measured HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")).split("|").filter(l → l.startsWith("HTTP") ∨ l.startsWith("not")))
+    // Any other request has its body read first, and held to the limit.
+    println("{Http.post(base + "/other", "x" * 2000, "text/plain")!.status} {Http.post(base + "/nowhere", "x" * 10, "text/plain")!.status}")
+    // The files of a directory are passed through too: a part of one, and nothing for one who has it already.
+    let app = Router()
+    app.files("/static", "served")
+    let site = Server(app.handle)
+    let files = "http://127.0.0.1:{site.start("127.0.0.1", 0)!}/static/"
+    let some = Http.get(files + "page.txt", headers: ["Range": "bytes=5-14"])!
+    println("{some.status} {some.text} {some.header("Content-Range")}")
+    let mark = Http.get(files + "page.txt")!.header("ETag") ?? ""
+    let again = Http.get(files + "page.txt", headers: ["If-None-Match": mark])!
+    println("{again.status} {again.size} {mark.length > 4}")
+    println("{Http.get(files + "page.txt", headers: ["Range": "bytes=0-4", "If-Range": mark])!.status} {Http.get(files + "page.txt", headers: ["Range": "bytes=0-4", "If-Range": "\"other\""])!.status}")
+    println(Http.get(files + "big.bin")!.bytes == big)
+    site.stop()
+    site.wait()
+    server.stop()
+    server.wait()
+    for name in listDir("served")
+        _ = rm(joinPath("served", name))
+    println(rm("served"))

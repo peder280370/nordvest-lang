@@ -323,9 +323,9 @@ LambdaParam   <- <Ident> (<_> ':' <_> <Type>)?           # type annotation optio
 # Pipeline operator ▷ (ASCII |>)  — left-associative
 PipelineExpr  <- <ImpliesExpr> (<_> ('▷' / '|>') <_> <ImpliesExpr>)*
 
-# Looser than a comparison, tighter than `¬` and `∧`: `a ?? b`, and `a ?▷ f(_)`, which is f(a) or nil
+# Tighter than a comparison, looser than arithmetic: `a ?? b`, and `a ?▷ f(_)`, which is f(a) or nil
 # when a is nil. After `??` may stand a jump instead of a value.
-NilExpr       <- <CompareExpr> (<_> '??' <_> (<Jump> / <CompareExpr>) / <_> ('?▷' / '?|>') <_> <CompareExpr>)*
+NilExpr       <- <BitOrExpr> (<_> '??' <_> (<Jump> / <BitOrExpr>) / <_> ('?▷' / '?|>') <_> <BitOrExpr>)*
 Jump          <- ('→' / '->' / 'return') (<_> <Expr>)? / 'break' / 'continue' / 'throw' <_> <Expr>
 
 # Implication: right-associative, false only when the left holds and the right does not
@@ -342,7 +342,12 @@ NotExpr       <- ('¬' / '!') <_> <NotExpr>
                / <CompareExpr>
 
 # Comparison operators  — non-associative (a < b < c is a syntax error)
-CompareExpr   <- <BitOrExpr> (<_> ('==' / '≠' / '!=' / '<' / '>' / '≤' / '<=' / '≥' / '>=' / '∈' / 'in' / '∉' / '!in') <_> <BitOrExpr>)?
+CompareExpr   <- <NilExpr> (<_> ('==' / '≠' / '!=' / '<' / '>' / '≤' / '<=' / '≥' / '>=') <_> <NilExpr>)?
+               / <NilExpr> <_> ('∈' / 'in' / '∉' / '!in') <_> (<TheseValues> / <NilExpr>)
+
+# `x ∈ {a, b}`: exactly these values, after `∈`, `∉` and `in` only (a condition, a `for`, a quantifier,
+# a comprehension). `[a, b]` there is the interval from a to b.
+TheseValues   <- '{' <_> <Expr> (<_> ',' <_> <Expr>)* <_> '}'
 
 # Bitwise or  |  — left-associative
 # NOTE: the ASCII pipeline token |> uses maximal munch in the lexer; | is bitwise-OR
@@ -396,8 +401,11 @@ CallArg       <- <Ident> <_> ':' <_> <Expr>     # named argument
                / <Expr>                           # positional argument
 
 # Trailing lambda: { params → body }  — ONLY valid as the last call argument
-# NOTE: { } is used EXCLUSIVELY for trailing lambdas in Nordvest.
+# NOTE: { } is used for trailing lambdas, and after `∈` for the values that are meant (TheseValues).
 #       It does not delimit blocks anywhere else — blocks are indentation-delimited.
+#       A `{` whose line ends just after it, or after the `→` of its parameters, has the statements of the
+#       lambda on the lines below: from there to its `}` line ends and indentation count, whatever
+#       brackets are open around the call. The `}` ends the block wherever it stands.
 TrailingLambda <- '{' <_> (<LambdaParams> <_> ('→' / '->') <_>)? <TrailingLambdaBody> <_> '}'
 TrailingLambdaBody <- <Expr>
                     / <Newline> <INDENT> <Stmt>+ <DEDENT>
@@ -456,6 +464,7 @@ Binding       <- '(' <_> <Ident> (<_> ',' <_> <Ident>)+ <_> ')'   # tuple destru
 # 'par' after the collection evaluates the body across threads.
 # The inline ∀ form as a statement is a claim: it panics when it is false.
 QuantifierExpr <- <QuantOp> <_> <Binding> <_> ('∈' / 'in') <_> <Expr> (<_> ('par' / 'gpu'))?
+                  (<_> 'if' <_> <Expr>)?                                # only the elements for which it holds
                   <_> ':' <_> <Expr>                                    # inline form
                /  <QuantifierOp> <_> <Binding> <_> ('∈' / 'in') <_> <Expr> (<_> ('par' / 'gpu'))?
                   <_> ('→' / '->') <_> <Newline> <INDENT> <Stmt>+ <DEDENT>  # block form
@@ -708,7 +717,9 @@ FloatExp      <- ('e' / 'E') ('+' / '-')? [0-9]+
 
 # Character literal: 'a'  '\n'  '\u0041'
 CharLit       <- '\'' (<CharEscape> / (~'\'' .)) '\''
-CharEscape    <- '\\' ('n' / 't' / 'r' / '\\' / '\'' / '"' / '0' / 'u' <HexDigit> <HexDigit> <HexDigit> <HexDigit>)
+CharEscape    <- '\\' ('n' / 't' / 'r' / '\\' / '\'' / '"' / '0' / '{'
+               / 'u' <HexDigit> <HexDigit> <HexDigit> <HexDigit>
+               / 'u{' <HexDigit>+ '}')    # one to six digits; a code point up to 10FFFF that is no surrogate
 
 # String literals (double-quoted, with interpolation)
 # {expr} and {expr:format_spec} are interpolation regions parsed recursively

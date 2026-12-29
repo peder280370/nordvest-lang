@@ -1,0 +1,24 @@
+// `x ∈ {a, b}`: exactly these values, where `[a, b]` after `∈` is every number from a to b.
+
+fn bodied(status: int) → bool
+    → status ≥ 200 ∧ status ∉ {204, 304}
+
+fn main()
+    // The interval and the two values, side by side.
+    println("{250 ∈ [204, 304]} {250 ∈ {204, 304}} {304 ∈ {204, 304}} {250 ∉ {204, 304}}")
+    println("{bodied(200)} {bodied(204)} {bodied(250)} {bodied(304)}")
+    // Iterated, braces visit what is written and brackets what lies between.
+    for port in {80, 443}
+        print("{port} ")
+    println([i for i in [3, 6]])
+    println([p * 2 for p in {3, 6}])
+    println("{∑ p ∈ {80, 443}: p} {∑ p ∈ [1, 4]: p} {∀ p ∈ {80, 443}: p > 50} {∃ c ∈ {'x', 'y'}: c == 'y'}")
+    // Of any type and any number, names as well as literals, and in a string.
+    let a = "x"
+    let b = "y"
+    for s in {a, b}
+        print(s)
+    println(" {"y" ∈ {a, b}} {"z" ∈ {a, b}} {'q' ∈ {'q'}} {2.5 ∈ {1.5, 2.5, 3.5}} {7 in {1, 2, 3}} {7 !in {1, 2, 3}}")
+    let day = 6
+    println(if day ∈ {6, 7} then "weekend" else "weekday")
+    println([d for d in [1, 7] if d ∉ {6, 7}])

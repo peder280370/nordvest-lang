@@ -1,0 +1,29 @@
+// popLast: the last element taken off as a T?, where pop panics on an empty array.
+
+import std.test
+
+fn main()
+    var xs = [1, 2, 3]
+    println("{xs.popLast()} {xs.popLast() ?? 0} {xs}")
+    println("{xs.popLast()} {xs.popLast()} {xs.popLast() ?? -1} {xs.length}")
+    // What stops a loop is the value itself.
+    var words = ["a", "b", "c"]
+    var seen = ""
+    while true
+        seen += words.popLast() ?? break
+    println(seen)
+    // A number costs no box where it is taken apart at once, and a struct comes as its value.
+    var points = [P(1.0, 2.0), P(3.0, 4.0)]
+    if let p = points.popLast()
+        println("{p.x} {p.y} {points.length}")
+    var nothing: [P] = []
+    println(nothing.popLast() ?▷ _.x ?? 0.0)
+    println(panicMessage(() → nothing.pop()) ?? "no panic")
+
+    // A test says what it expected.
+    println(panicMessage(() → assertTrue(xs.isEmpty() ∧ false, "the array was to hold something")) ?? "no panic")
+    println(panicMessage(() → assertTrue(false)) ?? "no panic")
+    println(panicMessage(() → assertFalse(true, "nothing was to be left")) ?? "no panic")
+    println(panicMessage(() → assertTrue(true, "never said")) ?? "no panic")
+
+struct P(x: float, y: float)

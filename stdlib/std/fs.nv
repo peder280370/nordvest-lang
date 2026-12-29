@@ -56,6 +56,66 @@ import std.bytes
 @extern(fn: "nv_fs_list_dir")    pub fn listDir(path: str) → [str]
 /** Size in bytes, or -1 if unavailable. */
 @extern(fn: "nv_fs_size")        pub fn sizeOf(path: str) → int
+/**
+ * Set the rights of a file or a directory, as Unix has them: 0o644 is 420, and 0o755, a program, 493.
+ * True if they were set. On Windows only whether the owner may write is kept.
+ *
+ * aka: chmod, setPermissions
+ */
+@since("0.2.0")
+@extern(fn: "nv_fs_chmod")       pub fn setMode(path: str, mode: int) → bool
+/**
+ * Set when a file was last changed, in seconds since 1970. True if it was set.
+ *
+ * aka: touch, utime, setLastModified
+ */
+@since("0.2.0")
+@extern(fn: "nv_fs_set_mtime")   pub fn setModified(path: str, seconds: int) → bool
+/**
+ * Make a link at `path` that names `target`, which need not exist; a `target` that is not absolute is
+ * found from the directory the link is in. True if it was made: false where there is something at
+ * `path` already, and on Windows for a user who may not make links.
+ *
+ * aka: symlink, link, ln
+ */
+@since("0.2.0")
+@extern(fn: "nv_fs_symlink")     pub fn linkTo(target: str, path: str) → bool
+/**
+ * What a link names, as it was written when the link was made.
+ *
+ * nil: the path is no link, or does not exist.
+ * aka: readlink, readLink
+ */
+@since("0.2.0")
+@extern(fn: "nv_fs_readlink")    pub fn linkTarget(path: str) → str?
+/** True if the path itself is a link, whether or not what it names exists. `exists`, `isFile` and `isDir` follow a link and answer for what it leads to. */
+@since("0.2.0")
+@extern(fn: "nv_fs_is_link")     pub fn isLink(path: str) → bool
+
+@extern(fn: "nv_fs_mode")  fn _mode(path: str) → int
+@extern(fn: "nv_fs_mtime") fn _mtime(path: str) → int
+
+/**
+ * The rights of a file or a directory, as Unix has them: `(modeOf(p) ?? 0) & 73 ≠ 0` asks whether anyone may run it (73 is 0o111).
+ *
+ * nil: there is nothing at the path.
+ * aka: permissions, stat
+ */
+@since("0.2.0")
+pub fn modeOf(path: str) → int?
+    let mode = _mode(path)
+    → if mode < 0 then nil else mode
+
+/**
+ * When a file was last changed, in seconds since 1970.
+ *
+ * nil: there is nothing at the path.
+ * aka: mtime, lastModified
+ */
+@since("0.2.0")
+pub fn modifiedAt(path: str) → int?
+    let seconds = _mtime(path)
+    → if seconds == -9223372036854775807 - 1 then nil else seconds
 
 // The same bindings under private names: inside a class, a bare name means the method.
 @extern(fn: "nv_fs_exists") fn _exists(path: str) → bool

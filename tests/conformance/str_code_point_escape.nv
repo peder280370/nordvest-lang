@@ -1,0 +1,14 @@
+// A code point by its number, in a string and in a character: four digits, or one to six in braces.
+
+fn main()
+    println("caf\u00E9 \u{E9} \u{1F600} \u{48}\u{49}")
+    println("\u00e9" == "é" ∧ "\u{e9}" == "é" ∧ '\u00E9' == 'é' ∧ '\u{1F600}' == '😀')
+    // A mark that stands on the letter before it: two code points, one of them written by number.
+    let accented = "e\u{301}"
+    println("{accented} {accented.length} {accented.byteLength} {accented == "é"}")
+    println("\u{1F1F3}\u{1F1F4}".length)
+    // Beside an interpolation, and a brace that is one.
+    let n = 3
+    println("\u{2211} {n} \{\u0041}")
+    println('\u{10FFFF}'.toInt())
+    println(r"\u{41} stays as written in a raw string")

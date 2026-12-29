@@ -1,0 +1,19 @@
+// `??` and `?▷` bind tighter than a comparison and looser than arithmetic.
+
+fn half(n: int) → int?
+    → if n % 2 == 0 then n ÷ 2 else nil
+
+fn main()
+    let n: int? = 3
+    let none: int? = nil
+    println(n ?? 0 > 2)                      // (n ?? 0) > 2
+    println(none ?? 0 > 2 ∨ n ?? 0 == 3)
+    println(3 == none ?? 3)                  // 3 == (none ?? 3)
+    println(none ?? 1 + 1)                   // none ?? (1 + 1)
+    println(n ?▷ _ + 1 == 4)                 // (n ?▷ _ + 1) == 4
+    println(half(8) ?▷ half(_) == 2)
+    println(half(7) ?▷ half(_) == nil)
+    println(n ?▷ (_ > 2) ?? false)           // a step that compares is in brackets
+    println(none ?▷ _ * 2 ?? -1)
+    println(half(6) ?▷ _ * 2 ?? 0 ≥ 6 ∧ ¬(none ?? 0 > 0))
+    println(3 ▷ _ + 1 > 2)                   // ▷ binds loosest: its step is the whole of the rest

@@ -485,7 +485,7 @@ internal class LeanEmitter(
             BinaryOp.OR -> bin("∨", OR, prop(e.left), prop(e.right), 'r', prop = true)
             BinaryOp.IMPLIES -> bin("→", IMP, prop(e.left), prop(e.right), 'r', prop = true)
             BinaryOp.ELEM_OF, BinaryOp.NOT_ELEM_OF -> {
-                val r = (e.right as? RangeExpr) ?: (e.right as? ArrayLiteralExpr)?.takeIf { it.elements.size == 2 && ty(e.left) == TInt }?.let { RangeExpr(it.span, RangeKind.CLOSED, it.elements[0], it.elements[1]) }
+                val r = (e.right as? RangeExpr) ?: (e.right as? ArrayLiteralExpr)?.takeIf { !it.these && it.elements.size == 2 && ty(e.left) == TInt }?.let { RangeExpr(it.span, RangeKind.CLOSED, it.elements[0], it.elements[1]) }
                 val inside = if (r != null && ty(e.left) !is TArray) {
                     val x = ex(e.left)
                     val lo = if (r.kind == RangeKind.CLOSED || r.kind == RangeKind.HALF_OPEN_RIGHT) "≤" else "<"
@@ -545,7 +545,7 @@ internal class LeanEmitter(
     private fun interval(e: Expr?): RangeExpr? = when (e) {
         is RangeExpr -> e
         is ParenExpr -> interval(e.inner)
-        is ArrayLiteralExpr -> if (e.elements.size == 2 && ty(e.elements[0]) == TInt && ty(e) !is TArray) RangeExpr(e.span, RangeKind.CLOSED, e.elements[0], e.elements[1]) else null
+        is ArrayLiteralExpr -> if (!e.these && e.elements.size == 2 && ty(e.elements[0]) == TInt && ty(e) !is TArray) RangeExpr(e.span, RangeKind.CLOSED, e.elements[0], e.elements[1]) else null
         else -> null
     }
 
@@ -560,7 +560,9 @@ internal class LeanEmitter(
         else -> if (ty(e) is TArray) value(e) else no("only an array or an interval can be ranged over in Lean yet", e.span)
     }
 
-    private fun quantifier(e: QuantifierExpr): Out {
+    private fun quantifier(written: QuantifierExpr): Out {
+        val e = written.plain()
+        if (e.guard != null) no("a sum or a product with a filter has no model in Lean yet", e.span)
         val it = e.iterable ?: (e.body as? BareIterableBody)?.iterable ?: no("this quantifier has no model in Lean yet", e.span)
         val bodyExpr = (e.body as? InlineQuantifierBody)?.expr
         if (e.body is BlockQuantifierBody) no("a quantifier with a block has no model in Lean yet", e.span)

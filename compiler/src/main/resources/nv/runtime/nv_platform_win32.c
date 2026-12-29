@@ -181,6 +181,44 @@ int64_t nv_plat_file_size(const char *p) {
     wchar_t *w = wide(p); WIN32_FILE_ATTRIBUTE_DATA d; BOOL ok = GetFileAttributesExW(w, GetFileExInfoStandard, &d); free(w);
     return ok ? (int64_t)(((uint64_t)d.nFileSizeHigh << 32) | d.nFileSizeLow) : -1;
 }
+/* Windows keeps one right of the nine, whether a file may be written: the others are given as a file's usually are. */
+int64_t nv_plat_file_mode(const char *p) {
+    DWORD a = attrs(p);
+    if (a == INVALID_FILE_ATTRIBUTES) return -1;
+    if (a & FILE_ATTRIBUTE_DIRECTORY) return 0755;
+    return a & FILE_ATTRIBUTE_READONLY ? 0444 : 0644;
+}
+int  nv_plat_chmod(const char *p, int64_t mode) {
+    DWORD a = attrs(p);
+    if (a == INVALID_FILE_ATTRIBUTES) return -1;
+    a = mode & 0200 ? a & ~(DWORD)FILE_ATTRIBUTE_READONLY : a | FILE_ATTRIBUTE_READONLY;
+    wchar_t *w = wide(p); BOOL ok = SetFileAttributesW(w, a); free(w); return ok ? 0 : -1;
+}
+/* A time of the file system counts 100 ns from 1601; 11644473600 seconds lie between that and 1970. */
+int64_t nv_plat_file_mtime(const char *p) {
+    wchar_t *w = wide(p); WIN32_FILE_ATTRIBUTE_DATA d; BOOL ok = GetFileAttributesExW(w, GetFileExInfoStandard, &d); free(w);
+    if (!ok) return INT64_MIN;
+    uint64_t t = ((uint64_t)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
+    return (int64_t)(t / 10000000) - 11644473600LL;
+}
+int  nv_plat_set_mtime(const char *p, int64_t seconds) {
+    wchar_t *w = wide(p);
+    HANDLE h = CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    uint64_t t = (uint64_t)(seconds + 11644473600LL) * 10000000;
+    FILETIME ft; ft.dwLowDateTime = (DWORD)t; ft.dwHighDateTime = (DWORD)(t >> 32);
+    BOOL ok = SetFileTime(h, NULL, NULL, &ft); CloseHandle(h); return ok ? 0 : -1;
+}
+/* A link needs a right that an ordinary user has only in developer mode: without it this fails, and says so by -1. */
+int  nv_plat_symlink(const char *target, const char *link) {
+    wchar_t *wt = wide(target), *wl = wide(link);
+    DWORD flags = 0x2 /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */ | (nv_plat_is_dir(target) ? 0x1 /* a directory */ : 0);
+    BOOL ok = CreateSymbolicLinkW(wl, wt, flags); free(wt); free(wl); return ok ? 0 : -1;
+}
+/* What a link names is not read here. */
+char *nv_plat_readlink(const char *p) { (void)p; return NULL; }
+bool nv_plat_is_link(const char *p) { DWORD a = attrs(p); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT); }
 char *nv_plat_cwd(void) { wchar_t b[MAX_PATH]; return GetCurrentDirectoryW(MAX_PATH, b) ? narrow(b) : _strdup("."); }
 int  nv_plat_chdir(const char *p) { wchar_t *w = wide(p); BOOL ok = SetCurrentDirectoryW(w); free(w); return ok ? 0 : -1; }
 char nv_plat_path_sep(void) { return '\\'; }

@@ -38,8 +38,67 @@ class CompileErrorTest : NvCompilerTestBase() {
             println(cache)
     """)
 
-    @Test fun `importing a library module that has no implementation`() = rejects("std.unicode is not available yet", """
-        import std.unicode
+    @Test fun `main with parameters`() = rejects("`main` takes no parameters", """
+        fn main(args: [str])
+            println(args.length)
+    """)
+
+    @Test fun `break in a lambda has no loop around it`() = rejects("`break` has no loop around it", """
+        fn main()
+            for word in ["1", "x"]
+                println([word].map(w → w.toInt() ?? break))
+    """)
+
+    @Test fun `continue in the condition of a loop is not inside the loop`() = rejects("`continue` has no loop around it", """
+        fn main()
+            var i = 0
+            while i < ("3".toInt() ?? continue)
+                i += 1
+    """)
+
+    @Test fun `break in a loop inside a lambda's loop is accepted`() {
+        val out = runProgramOrSkip(compileOk("fn main()\n    var n = 0\n    for w in [\"1\", \"x\", \"3\"]\n        n += w.toInt() ?? continue\n        defer println(n)\n        if n > 3\n            break\n    println(n)\n"))
+        assertEquals("1\n4\n4", out)
+    }
+
+    @Test fun `a character by a number that is none`() {
+        for (bad in listOf("\\u{110000}", "\\u{D800}", "\\u{}", "\\u{1234567}", "\\u12"))
+            assertTrue(compileErrors("fn main()\n    println(\"a$bad\")\n").any { "one to six hexadecimal digits" in it }, bad)
+    }
+
+    @Test fun `a step of the passing pipe that leaves without reading the value`() = rejects("does not read the value that comes through", """
+        fn cost(text: str) → Result<int>
+            → Ok(text.length)
+
+        fn left(room: int?, text: str) → Result<int?>
+            → Ok(room ?▷ max(0, _ - cost(text)?))
+
+        fn main()
+            println(left(nil, "abc"))
+    """)
+
+    @Test fun `statements under a lambda inside the brackets`() = rejects("stands after the brackets, in braces", """
+        fn main()
+            var total = 0
+            [1, 2, 3].forEach(x →
+                let twice = x * 2
+                total += twice
+            )
+            println(total)
+    """)
+
+    @Test fun `an array repeated, and map on what may be missing, say what to write`() {
+        assertTrue(compileErrors("fn main()\n    println([0] * 3)\n").any { "[0 for i in [0, n[]" in it })
+        assertTrue(compileErrors("fn main()\n    println(\"4\".toInt().map(n → n + 1))\n").any { "x ?▷ f(_)" in it })
+    }
+
+    @Test fun `a filter on a sum of what has no zero`() = rejects("needs terms that are int or float", """
+        fn main()
+            println(∑ w ∈ ["a", "b"] if w ≠ "a": w)
+    """)
+
+    @Test fun `importing a library module that has no implementation`() = rejects("std.debug is not available yet", """
+        import std.debug
 
         fn main()
             println(1)

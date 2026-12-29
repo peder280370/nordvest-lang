@@ -10,6 +10,7 @@
  */
 module std.json
 
+import std.bignum
 import std.value
 import std.string
 
@@ -202,7 +203,11 @@ class ValueReader(source: str)
             n = n * 16 + (if c ≥ 'a' then c.toInt() - 'a'.toInt() + 10 else c.toInt() - '0'.toInt())
         → Ok(n)
 
-    /** A number: an `Int` if it is written without a fraction or an exponent and fits one, else a `Float`. */
+    /**
+     * A number: an `Int` if it is written without a fraction or an exponent and fits one, a `Float` if a
+     * float is the number as written, and else a `Dec`, which keeps every digit of what a float would
+     * only be near: a whole number that no int holds, an amount with more digits than a float has.
+     */
     fn number() → Result<Value>
         let from = s.at
         _ = s.take("-")
@@ -218,7 +223,17 @@ class ValueReader(source: str)
             → Err(no("digits were expected in the exponent"))
         let text = s.slice(from, s.at)
         let n = if fraction ∨ exponent then nil else text.toInt()
-        → if n ≠ nil then Ok(Int(n)) else Ok(Float(text.toFloat() ?? 0.0))
+        if let whole = n
+            → Ok(Int(whole))
+        let x = text.toFloat() ?? 0.0
+        // Fifteen digits a float always keeps; a power of ten beyond what one reaches is left to it as well.
+        if text.count(c → c.isDigit()) ≤ 15 ∨ x.isInfinite() ∨ (exponent ∧ x ≠ 0.0 ∧ (x.abs() > 1e300 ∨ x.abs() < 1e-300))
+            → Ok(Float(x))
+        let exact = Decimal.parse(text) ?? → Ok(Float(x))
+        → Ok(if Decimal.ofFloat(x) == exact then asFloat(x) else Dec(exact))
+
+fn asFloat(x: float) → Value
+    → Float(x)
 
 /** True if a text has none of the characters below a space, which JSON does not let a string hold as they are. */
 fn clean(text: str) → bool
@@ -391,7 +406,8 @@ pub class Json(pub raw: str)
      * Reads a JSON text straight into a `Value`, going through the text once: the way to read a large text, or one whose
      * shape is not known beforehand. An object is a `Map` that keeps the order of its names (of a name written twice,
      * the last counts), an array a `List`, `null` is `Nil`, and a number is an `Int` if it is written without a fraction
-     * or an exponent and fits one, and a `Float` otherwise.
+     * or an exponent and fits one, a `Float` if a float is the number as written, and else a `Dec` with every digit:
+     * a whole number beyond an int, an amount with more digits than a float keeps.
      *
      * Err: the text is not one well-formed JSON value; the message begins `json: line N, column M:`.
      * aka: loads, decode, parseValue, unmarshal, fromJson
@@ -399,7 +415,9 @@ pub class Json(pub raw: str)
     @since("0.2.0")
     pub static fn read(text: str) → Result<Value>
         example Json.read(r"""{"a": [1, 2.5, "x\ny", null, true], "b": {}}""")!.at("a.2") == Str("x\ny")
-        example Json.read("[1, 2, 18446744073709551616, -0, 1e2]") == Ok(List([Int(1), Int(2), Float(18446744073709551616.0), Int(0), Float(100.0)]))
+        example Json.read("[1, 2, 18446744073709551616, -0, 1e2]") == Ok(List([Int(1), Int(2), Dec(Decimal.ofBig(BigInt.of(2) ^ 64)), Int(0), Float(100.0)]))
+        example (Json.read("19.99").value() ?▷ _.kind()) == "float" ∧ (Json.read("1e999").value() ?▷ _.kind()) == "float"
+        example (Json.read("12345678901234567890.123456789").value() ?▷ _.toJson()) == "12345678901234567890.123456789"
         example Json.read(r""" "\u00e9\ud83d\ude00\/" """) == Ok(Str("é😀/"))
         example Json.read("[1, 2,]").error() == "json: line 1, column 7: a value was expected"
         example Json.read(r"""{"a" 1}""").error() == "json: line 1, column 6: `:` was expected after the name"

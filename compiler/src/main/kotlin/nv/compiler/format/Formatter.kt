@@ -912,9 +912,10 @@ class Formatter(private val asciiMode: Boolean = false) {
                 val name = arg.name?.let { "$it: " } ?: ""
                 "$name${formatExpr(arg.expr)}"
             }
-            val trailing = expr.trailingLambda?.let { " ${formatLambdaInline(it, trailing = true)}" } ?: ""
+            val trailing = expr.trailingLambda?.let { " ${formatTrailingLambda(it)}" } ?: ""
             val typeArgs = if (expr.typeArgs.isEmpty()) "" else expr.typeArgs.joinToString(", ", "<", ">") { formatType(it) }
-            "${callee}${typeArgs}(${args})${trailing}"
+            // A lambda that is the only argument stands without the empty brackets: `xs.map { x → x * 2 }`.
+            if (expr.trailingLambda != null && expr.args.isEmpty() && typeArgs.isEmpty()) "${callee}${trailing}" else "${callee}${typeArgs}(${args})${trailing}"
         }
         is IndexExpr -> {
             val indices = expr.indices.joinToString(", ") { idx ->
@@ -944,7 +945,7 @@ class Formatter(private val asciiMode: Boolean = false) {
             sb2.toString()
         }
 
-        is ArrayLiteralExpr -> "[${expr.elements.joinToString(", ") { formatExpr(it) }}]"
+        is ArrayLiteralExpr -> expr.elements.joinToString(", ") { formatExpr(it) }.let { if (expr.these) "{$it}" else "[$it]" }
         is MapLiteralExpr   -> "[${expr.entries.joinToString(", ") { "${formatExpr(it.key)}: ${formatExpr(it.value)}" }}]"
         is EmptyMapExpr     -> "[:]"
         is TupleLiteralExpr -> "(${expr.elements.joinToString(", ") { formatExpr(it) }})"
@@ -976,7 +977,7 @@ class Formatter(private val asciiMode: Boolean = false) {
                 QuantifierOp.PRODUCT -> sym(TokenKind.PRODUCT)
             }
             val bindPart = if (expr.binding != null && expr.iterable != null) {
-                " ${formatBinding(expr.binding)} ${sym(TokenKind.ELEM_OF)} ${formatExpr(expr.iterable)}:"
+                " ${formatBinding(expr.binding)} ${sym(TokenKind.ELEM_OF)} ${formatExpr(expr.iterable)}${expr.guard?.let { " if ${formatExpr(it)}" } ?: ""}:"
             } else ""
             val body = when (val b = expr.body) {
                 is InlineQuantifierBody -> " ${formatExpr(b.expr)}"
@@ -1003,6 +1004,29 @@ class Formatter(private val asciiMode: Boolean = false) {
             }
             "${expr.typeName}.build\n$lines"
         }
+    }
+
+    /**
+     * A lambda after the brackets of a call, in braces: on one line where its body is an expression, and
+     * with its statements on the lines below, indented under the line the brace is on, where it is a block.
+     */
+    private fun formatTrailingLambda(expr: LambdaExpr): String {
+        val head = formatLambdaInline(expr.copy(body = ExprLambdaBody(expr.span, NilExpr(expr.span))), trailing = true).removeSuffix("nil").trimEnd()
+        val params = if (expr.params.isEmpty()) "" else " $head"
+        val body = expr.body
+        if (body is ExprLambdaBody) return if (expr.params.isEmpty()) "{ ${formatExpr(body.expr)} }" else "{ ${head} ${formatExpr(body.expr)} }"
+        // The statements are written as any block is, and taken back out of what was written, so that they are part of this expression.
+        val mark = sb.length
+        val kept = trailing
+        trailing = null
+        indentLevel++
+        for (s in (body as BlockLambdaBody).stmts) formatStmt(s)
+        trailing?.let { sb.append(indent).append(it).append("\n"); trailing = null }
+        indentLevel--
+        trailing = kept
+        val lines = sb.substring(mark)
+        sb.setLength(mark)
+        return "{$params\n$lines$indent}"
     }
 
     private fun formatLambdaInline(expr: LambdaExpr, trailing: Boolean = false): String {

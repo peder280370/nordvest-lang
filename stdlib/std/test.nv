@@ -74,15 +74,15 @@ pub fn assertGt<T>(actual: T, limit: T)
     if !(actual > limit)
         fail("expected {actual} > {limit}")
 
-/** Fail the test unless the condition holds. */
-pub fn assertTrue(condition: bool)
+/** Fail the test unless the condition holds, with `message` where one is given, which says what was expected. */
+pub fn assertTrue(condition: bool, message: str = "")
     if !condition
-        fail("expected true")
+        fail(if message == "" then "expected true" else message)
 
-/** Fail the test if the condition holds. */
-pub fn assertFalse(condition: bool)
+/** Fail the test if the condition holds, with `message` where one is given. */
+pub fn assertFalse(condition: bool, message: str = "")
     if condition
-        fail("expected false")
+        fail(if message == "" then "expected false" else message)
 
 /** Equal within eps. */
 pub fn assertApprox(actual: float, expected: float, eps: float)

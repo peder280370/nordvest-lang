@@ -16,8 +16,14 @@ true true true
 Ok(7) Ok(7) true
 Ok(5)
 A tar made by Nordvest.
-true false found under a long name
+true found under a long name
+493 420 1700000000 1700000000
+true readme.txt true
+Ok(5)
 Err("the tar holds ../outside.txt, which would be written outside unpacked") false false
+Err("the tar holds the link docs/out to ../../elsewhere, which is outside unpacked")
+Err("unpacked/latest/planted.txt is not written: a link stands in its way, and would lead the file elsewhere")
+false
 the data is not a tar
 the tar is cut short
 the data is not a tar, or is damaged: the checksum of a header does not match

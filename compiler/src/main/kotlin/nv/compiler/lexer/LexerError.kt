@@ -65,7 +65,8 @@ sealed class LexerError(
         val char: Char,
         location: SourceLocation,
     ) : LexerError(
-        "Invalid escape sequence '\\${char.toPrintable()}'",
+        if (char == 'u') "Invalid escape sequence '\\u': a character by its number is `\\u{…}` with one to six hexadecimal digits, at most 10FFFF and no half of a surrogate pair (`\\u{E9}`, `\\u{1F600}`), or `\\u` with exactly four digits"
+        else "Invalid escape sequence '\\${char.toPrintable()}': the escapes are \\n \\t \\r \\0 \\\\ \\\" \\' \\{ and \\u{…}",
         location,
     )
 

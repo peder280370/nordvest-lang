@@ -56,6 +56,13 @@ int     nv_plat_mkdir(const char *path);            /* 0 on success */
 int     nv_plat_remove(const char *path);           /* file or empty directory */
 int     nv_plat_rename(const char *from, const char *to);
 int64_t nv_plat_file_size(const char *path);        /* -1 if unavailable */
+int64_t nv_plat_file_mode(const char *path);        /* the rights as Unix has them (0..07777), -1 if unavailable */
+int     nv_plat_chmod(const char *path, int64_t mode);   /* 0 on success */
+int64_t nv_plat_file_mtime(const char *path);       /* seconds since 1970, INT64_MIN if unavailable */
+int     nv_plat_set_mtime(const char *path, int64_t seconds);
+int     nv_plat_symlink(const char *target, const char *link);   /* a link at `link` that names `target` */
+char   *nv_plat_readlink(const char *path);         /* what a link names, malloc'd; NULL if it is none */
+bool    nv_plat_is_link(const char *path);          /* the path itself, not what it leads to */
 char   *nv_plat_cwd(void);                          /* malloc'd */
 int     nv_plat_chdir(const char *path);
 char  **nv_plat_list_dir(const char *path, int64_t *count);   /* malloc'd names, or NULL */

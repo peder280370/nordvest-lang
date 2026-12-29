@@ -37,6 +37,7 @@
  */
 module std.template
 
+import std.bignum
 import std.value
 import std.string
 import std.fs
@@ -63,7 +64,7 @@ sealed class Ex
 let DIGITS = "0123456789"
 
 /** The operators with two sides, those that bind loosest first. */
-let LEVELS: [[str]] = [["??", "▷"], ["∨"], ["∧"], ["==", "≠", "<", "≤", ">", "≥", "∈", "∉"], ["+", "-"], ["*", "/", "÷", "%"]]
+let LEVELS: [[str]] = [["▷"], ["∨"], ["∧"], ["==", "≠", "<", "≤", ">", "≥", "∈", "∉"], ["??"], ["+", "-"], ["*", "/", "÷", "%"]]
 
 /** How each operator may be written, a longer spelling before one that begins it. */
 let SPELLINGS: [(str, str)] = [
@@ -298,20 +299,35 @@ fn truthy(v: Value) → bool
         Bool(b): → b
         Int(n): → n ≠ 0
         Float(x): → x ≠ 0.0
+        Dec(d): → ¬d.isZero()
         Str(s): → s ≠ ""
         Date(text): → true
         List(items): → len(items) > 0
         Map(entries): → len(entries) > 0
 
 fn isNumber(v: Value) → bool
-    → v.kind() == "int" ∨ v.kind() == "float"
+    → v.kind() ∈ ["int", "float", "decimal"]
 
-/** Equal as values; an int and a float are equal when they are the same number. */
+/** Both as exact numbers, where one is a decimal and the other a decimal or an int: what is then computed loses nothing. */
+fn exact(a: Value, b: Value) → (Decimal, Decimal)?
+    if a.kind() ≠ "decimal" ∧ b.kind() ≠ "decimal"
+        → nil
+    let x = a.asDecimal() ?? → nil
+    let y = b.asDecimal() ?? → nil
+    → (x, y)
+
+/** Equal as values; two numbers are equal when they are the same number, whatever kind each is. */
 fn same(a: Value, b: Value) → bool
+    if let both = exact(a, b)
+        let (x, y) = both
+        → x == y
     → if isNumber(a) ∧ isNumber(b) then a.asFloat() == b.asFloat() else a == b
 
 /** -1, 0 or 1 as a stands before, with or after b: numbers by size, texts and dates by their characters. nil if the two cannot be put in order. */
 fn order(a: Value, b: Value) → int?
+    if let both = exact(a, b)
+        let (p, q) = both
+        → p.compare(q)
     if isNumber(a) ∧ isNumber(b)
         let x = a.asFloat() ?? 0.0
         let y = b.asFloat() ?? 0.0
@@ -339,6 +355,9 @@ fn whole(n: int) → Value
 
 fn real(x: float) → Value
     → Float(x)
+
+fn decimal(d: Decimal) → Value
+    → Dec(d)
 
 fn nothing() → Value
     → Nil
@@ -448,16 +467,23 @@ fn mapMethod(entries: [str: Value], name: str, args: [Value]) → Result<Value>
         "contains" | "has": → Ok(Bool(entries.contains(textArg(args, 0, name)?)))
         _: → anyMethod(Map(entries), name)
 
+/** The number of a `Dec`, and nil for any other value. */
+fn decimalOf(v: Value) → Decimal?
+    → if v.kind() == "decimal" then v.asDecimal() else nil
+
 fn numberMethod(v: Value, name: str, args: [Value]) → Result<Value>
     let x = v.asFloat() ?? 0.0
     match name
-        "abs": → Ok(if v.kind() == "int" then whole((v.asInt() ?? 0).abs()) else real(x.abs()))
+        "abs": → Ok(if v.kind() == "int" then whole((v.asInt() ?? 0).abs()) else if v.kind() == "decimal" then decimal((v.asDecimal() ?? Decimal.of(0)).abs()) else real(x.abs()))
         "round": → Ok(Int(x.round().toInt()))
         "floor": → Ok(Int(x.floor().toInt()))
         "ceil": → Ok(Int(x.ceil().toInt()))
         "toInt": → Ok(Int(x.toInt()))
         "toFloat": → Ok(Float(x))
-        "toFixed": → Ok(Str(x.toFixed(intArg(args, 0, name)?)))
+        // An exact number is rounded as it is written, a half away from zero: 2.345 is 2.35.
+        "toFixed":
+            let places = intArg(args, 0, name)?
+            → Ok(Str(decimalOf(v) ?▷ _.round(places, Rounding.HalfUp).toString() ?? x.toFixed(places)))
         _: → anyMethod(v, name)
 
 /** The names in scope while an expression is worked out: those bound by `for`, `let` and lambdas, over the data. */
@@ -571,6 +597,7 @@ class Evaluator(helpers: [str: ([Value]) → Value])
             Map(entries): → mapMethod(entries, name, given)
             Int(n): → numberMethod(v, name, given)
             Float(x): → numberMethod(v, name, given)
+            Dec(d): → numberMethod(v, name, given)
             _: → anyMethod(v, name)
 
     /** A method of a list that takes a function: the function is worked out for every element first. */
@@ -605,6 +632,7 @@ class Evaluator(helpers: [str: ([Value]) → Value])
         match v
             Int(n): → Ok(Int(-n))
             Float(x): → Ok(Float(-x))
+            Dec(d): → Ok(Dec(-d))
             _: throw "'-' needs a number, and this is {called(v)}"
 
     fn binary(op: str, l: Ex, r: Ex) → Result<Value>
@@ -635,6 +663,11 @@ class Evaluator(helpers: [str: ([Value]) → Value])
             → Ok(Str(a.text() + b.text()))
         if op == "+" ∧ a.kind() == "list" ∧ b.kind() == "list"
             → Ok(List((a.asList() ?? []) + (b.asList() ?? [])))
+        // Between a decimal and a decimal or an int, what `+`, `-` and `*` give is exact.
+        if let both = exact(a, b)
+            let (p, q) = both
+            if op ∈ ["+", "-", "*"]
+                → Ok(Dec(if op == "+" then p + q else if op == "-" then p - q else p * q))
         let x = a.asFloat() ?? throw "'{op}' needs numbers, and its left side is {called(a)}"
         let y = b.asFloat() ?? throw "'{op}' needs numbers, and its right side is {called(b)}"
         if op ∈ ["/", "÷", "%"] ∧ y == 0.0

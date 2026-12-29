@@ -33,6 +33,18 @@ import std.bytes
 pub fn crc32Bytes(bytes: Bytes) → int
     example crc32Bytes(Bytes.ofStr("123456789")) == 0xCBF43926
     → _crc32Bytes(bytes.kept())
+
+@extern(fn: "nv_hash_crc32_more") fn _crc32More(sum: int, bytes: any) → int
+/**
+ * The CRC-32 of what `sum` is the checksum of with more bytes after it, for what comes a piece at a time:
+ * begin with 0, the checksum of nothing.
+ *
+ * aka: crc32Update, runningCrc
+ */
+@since("0.2.0")
+pub fn crc32More(sum: int, bytes: Bytes) → int
+    example crc32More(crc32More(0, Bytes.ofStr("12345")), Bytes.ofStr("6789")) == 0xCBF43926
+    → _crc32More(sum, bytes.kept())
 /** SHA-256 as 64 hex digits. */
 @extern(fn: "nv_hash_sha256")  pub fn sha256(s: str) → str
     example sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

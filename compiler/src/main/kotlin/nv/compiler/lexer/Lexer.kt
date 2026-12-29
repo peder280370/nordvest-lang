@@ -69,6 +69,8 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
      * process the indentation of the next logical line before emitting it.
      */
     private var pendingIndent = false
+    /** True when the last token given was the end of a line or a change of indentation. */
+    private var atLineStart = true
 
     // ── Bracket depth ────────────────────────────────────────────────────────
 
@@ -90,7 +92,17 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
      * `]` for an interval opened on the left, as in `]a, b]`. Each entry counts the commas
      * seen directly inside it, which is how the closing `[` of `[a, b[` is recognised.
      */
-    private class Bracket(val kind: Char) { var commas = 0; var colons = 0 }
+    private class Bracket(val kind: Char) {
+        var commas = 0; var colons = 0
+        /**
+         * For a `{` whose line ends after `→` or after the brace itself, the body of a lambda on the lines
+         * below: how many brackets were open outside it, or -1 for any other bracket. Inside such a
+         * brace lines and their indentation count again, as in any block.
+         */
+        var outside = -1
+        /** How deep the indentation was when the block began, and whether the line of the brace was made a level of it. */
+        var floor = 0; var own = false
+    }
 
     /**
      * How many times `∈` or the word `in` stands directly inside the interpolation before the `:` at [colon].
@@ -136,6 +148,11 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
         if ((top.kind != '[' && top.kind != ']') || top.commas != 1 || !lastEndsExpression()) return false
         if (lastTokenKind == TokenKind.INT_LIT || lastTokenKind == TokenKind.FLOAT_LIT) return true
         if (filterFollows() || executorFollows()) return true
+        // `∃ j ∈ [0, n[: ¬(∃ m ∈ ]j, n[: …)`: what follows is the `:` of a quantifier, which begins no index
+        // (the empty map `[:]` aside), whatever brackets the rest of the line has.
+        var next = pos + 1
+        while (next < len && (src[next] == ' ' || src[next] == '\t')) next++
+        if (next < len && src[next] == ':' && !(next + 1 < len && src[next + 1] == ']')) return true
         var i = pos + 1
         var depth = 0
         var parens = 0
@@ -242,8 +259,8 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
         // Only track meaningful tokens; ignore whitespace surrogates NEWLINE/INDENT/DEDENT
         // so that `[\n  0, 3[` still treats the final `[` as a range closer.
         when (t.kind) {
-            TokenKind.NEWLINE, TokenKind.INDENT, TokenKind.DEDENT -> { /* don't update */ }
-            else -> { cBlockHeader = lastTokenKind == TokenKind.AT && t.kind == TokenKind.IDENT && (t.text == "c" || t.text == "cpp"); lastTokenKind = t.kind }
+            TokenKind.NEWLINE, TokenKind.INDENT, TokenKind.DEDENT -> { atLineStart = true }
+            else -> { atLineStart = false; cBlockHeader = lastTokenKind == TokenKind.AT && t.kind == TokenKind.IDENT && (t.text == "c" || t.text == "cpp"); lastTokenKind = t.kind }
         }
     }
 
@@ -407,10 +424,42 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
         return Token(TokenKind.C_SOURCE, lines.joinToString("\n") { if (it.isEmpty()) "" else it.substring(margin).trimEnd() }, span(start))
     }
 
+    /**
+     * At the end of a line: a `{` that the line ends just after, or after the `→` of its parameters, holds
+     * statements on the lines below (`xs.forEach { x →`). From here to its `}` the brackets around it do
+     * not join lines. The line the brace is on becomes a level of indentation where it is deeper than the
+     * block it stands in (an argument on a line of its own), so that the body is measured against it.
+     */
+    private fun blockBegins() {
+        val top = brackets.lastOrNull() ?: return
+        if (top.kind != '{' || top.outside >= 0 || modeStack.size != 1) return
+        if (lastTokenKind != TokenKind.ARROW && lastTokenKind != TokenKind.LBRACE) return
+        top.outside = bracketDepth - 1
+        bracketDepth = 0
+        var lineStart = pos
+        while (lineStart > 0 && src[lineStart - 1] != '\n') lineStart--
+        var spaces = 0
+        var i = lineStart
+        while (i < len && (src[i] == ' ' || src[i] == '\t')) { spaces += if (src[i] == ' ') 1 else 4; i++ }
+        if (spaces > indentStack.last()) { indentStack.addLast(spaces); top.own = true }
+        top.floor = indentStack.size
+    }
+
+    /** The `}` of a block: the lines of the block end here, whether or not the brace has a line to itself. */
+    private fun blockEnds(top: Bracket, at: SourceLocation) {
+        if (indentStack.size > top.floor) {
+            if (!atLineStart) pending.addLast(Token(TokenKind.NEWLINE, "\n", SourceSpan(at, at)))
+            while (indentStack.size > top.floor) { indentStack.removeLast(); pending.addLast(Token(TokenKind.DEDENT, "", SourceSpan(at, at))) }
+        }
+        if (top.own && indentStack.size > 1) indentStack.removeLast()
+        bracketDepth = top.outside + 1
+    }
+
     private fun lexNewline(): Token {
         val start = location()
         // A string ends on its line, so an interpolation still open here never closes.
         if (tolerant && modeStack.size > 1) { errors += LexerError.UnterminatedString(start); abandonString() }
+        blockBegins()
         if (bracketDepth > 0) openLines += start.line
         advanceNewline()
         if (cBlockHeader && bracketDepth == 0) {
@@ -479,6 +528,9 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
         if (hasMixed) problem(LexerError.MixedIndentation(location()))
 
         val current = indentStack.last()
+        // Inside the block of a lambda a line cannot end more than the block: what is further out waits for its `}`.
+        val block = brackets.lastOrNull()?.takeIf { it.outside >= 0 }
+        if (block != null && spaces < indentStack[block.floor - 1]) return emitDedentsToLevel(indentStack[block.floor - 1], location())
         return when {
             spaces > current -> {
                 indentStack.addLast(spaces)
@@ -644,6 +696,24 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
     // Character literals
     // ─────────────────────────────────────────────────────────────────────────
 
+    /**
+     * What follows `\u`: four hexadecimal digits, or one to six in braces (`\u00E9`, `\u{1F600}`), which is
+     * read past. Gives the code point, or null where it is not written so or is no character
+     * (beyond U+10FFFF, or half of a surrogate pair), and then reads past nothing.
+     */
+    private fun codePointEscape(): Int? {
+        val braced = pos < len && src[pos] == '{'
+        var end = if (braced) pos + 1 else pos
+        while (end < len && src[end].isHexDigit() && end - pos < (if (braced) 7 else 4)) end++
+        val digits = src.substring(if (braced) pos + 1 else pos, end)
+        if (braced && (end >= len || src[end] != '}')) return null
+        if (digits.isEmpty() || (!braced && digits.length != 4)) return null
+        val value = digits.toInt(16)
+        if (value > 0x10FFFF || value in 0xD800..0xDFFF) return null
+        repeat(end - pos + (if (braced) 1 else 0)) { advance() }
+        return value
+    }
+
     private fun lexCharLit(): Token {
         val start = location()
         val startPos = pos
@@ -658,16 +728,15 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
             val esc = src[pos]
             advance()
             if (esc == 'u') {
-                // \uXXXX — consume 4 hex digits
-                repeat(4) {
-                    if (pos >= len || !src[pos].isHexDigit()) return broken()
-                    advance()
-                }
+                if (codePointEscape() == null) return broken()
             } else if (esc !in "ntr\\'\"0") {
                 problem(LexerError.InvalidEscape(esc, location()))
             }
         } else {
-            advance() // consume the character
+            // One code point, which beyond U+FFFF is two units here.
+            val pair = src[pos].isHighSurrogate() && pos + 1 < len && src[pos + 1].isLowSurrogate()
+            advance()
+            if (pair) advance()
         }
         if (pos >= len || src[pos] != '\'') return broken()
         advance() // consume closing '\''
@@ -721,14 +790,13 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
                             if (pos >= len) { problem(LexerError.UnterminatedString(start)); break@loop }
                             val esc = src[pos]
                             if (tolerant && (esc == '\n' || esc == '\r')) continue@loop
-                            if (esc !in "ntr\\'\"0{") problem(LexerError.InvalidEscape(esc, location()))
+                            if (esc !in "ntr\\'\"0{u") problem(LexerError.InvalidEscape(esc, location()))
                             sb.append(src[pos])
                             advance()
                             if (esc == 'u') {
-                                repeat(4) {
-                                    if (pos >= len || !src[pos].isHexDigit()) { problem(LexerError.UnterminatedString(start)); return@repeat }
-                                    sb.append(src[pos]); advance()
-                                }
+                                val from = pos
+                                if (codePointEscape() == null) problem(LexerError.InvalidEscape('u', location()))
+                                sb.append(src, from, pos)
                             }
                         }
                         '\n', '\r' -> {
@@ -824,9 +892,10 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
                     (lastTokenKind == TokenKind.COMMA || lastTokenKind == TokenKind.LBRACKET || lastTokenKind == TokenKind.COLON)
                 // `[Task<int>]`: after the `>` of a generic type, `]` closes the bracket it is in.
                 val closesGeneric = top == '[' && (lastTokenKind == TokenKind.GT || lastTokenKind == TokenKind.RSHIFT)
-                if (lastEndsExpression() || closesList || closesGeneric) close() else open(']')
+                val rangeOpen = !(lastEndsExpression() || closesList || closesGeneric)
+                if (rangeOpen) open(']') else close()
                 advance()
-                Token(TokenKind.RBRACKET, "]", span(start))
+                Token(TokenKind.RBRACKET, "]", span(start), rangeOpen = rangeOpen)
             }
             '{' -> {
                 open('{')
@@ -837,9 +906,12 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
                 Token(TokenKind.LBRACE, "{", span(start))
             }
             '}' -> {
+                val top = brackets.lastOrNull()
+                if (top != null && top.kind == '{' && top.outside >= 0) blockEnds(top, start)
                 close()
                 advance()
-                Token(TokenKind.RBRACE, "}", span(start))
+                val brace = Token(TokenKind.RBRACE, "}", span(start))
+                if (pending.isEmpty()) brace else { pending.addLast(brace); pending.removeFirst() }
             }
 
             '.' -> { advance(); Token(TokenKind.DOT, ".", span(start)) }

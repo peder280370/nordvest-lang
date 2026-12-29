@@ -382,7 +382,11 @@ data class InlineIfExpr(
 ) : Expr()
 
 // Collections
-data class ArrayLiteralExpr(override val span: SourceSpan, val elements: List<Expr>) : Expr()
+/**
+ * `[a, b, c]`. With [these] it was written in braces after `∈` or `in`: `x ∈ {a, b}`, exactly those values,
+ * which two elements in square brackets there are not (they are the interval from the first to the last).
+ */
+data class ArrayLiteralExpr(override val span: SourceSpan, val elements: List<Expr>, val these: Boolean = false) : Expr()
 data class MapEntry(val key: Expr, val value: Expr, val span: SourceSpan)
 data class MapLiteralExpr(override val span: SourceSpan, val entries: List<MapEntry>) : Expr()
 data class EmptyMapExpr(override val span: SourceSpan) : Expr()
@@ -416,7 +420,21 @@ data class QuantifierExpr(
     val binding: Binding?,
     val iterable: Expr?,
     val body: QuantifierBody,
-) : Expr()
+    /** `∑ x ∈ xs if p(x): f(x)`: only the elements the condition holds for count. */
+    val guard: Expr? = null,
+) : Expr() {
+    /**
+     * A claim with its filter written into what is claimed: `∀ x ∈ xs if p: q` is `∀ x ∈ xs: p ⇒ q`, and
+     * `∃ x ∈ xs if p: q` is `∃ x ∈ xs: p ∧ q`. A sum or a product keeps its filter, since what a term
+     * that is left out counts as depends on its type.
+     */
+    fun plain(): QuantifierExpr {
+        val claimed = (body as? InlineQuantifierBody)?.expr
+        if (guard == null || claimed == null || op == QuantifierOp.SUM || op == QuantifierOp.PRODUCT) return this
+        val joined = BinaryExpr(span, if (op == QuantifierOp.FORALL) BinaryOp.IMPLIES else BinaryOp.AND, ParenExpr(guard.span, guard), ParenExpr(claimed.span, claimed))
+        return copy(guard = null, body = InlineQuantifierBody(body.span, joined))
+    }
+}
 
 // Match
 sealed class MatchArmBody : Node()

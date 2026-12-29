@@ -348,24 +348,42 @@ NvStr *nv_str_pad_left(NvStr *s, int64_t w, NvStr *f)  { return pad(s, w, f, tru
 NvStr *nv_str_pad_right(NvStr *s, int64_t w, NvStr *f) { return pad(s, w, f, false); }
 
 /* nil for what is no integer, and for one that an int cannot hold: never the nearest one that it can. */
-NvBox *nv_str_to_int(NvStr *s) {
+/* The whole number a text is, or null. `radix` 0 is as a program writes one: ten, or what `0x` and `0b`
+   say. Any other radix takes its own digits (letters of either case from ten up), and in front of them
+   the prefix that says that radix (`0x`, `0o`, `0b`) or none. */
+static NvBox *whole_number(NvStr *s, int64_t radix) {
     NvStr *t = nv_str_trim(s);
     if (!t->len) return NULL;
     const char *p = t->data;
     int neg = *p == '-';
     const char *digits = (*p == '-' || *p == '+') ? p + 1 : p;
-    int base = 10;
-    if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) { base = 16; digits += 2; }
-    else if (digits[0] == '0' && (digits[1] == 'b' || digits[1] == 'B')) { base = 2; digits += 2; }
+    int base = radix ? (int)radix : 10;
+    int said = digits[0] != '0' ? 0 : (digits[1] | 32) == 'x' ? 16 : (digits[1] | 32) == 'b' ? 2 : (digits[1] | 32) == 'o' ? 8 : 0;
+    /* `0b1` in radix 16 is three digits and no prefix; "0x" and "0o" are no digits of any radix. */
+    if (said && (radix ? said == base && digits[2] : said != 8)) { base = said; digits += 2; }
     uint64_t v = 0, top = neg ? (uint64_t)1 << 63 : ((uint64_t)1 << 63) - 1;
     const char *q = digits;
     for (; *q; q++) {
-        int d = *q >= '0' && *q <= '9' ? *q - '0' : *q >= 'a' && *q <= 'f' ? *q - 'a' + 10 : *q >= 'A' && *q <= 'F' ? *q - 'A' + 10 : 99;
+        int d = *q >= '0' && *q <= '9' ? *q - '0' : *q >= 'a' && *q <= 'z' ? *q - 'a' + 10 : *q >= 'A' && *q <= 'Z' ? *q - 'A' + 10 : 99;
         if (d >= base || v > (top - (uint64_t)d) / (uint64_t)base) return NULL;
         v = v * (uint64_t)base + (uint64_t)d;
     }
     if (q == digits) return NULL;
     return nv_box(neg ? (int64_t)(0 - v) : (int64_t)v, &nv_desc_int);
+}
+NvBox *nv_str_to_int(NvStr *s) { return whole_number(s, 0); }
+NvBox *nv_str_to_int_radix(NvStr *s, int64_t radix) {
+    if (radix < 2 || radix > 36) nv_panic_c("toInt: a radix is from 2 to 36");
+    return whole_number(s, radix);
+}
+/* A whole number in a radix, in lower case, with `-` in front of a negative one. */
+NvStr *nv_int_in_radix(int64_t n, int64_t radix) {
+    if (radix < 2 || radix > 36) nv_panic_c("inRadix: a radix is from 2 to 36");
+    char buf[66]; int at = 66;
+    uint64_t v = n < 0 ? 0 - (uint64_t)n : (uint64_t)n;
+    do { buf[--at] = "0123456789abcdefghijklmnopqrstuvwxyz"[v % (uint64_t)radix]; v /= (uint64_t)radix; } while (v);
+    if (n < 0) buf[--at] = '-';
+    return nv_str_new(buf + at, 66 - at);
 }
 NvBox *nv_str_to_float(NvStr *s) {
     NvStr *t = nv_str_trim(s);
@@ -400,6 +418,8 @@ typedef nv_word (*Fn2)(void *, nv_word, nv_word);
 
 void *nv_array_first(NvArray *a) { return a->len ? nv_some(a->data[0], a->elem) : NULL; }
 void *nv_array_last(NvArray *a)  { return a->len ? nv_some(a->data[a->len - 1], a->elem) : NULL; }
+/* The last element taken off, or nil for an array that has none: `popLast`, beside `pop`, which panics. */
+void *nv_array_pop_last(NvArray *a) { if (!a->len) return NULL; nv_word v = nv_array_pop(a); return nv_some(v, a->elem); }
 void *nv_array_at(NvArray *a, int64_t i) { return i >= 0 && i < a->len ? nv_some(a->data[i], a->elem) : NULL; }
 bool nv_array_remove(NvArray *a, nv_word v) { int64_t i = nv_array_index_of(a, v); if (i < 0) return false; nv_array_remove_at(a, i); return true; }
 

@@ -12,16 +12,13 @@ An error or deficiency that is found and not fixed at once is written here, with
 
 ## The library, second tier
 
-Two modules are planned and not written. Importing one is the compile error `unknown-module`, which says the module is planned (`PLANNED_MODULES` in `Elaborator.kt`). Each is designed when its turn comes, as classes in the style of the existing library, with doc comments, contracts and a conformance program. Of the tier, `encoding`, `bytes`, `csv`, `stats`, `url` and `http` are written in Nordvest alone, `crypto` came with compiled packages, `net` (TCP) is the first over the platform layer, and `sql` is written with SQLite under it ([ADR-014](decisions/ADR-014-sql.md)).
+One module is planned and not written. Importing one is the compile error `unknown-module`, which says the module is planned (`PLANNED_MODULES` in `Elaborator.kt`). Each is designed when its turn comes, as classes in the style of the existing library, with doc comments, contracts and a conformance program. Of the tier, `encoding`, `bytes`, `csv`, `stats`, `url` and `http` are written in Nordvest alone, `crypto` came with compiled packages, `net` (TCP) is the first over the platform layer, and `sql` is written with SQLite under it ([ADR-014](decisions/ADR-014-sql.md)).
 
 | Needs | Module | Covers |
 |---|---|---|
-| Runtime C (portable, no system headers) | `unicode` | Normalisation, graphemes, categories, case folding; needs the Unicode tables ([ADR-002](decisions/ADR-002-unicode-policy.md) sets the policy) |
 | A decision first | `debug` | Most of what was meant exists elsewhere: panic traces, `nv debug`, `NV_GC_STATS`, `assert`, `std.test`. Decide what is left (timers, heap statistics from inside a program) and whether it is a module at all. |
 
-The linker leaves out the runtime functions a program does not reach, so tables of the size `unicode` needs cost only the programs that use them, as the codecs of `archive` do.
-
-`bignum`, `archive` and `signal` are written ([Status](status.md)). Left of them: `&`, `|` and `⊕` on a `BigInt`; an archive read and written a piece at a time, where today it is in memory whole, which waits for the same `Sequence<Bytes>` as a body in `std.http`; rights and links set by `extractTo`, which need `chmod` and `symlink` in `std.fs`; and `std.signal` on Windows, which is written and has never been compiled.
+`bignum`, `archive`, `signal` and `unicode` are written ([Status](status.md)). Left of them: `std.signal`, and the rights, times and links of `std.fs`, on Windows, which are written and have never been compiled; in `unicode`, the breaking of text into words and sentences, collation, and case mapping by language (`toUpper` of a Turkish `i`), with a new version of the tables when the consortium publishes one (`tests/unicode/run.sh --tables`).
 
 ### A web application
 
@@ -35,15 +32,14 @@ TLS is there ([ADR-013](decisions/ADR-013-tls.md)). Left of it: sessions taken u
 
 And in `std.http` itself:
 
-- A body larger than memory: a request and a response are held whole today (`maxBody` is the limit), where a `Sequence<Bytes>` on both sides would pass a file through. With it, a `Range` request on a file.
 - A JSON body bound to an object: `@derive(Value)` gives a type `fromValue`, so `T.fromValue(req.json()?)` does it today; `Request` has no method that says it in one.
-- The client opens a connection for each request; one kept open between requests is not there. Neither are `ETag` and `If-Modified-Since` for files, WebSocket, and HTTP/2.
+- The client opens a connection for each request; one kept open between requests is not there. Neither are several ranges of a file in one answer, `multipart/form-data` read a piece at a time, WebSocket, and HTTP/2.
 
 `sql` is written: `std.sql`, `std.sql.sqlite` and `std.sql.postgres` ([ADR-014](decisions/ADR-014-sql.md), [Status](status.md)). Left of it:
 
 - **One more driver.** ODBC, as a package outside the library, since it needs a driver manager and a driver on the machine that runs the program: it reaches every other database. It implements the three interfaces of `std.sql` and says how a place is written and how a key is asked for, as the two that are there do.
 - **Declined: JDBC drivers through a binding to Java.** A JVM in the process means a JDK wherever the program runs, a dynamic `libjvm`, and two collectors that do not see each other's references. A JVM beside the program, holding the connection and spoken to over a pipe, stays possible as a package.
-- An exact number in a `Value`, so that a `Mapped` type may have a `Decimal` field (`row.decimal` reads one today, [Status](status.md)); SQL checked against the schema when the program is compiled; a search of text (FTS5 is compiled in, and nothing of the library names it).
+- SQL checked against the schema when the program is compiled; a search of text (FTS5 is compiled in, and nothing of the library names it).
 
 A module is finished when its name moves from `PLANNED_MODULES` to `STD_MODULES`, `nv doc --check --std <module>` is clean, and [Status](status.md) has its row.
 
@@ -51,7 +47,6 @@ Also for the library:
 
 - `example` clauses for the modules that touch files, the clock, processes and chance (`fs`, `io`, `process`, `rand`, `log`, `concurrent`), which need a place to work in.
 - `std.csv` reading a file row by row, over the sequences of `std.io`.
-- A form of `pop()` that gives `T?`; a message on `assertTrue`.
 - `@config` and `@env` are to move from the compiler into a module `std.config`. That waits for a mechanism (see [Open questions](#open-questions)).
 - `std.net`: UDP, sockets of the file system (Unix domain), and a time limit on looking up a name, which today takes as long as the system's resolver does.
 - Not on the list, and mentioned in the first design of the language: `uuid`, and bindings to the Win32 and POSIX interfaces as modules.
@@ -121,8 +116,7 @@ Decisions not yet made. A new construct or built-in is proposed and agreed befor
 
 - **Compile-time evaluation.** `@builder`, `@lazy`, `@config`, `@env` and `@derive(Value)` are library features built into the compiler (the last writes Nordvest source from the fields, `parser/DeriveValue.kt`, which is one shape such a mechanism could take). The candidate mechanism is evaluation at compile time, as in Zig's `comptime`: reimplement `@derive` on it, then move the others out or drop them. `Settings` in `std.toml` now does what `@config` and `@env` were for (defaults, a file, the environment, the command line) with no mechanism at all, so those two may simply go.
 - **Sealed classes.** Writing the library's `Value` and `Node` met three limits: a sealed class takes no methods in its body (they go in `extend`), an `extend` takes no `static fn`, and a variant is not taken for its sealed class where two values meet (`if c then A() else B()`, `x ?? A()`, `[A(), B()]`). Each is a candidate change to the language.
-- **Small forms.** A character by its number in a string (`\u{E9}`); whether `a?.b().c()` should stop at the first nil as in Swift, where today each call needs its own `?.`.
-- **Methods the library's writers reached for and did not find:** `map` on a `Result` (today `r.value() ?▷ f(_)`), and a number read in a radix (`"ff".toInt(16)`; `toInt` reads `0x…` and `0b…` only). A nested interval inside the brackets that follow an interval (`∃ j ∈ [0, n[: ¬(∃ m ∈ ]j, n[: …)`) does not lex.
+- **Small forms.** Whether `a?.b().c()` should stop at the first nil as in Swift, where today each call needs its own `?.`.
 - **Mathematical depth.** Candidates that fit the language's identity: set-builder comprehensions, a matrix type with shape checking, units of measure on `@newtype`, chained comparisons (`0 ≤ i < n`).
 - **The constant `e`.** Whether to drop the bare constant for `math.e`; today a variable, field or global of that name hides it.
 - **Ranges.** Whether `0..<n` would read better than `[0, n[`. `a..b` is declined ([ADR-012](decisions/ADR-012-language-choices.md)).

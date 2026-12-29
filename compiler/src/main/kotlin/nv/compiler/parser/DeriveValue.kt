@@ -33,7 +33,8 @@ object DeriveValue {
 
     private class Refused(val why: String, val span: SourceSpan) : Exception()
 
-    private val SCALARS = mapOf("int" to "Int", "float" to "Float", "bool" to "Bool", "str" to "Str")
+    /** The types `Fields` of std.value writes and reads itself; `Decimal` and `BigInt` are those of std.bignum, which cannot say `toValue` themselves, since std.value is over them. */
+    private val SCALARS = mapOf("int" to "Int", "float" to "Float", "bool" to "Bool", "str" to "Str", "Decimal" to "Decimal", "BigInt" to "BigInt")
 
     /**
      * The names of the methods the derivation adds to a type with these annotations and members:
@@ -150,7 +151,7 @@ object DeriveValue {
 
     private fun refuse(f: Field, t: TypeNode): Nothing = throw Refused(
         "@derive(Value) cannot write the field '${f.name}' of type ${shown(f.type)}" + (if (t !== f.type) " (${shown(t)})" else "") +
-        ": a field is an int, float, bool or str, a Value, a type that itself has toValue and fromValue, an array or a map from str of those, or one of them with `?`. " +
+        ": a field is an int, float, bool or str, a Decimal or BigInt, a Value, a type that itself has toValue and fromValue, an array or a map from str of those, or one of them with `?`. " +
         "Write `toValue` and `fromValue` in the type by hand, and the derivation leaves them alone", f.span)
 
     private fun scalar(t: TypeNode): String? = (t as? NamedTypeNode)?.takeIf { it.typeArgs.isEmpty() }?.let { SCALARS[it.name.text] }

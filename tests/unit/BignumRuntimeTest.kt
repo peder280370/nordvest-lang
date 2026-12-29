@@ -37,13 +37,13 @@ class BignumRuntimeTest : NvCompilerTestBase() {
             source.append("    row(big(\"$a\"), big(\"$b\"))\n")
             val m = b.abs()
             expected += listOf(a + b, a - b, a * b, floorDiv(a, b), a.rem(b), a.divide(b), a.mod(m), a.gcd(b), a.abs().sqrt(), a.shiftLeft(77), a.shiftRight(13),
-                a.modPow(BigInteger.valueOf(65537), m), a.pow(3)).joinToString(" ") + " ${a.compareTo(b).coerceIn(-1, 1)} ${a.abs().bitLength()} ${a.toString(36)}"
+                a.modPow(BigInteger.valueOf(65537), m), a.pow(3), a.and(b), a.or(b), a.xor(b), a.and(b.negate()), a.negate().xor(b)).joinToString(" ") + " ${a.compareTo(b).coerceIn(-1, 1)} ${a.abs().bitLength()} ${a.toString(36)}"
         }
         source.append("""
             |
             |fn row(a: BigInt, b: BigInt)
             |    let m = b.abs()
-            |    println("{a + b} {a - b} {a * b} {a ÷ b} {a % b} {a.quotient(b)} {a.mod(m)} {a.gcd(b)} {a.abs().sqrt()} {a.shl(77)} {a.shr(13)} {a.modPow(BigInt.of(65537), m)} {a ^ 3} {a.compare(b)} {a.bitLength} {a.inRadix(36)}")
+            |    println("{a + b} {a - b} {a * b} {a ÷ b} {a % b} {a.quotient(b)} {a.mod(m)} {a.gcd(b)} {a.abs().sqrt()} {a.shl(77)} {a.shr(13)} {a.modPow(BigInt.of(65537), m)} {a ^ 3} {a & b} {a | b} {a ⊕ b} {a & -b} {-a ⊕ b} {a.compare(b)} {a.bitLength} {a.inRadix(36)}")
             |""".trimMargin())
         assertEquals(expected.joinToString("\n"), runProgramOrSkip(compileOk(source.toString())))
     }

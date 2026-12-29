@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
  */
 object Toolchain {
     private val RUNTIME_FILES = listOf(
-        "nv_runtime.h", "nv_platform.h", "nv_gc.c", "nv_core.c", "nv_std.c", "nv_conc.c", "nv_lib.c", "nv_regex.c", "nv_gpu.c", "nv_bignum.c", "nv_deflate.c",
+        "nv_runtime.h", "nv_platform.h", "nv_gc.c", "nv_core.c", "nv_std.c", "nv_conc.c", "nv_lib.c", "nv_regex.c", "nv_gpu.c", "nv_bignum.c", "nv_deflate.c", "nv_unicode.c", "nv_unicode_tables.h",
         "nv_platform_posix.c", "nv_platform_win32.c", METAL,
     )
 

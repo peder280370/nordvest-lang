@@ -286,6 +286,32 @@ NvBig *nv_big_shr(NvBig *a, int64_t k) {
     r->neg = a->neg; trim(r);
     return a->neg && lost ? plus(r, (int)r->neg, of_u64(1, 0), 1) : r;
 }
+/* Limb i of a number as two's complement writes it, with as many limbs of its sign above as are asked for:
+   `carry` goes from one limb to the next, and starts as 1. */
+static limb twos(const NvBig *a, int64_t i, limb *carry) {
+    limb d = i < a->n ? a->d[i] : 0;
+    if (!a->neg) return d;
+    uint64_t v = (uint64_t)(limb)~d + *carry;
+    *carry = (limb)(v >> 32);
+    return (limb)v;
+}
+/* `&` (0), `|` (1) and `⊕` (2) of two numbers, each as two's complement of unbounded width: -1 is all ones. */
+NvBig *nv_big_bits(NvBig *a, NvBig *b, int64_t op) {
+    int64_t n = (a->n > b->n ? a->n : b->n) + 1;
+    NvBig *r = big(n);
+    limb ca = 1, cb = 1;
+    for (int64_t i = 0; i < n; i++) {
+        limb x = twos(a, i, &ca), y = twos(b, i, &cb);
+        r->d[i] = op == 0 ? x & y : op == 1 ? x | y : x ^ y;
+    }
+    /* The top limb is all sign: a result below zero is turned back into its size. */
+    if (r->d[n - 1] & 0x80000000u) {
+        limb carry = 1;
+        for (int64_t i = 0; i < n; i++) { uint64_t v = (uint64_t)(limb)~r->d[i] + carry; r->d[i] = (limb)v; carry = (limb)(v >> 32); }
+        r->neg = 1;
+    }
+    return trim(r);
+}
 bool nv_big_fits(NvBig *a) {
     if (a->n > 2) return false;
     uint64_t v = (a->n > 0 ? a->d[0] : 0) | (uint64_t)(a->n > 1 ? a->d[1] : 0) << 32;
