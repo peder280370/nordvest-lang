@@ -1,0 +1,36 @@
+// std.bignum: decimal fractions that are exact, and the ways of rounding.
+
+import std.bignum
+
+fn d(text: str) → Decimal
+    → Decimal.parse(text)!
+
+fn main()
+    // What a float gets wrong.
+    println("{0.1 + 0.2} {d("0.1") + d("0.2")}")
+    println("{d("19.99") * d("3")} {d("1.10") + d("2.9")} {d("5") - d("7.25")}")
+    println("{d("0.1") * d("0.1")} {d("1.5").pow(4)} {-d("2.50")} {d("-3.7").abs()}")
+
+    // Division is to a number of places.
+    println("{d("1").divide(d("3"), 10)} {d("2").divide(d("3"), 4)} {d("-1").divide(d("8"), 2)}")
+    println("{d("100").divide(d("7"), 0)} {d("1").divide(d("0.0003"), 3)}")
+
+    // Each way of rounding, on a number halfway and one beside it.
+    for mode in [Rounding.HalfEven, Rounding.HalfUp, Rounding.HalfDown, Rounding.Up, Rounding.Down, Rounding.Ceiling, Rounding.Floor]
+        let row = [d(text).round(0, mode).toString() for text in ["0.5", "1.5", "2.5", "-0.5", "-1.5", "1.4", "-1.6"]]
+        println("{mode}: {row.join(" ")}")
+
+    println("{d("2.345").round(2)} {d("2.355").round(2)} {d("2.5").round(3)} {d("1234.5678").round(1, Rounding.Down)}")
+    println("{d("2.50") == d("2.5")} {d("2.50")} {d("2.50").normalized()} {d("100").normalized()} {d("0.000")}")
+    println("{d("2.5") < d("2.51")} {d("-1") < d("0.001")} {[d("3.3"), d("-1"), d("3.25")].sorted()}")
+    println([d("2.50"): "found"][d("2.5")] ?? "not found")
+    println("{d("1.5e3")} {d("25E-4")} {d(".5")} {d("-0")} {d("007.10")}")
+    println("{Decimal.parse("1.2.3") == nil} {Decimal.parse("abc") == nil} {Decimal.parse("") == nil} {Decimal.parse("1e") == nil}")
+    println("{d("19.99").scale} {d("19.99").unscaled} {d("19.99").whole()} {d("-19.99").whole(Rounding.Floor)} {d("19.99").toFloat()}")
+    println("{Decimal.ofFloat(0.1)!} {Decimal.ofFloat(1e21)!} {Decimal.ofFloat(-1.5e-7)!} {Decimal.of(42)} {Decimal.ofBig(BigInt.of(-5), 3)}")
+
+    // Interest on a sum, to the cent, for ten years.
+    var balance = d("1000.00")
+    for year in [1, 10]
+        balance = (balance * d("1.0425")).round(2)
+    println(balance)

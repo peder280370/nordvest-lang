@@ -1,0 +1,12 @@
+ada: 12345678901234567890.123456789
+bo: 340282366920938463463374607431768211456
+cy: 0.10
+di: nil
+12345678901234567890.223456789
+1.2345678901234567e+19
+["ada"]
+7 0.5
+the column 't' holds text, where a decimal number was asked for
+the column 'balance' holds null, where a decimal number was asked for
+decimal
+done

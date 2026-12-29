@@ -2,6 +2,7 @@
 // them, keys, errors by kind, transactions as PostgreSQL holds them, a statement asked while the
 // rows of another are arriving, a time limit, locks, tasks that ask at once, and a connection that is lost.
 
+import std.bignum
 import std.bytes
 import std.concurrent
 import std.net
@@ -68,6 +69,12 @@ fn types(db: Database) → Result<bool, SqlError>
     let row = (db.first("select * from things where id = {id}")?)!
     println("{row.bool("flag")?} {row.int("small")?} {row.int("whole")?} {row.int("big")?} {row.float("single")?} {row.float("double")?} {row.float("exact")?}")
     println("{row.text("name")?} {row.text("short")?} {(row.bytes("body")?).toArray()} {row.text("day")?} {row.text("code")?}")
+    // A numeric is read and bound exactly, where a float keeps some 15 of its digits.
+    let amount = Decimal.parse("1234567890123456.7891")!
+    let kept = db.insert("insert into things (exact, name) values ({amount}, {"exact"})", key: "id")?
+    let back = (db.first("select exact, exact * 2 as twice, exact::float8 as near, {BigInt.of(2) ^ 100}::numeric + 1 as huge from things where id = {kept}")?)!
+    println("{row.decimal("exact")?} {back.decimal("exact")? == amount} {back.decimal("twice")?} {back.float("near")?} {back.decimal("huge")?}")
+    println((db.query("select id from things where exact > {Decimal.parse("1234567890123456.789")!}")?).length)
     println("{(row.json("shape")?).toJson()} {(row.json("tree")?).toJson()} {row.toValue().get("tree") ?▷ _.toJson()}")
     let nothing = (db.first("select flag, whole, double, name, body, tree from things where id = {empty}")?)!
     println("{nothing.optBool("flag")?} {nothing.optInt("whole")?} {nothing.optFloat("double")?} {nothing.optText("name")?} {nothing.optBytes("body")? == nil} {nothing.optJson("tree")? == nil}")

@@ -496,7 +496,7 @@ SinglePattern <- <LiteralPattern>
                / <WildcardPattern>
                / <BindingPattern>
 
-LiteralPattern  <- <Literal>
+LiteralPattern  <- <Literal> / '-' (<FloatLit> / <IntLit>)   # a number below zero
 NilPattern      <- 'nil'
 WildcardPattern <- '_'
 BindingPattern  <- <Ident>    # binds the matched value to a name

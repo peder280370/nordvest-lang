@@ -1,0 +1,46 @@
+// std.sql with std.bignum: numbers that are kept and read exactly, where a float would be near.
+
+import std.bignum
+import std.sql
+import std.sql.sqlite
+
+fn accounts() → Result<bool, SqlError>
+    let db = Database.open(Sqlite.memory())?
+    db.run("create table account (id integer primary key, owner text not null, balance text)")?
+    let amount = Decimal.parse("12345678901234567890.123456789")!
+    let huge = BigInt.of(2) ^ 128
+    let nothing: Decimal? = nil
+    // A Decimal or a BigInt in a query is bound as its digits, all of them.
+    db.run("insert into account (owner, balance) values ({"ada"}, {amount})")?
+    db.run("insert into account (owner, balance) values ({"bo"}, {huge})")?
+    db.run("insert into account (owner, balance) values ({"cy"}, {Decimal.parse("0.10")!})")?
+    db.run("insert into account (owner, balance) values ({"di"}, {nothing})")?
+    db.run("create table plain (n integer, x real, t text)")?
+    db.run("insert into plain values ({7}, {0.5}, {"not a number"})")?
+
+    for row in db.query("select owner, balance from account order by id")?
+        println("{row.text("owner")?}: {row.optDecimal("balance")?}")
+
+    // Sums in the program are exact; in a float the cents of the first are gone.
+    let rows = db.query("select balance from account where owner in ({"ada"}, {"cy"}) order by id")?
+    var total = Decimal.of(0)
+    for row in rows
+        total = total + row.decimal("balance")?
+    println(total)
+    println(12345678901234567890.123456789 + 0.10)
+
+    let found = db.query("select owner from account where balance = {amount}")?
+    println(found.map(r → r.text("owner").value() ?? "?"))
+
+    // A whole number and a float are decimals too; text that writes none, and nothing, are not.
+    let plain = db.query("select n, x, t from plain")?[0]
+    println("{plain.decimal("n")?} {plain.decimal("x")?}")
+    println(plain.decimal("t").error() ?▷ _.message())
+    println(db.query("select balance from account where owner = {"di"}")?[0].decimal("balance").error() ?▷ _.message())
+    println(SqlDecimal(amount).kind())
+    → Ok(true)
+
+fn main()
+    match accounts()
+        Ok(done): println("done")
+        Err(e): println("failed: {e.message()}")

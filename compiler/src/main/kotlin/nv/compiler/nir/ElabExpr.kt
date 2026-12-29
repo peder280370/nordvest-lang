@@ -168,10 +168,11 @@ private fun Elaborator.sqlLiteral(e: InterpolatedStringExpr, sql: ClassInfo, raw
                 t == TInt -> "literalInt"; t == TFloat -> "literalFloat"; t == TBool -> "literalBool"; t == TStr -> "literalStr"
                 t is TClass && t.info === sql -> if (x.ty.head() is TNullable) null else "literalSql"
                 t is TClass && t.info.name == "Bytes" && fileOf[t.info] == "<std>/bytes.nv" -> "literalBytes"
+                t is TClass && t.info.name in setOf("Decimal", "BigInt") && fileOf[t.info] == "<std>/bignum.nv" -> "literal${t.info.name}"
                 t is TClass && (t.info.name == "Value" || t.info.parent?.name == "Value") && fileOf[t.info] == "<std>/value.nv" -> "literalValue"
                 t is TClass && (t.info.name == "SqlValue" || t.info.parent?.name == "SqlValue") && fileOf[t.info] in sqlHome -> "literalSqlValue"
                 else -> null
-            } ?: throw ElabError("a value of type ${x.ty.zonk().show()} cannot be bound in a query: the values are int, float, bool, str, Bytes, a Value, nil, or another Sql as a part of the query. " +
+            } ?: throw ElabError("a value of type ${x.ty.zonk().show()} cannot be bound in a query: the values are int, float, bool, str, Bytes, Decimal, BigInt, a Value, nil, or another Sql as a part of the query. " +
                 "Bind a field of it, or its text (`{x.toString()}` in a variable)", p.expr.span, code = "sql-value")
             add(name, x, p.expr.span)
         }

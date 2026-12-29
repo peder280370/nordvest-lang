@@ -2,7 +2,7 @@
  * Hash functions over strings.
  *
  *     a quick hash for tables   fnv1a(s), murmur3(s, seed)
- *     a checksum                crc32(s)
+ *     a checksum                crc32(s), crc32Bytes(b)
  *     a digest as hex           sha256(s), sha512(s), md5(s) (md5 is not for security)
  *     a digest of bytes         sha256Bytes(b) → its 32 bytes
  */
@@ -23,6 +23,16 @@ import std.bytes
 /** CRC-32 as used by zip and PNG. */
 @extern(fn: "nv_hash_crc32")   pub fn crc32(s: str) → int
     example crc32("123456789") == 0xCBF43926
+@extern(fn: "nv_hash_crc32_bytes") fn _crc32Bytes(bytes: any) → int
+/**
+ * CRC-32 of bytes, as zip, gzip and PNG use it.
+ *
+ * aka: crc32Of, checksum
+ */
+@since("0.2.0")
+pub fn crc32Bytes(bytes: Bytes) → int
+    example crc32Bytes(Bytes.ofStr("123456789")) == 0xCBF43926
+    → _crc32Bytes(bytes.kept())
 /** SHA-256 as 64 hex digits. */
 @extern(fn: "nv_hash_sha256")  pub fn sha256(s: str) → str
     example sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

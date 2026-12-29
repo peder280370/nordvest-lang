@@ -1,0 +1,57 @@
+// An invoice counted in exact decimals, packed into an archive, and a program that
+// finishes its work when it is asked to stop: std.bignum, std.archive and std.signal.
+
+import std.archive
+import std.bignum
+import std.bytes
+import std.signal
+
+struct Line(what: str, count: int, price: Decimal)
+
+fn amount(line: Line) → Decimal
+    → line.price * Decimal.of(line.count)
+
+/** The invoice as text, with tax at a rate in percent, rounded to the cent as a bank rounds. */
+fn invoice(lines: [Line], rate: Decimal) → str
+    var net = Decimal.of(0)
+    var text = ""
+    for line in lines
+        net = net + amount(line)
+        text += "{line.what.padEnd(12)} {line.count} × {line.price} = {amount(line)}\n"
+    let tax = (net * rate).divide(Decimal.of(100), 2, Rounding.HalfEven)
+    → "{text}net {net}, tax {tax}, to pay {net + tax}"
+
+fn main()
+    // In floats the sum of these is not what the invoice says.
+    println("{0.1 + 0.2} {Decimal.parse("0.1")! + Decimal.parse("0.2")!}")
+    let lines = [
+        Line("paper", 3, Decimal.parse("19.99")!),
+        Line("ink", 12, Decimal.parse("0.35")!),
+        Line("binding", 1, Decimal.parse("104.10")!)
+    ]
+    let text = invoice(lines, Decimal.parse("25")!)
+    println(text)
+
+    // A whole number has the size it needs.
+    let grains = (BigInt.of(2) ^ 64) - BigInt.of(1)
+    println("grains on the chessboard: {grains}, {grains.toString().length} digits")
+
+    // The invoice and a log, in a zip and in a tar inside gzip; both read back.
+    let log = "counted {lines.length} lines\n" * 200
+    let zip = Zip()
+    zip.addText("invoice.txt", text)
+    zip.addText("logs/run.log", log)
+    let packed = zip.toBytes()
+    let back = Zip.read(packed) ?? → println("the zip could not be read")
+    println("{back.names}: {packed.length} bytes for {text.length + log.length}")
+    println(back.text("invoice.txt").value() == text)
+    let tar = Tar()
+    tar.addText("invoice.txt", text)
+    let ball = Gzip.compress(tar.toBytes())
+    println(Gzip.expand(ball) ?▷ Tar.read(_) ?▷ _.names)
+    println("{safeName("reports/2026.txt") ?? "refused"}, {safeName("../../etc/passwd") ?? "refused"}")
+
+    // Asked to stop, a program that listens ends in its own time.
+    let told = Signals.listen([Signal.Interrupt, Signal.Terminate])
+    _ = Signals.raise(Signal.Terminate)
+    println("told to {told.wait()}: the books are closed")

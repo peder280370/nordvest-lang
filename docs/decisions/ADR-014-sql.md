@@ -107,8 +107,10 @@ the client library does is ours to write, and what it does beyond this is not th
   32766 for SQLite), and a query with more is refused before it is sent, without its text.
 - **A transaction in which a statement failed is over**, and the server answers `commit` by undoing
   it. That is an error here (`Failed`), so a body that passed a failure by does not think it was kept.
-- **`numeric` is an int where it is one, and else a float**, as SQLite's is, until the Decimal of
-  `bignum`; `amount::text` has every digit.
+- **`numeric` is an int where it is one that fits, and else the number exactly**, an `SqlDecimal`
+  holding a `Decimal` of std.bignum: `row.decimal` gives it and `row.float` the nearest float, so a
+  program that read a float before reads the same. A `Decimal` or a `BigInt` in a query is bound as
+  its digits.
 
 Left out, and not waiting to be built: sign-in by MD5 (a server of the last ten years has SCRAM) and
 Kerberos; SCRAM tied to the TLS channel (`SCRAM-SHA-256-PLUS`), since the certificate is checked;
@@ -242,7 +244,9 @@ function is not a value, so `Mapped` is given the two as lambdas:
 - `where` and `by` are words of the language, so the objects that meet a condition are asked for
   with `find`, as in Spring Data and Rails (`Table` says `where`, `filter` and `findBy` in its `aka:`),
   and the column of a part that points at its object is `parent`.
-- `NUMERIC` waits for the Decimal of `bignum`. A BLOB is a `Bytes`, which keeps a byte in a byte and
+- SQLite has no exact number: a `Decimal` is bound as text, kept as written in a column declared
+  `text`, and made a float by a column declared `numeric` when no int holds it. `row.decimal` reads
+  text that writes a number, so the first of these keeps every digit. A BLOB is a `Bytes`, which keeps a byte in a byte and
   is read from and bound to SQLite without passing through an array.
 - What an object owns is written row by row (`changeOwned`): against what was read, in a session,
   and else against the rows that are there. A row that stays keeps its place, so another table may

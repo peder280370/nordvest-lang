@@ -47,6 +47,7 @@
  */
 module std.sql
 
+import std.bignum
 import std.bytes
 import std.concurrent
 import std.json
@@ -67,9 +68,11 @@ pub sealed class SqlValue
     SqlFloat(x: float)
     SqlText(s: str)
     SqlBlob(bytes: Bytes)
+    /** An exact number with a fraction or beyond an int: what a column of `numeric` or `decimal` holds. */
+    SqlDecimal(d: Decimal)
 
 extend SqlValue
-    /** The same as a `Value`: `Nil`, `Int`, `Float`, `Str`, and bytes as a `List` of them. */
+    /** The same as a `Value`: `Nil`, `Int`, `Float`, `Str`, bytes as a `List` of them, and a decimal as the nearest `Float`. */
     @since("0.2.0")
     pub fn toValue() → Value
         example SqlInt(3).toValue() == Int(3)
@@ -80,8 +83,9 @@ extend SqlValue
             SqlFloat(x): → Float(x)
             SqlText(s): → Str(s)
             SqlBlob(bytes): → List([Int(b) for b in bytes.toArray()])
+            SqlDecimal(d): → Float(d.toFloat())
 
-    /** Which kind this is, for a message: `null`, `int`, `float`, `text` or `bytes`. */
+    /** Which kind this is, for a message: `null`, `int`, `float`, `text`, `bytes` or `decimal`. */
     @since("0.2.0")
     pub fn kind() → str
         example SqlText("a").kind() == "text"
@@ -91,6 +95,7 @@ extend SqlValue
             SqlFloat(x): → "float"
             SqlText(s): → "text"
             SqlBlob(bytes): → "bytes"
+            SqlDecimal(d): → "decimal"
 
 /** A `Value` as it is bound: a bool as 1 or 0, a date as its text, a list or a map as its JSON. */
 fn boundOf(v: Value) → SqlValue
@@ -121,6 +126,11 @@ fn boundBool(v: bool?) → SqlValue
 fn boundStr(v: str?) → SqlValue
     if let s = v
         → SqlText(s)
+    → SqlNull
+
+fn boundDecimal(v: Decimal?) → SqlValue
+    if let d = v
+        → SqlDecimal(d)
     → SqlNull
 
 fn boundBytes(v: Bytes?) → SqlValue
@@ -208,6 +218,12 @@ pub class Sql
 
     fn literalBytes(v: Bytes?) → Sql
         → literalSqlValue(boundBytes(v))
+
+    fn literalDecimal(v: Decimal?) → Sql
+        → literalSqlValue(boundDecimal(v))
+
+    fn literalBigInt(v: BigInt?) → Sql
+        → literalSqlValue(boundDecimal(v ?▷ Decimal.ofBig(_)))
 
     fn literalValue(v: Value?) → Sql
         → literalSqlValue(boundOf(v ?? Nil))
@@ -388,6 +404,34 @@ pub class Row(names: [str], cells: [SqlValue])
             other: → Err(wrong(name, "a whole number", other))
 
     /**
+     * The exact number in a column, or nil where it holds nothing: for `numeric` and `decimal`, where a
+     * float would be near and not the number. A whole number is one too, and so is text that writes one,
+     * which is how SQLite keeps what a float or an int cannot hold.
+     *
+     * Err: `BadRow`: no such column, or it holds something else.
+     */
+    @since("0.2.0")
+    pub fn optDecimal(name: str) → Result<Decimal?, SqlError>
+        match cell(name)?
+            SqlNull: → Ok(nil)
+            SqlDecimal(d): → Ok(d)
+            SqlInt(n): → Ok(Decimal.of(n))
+            SqlFloat(x): → Ok(Decimal.ofFloat(x) ?? → Err(wrong(name, "a decimal number", SqlFloat(x))))
+            SqlText(s): → Ok(Decimal.parse(s) ?? → Err(wrong(name, "a decimal number", SqlText(s))))
+            other: → Err(wrong(name, "a decimal number", other))
+
+    /**
+     * The exact number in a column.
+     *
+     * Err: `BadRow`: no such column, it holds nothing, or it holds something else.
+     * aka: numeric, bigDecimal, money
+     */
+    @since("0.2.0")
+    pub fn decimal(name: str) → Result<Decimal, SqlError>
+        let d = optDecimal(name)? ?? → Err(wrong(name, "a decimal number", SqlNull))
+        → Ok(d)
+
+    /**
      * The whole number in a column.
      *
      * Err: `BadRow`: no such column, it holds nothing, or it holds something else.
@@ -408,6 +452,7 @@ pub class Row(names: [str], cells: [SqlValue])
             SqlNull: → Ok(nil)
             SqlFloat(x): → Ok(x)
             SqlInt(n): → Ok(n.toFloat())
+            SqlDecimal(d): → Ok(d.toFloat())
             other: → Err(wrong(name, "a number", other))
 
     /**

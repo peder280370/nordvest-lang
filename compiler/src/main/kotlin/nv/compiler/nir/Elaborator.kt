@@ -1348,11 +1348,11 @@ class Elaborator(
         /** Functions that live in library modules and are loaded on first use. */
         val LIBRARY_NAMES = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Library modules that are planned (docs/roadmap.md) and do not exist yet: importing one says so. */
-        val PLANNED_MODULES = setOf("archive", "bignum", "debug",
-            "signal", "unicode")
+        val PLANNED_MODULES = setOf("debug", "unicode")
         val STD_MODULES = listOf(
             "core", "string", "math", "collections", "iter", "fmt", "io", "fs", "process", "time", "rand", "hash",
             "json", "regex", "log", "test", "concurrent", "encoding", "bytes", "stats", "csv", "crypto", "value", "mime", "toml", "template", "xml", "html", "net", "url", "http", "jwt", "sql", "sql.sqlite", "sql.postgres",
+            "bignum", "archive", "signal",
         )
     }
 }

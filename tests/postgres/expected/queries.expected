@@ -8,9 +8,11 @@ an authority nobody knows: true
 keys 1 2
 true 7 -70000 9007199254740993 0.5 0.1 12.5
 blåbær short [0, 1, 254, 255] 2026-12-28 a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11
+12.5000 true 2469135780246913.5782 1234567890123456.8 1267650600228229401496703205377
+1
 {"a":[1,2]} {"a":[1,2]} {"a":[1,2]}
 nil nil nil nil true true
-2 9007199254740993 7.0 1.2345678901234567e+19 ∞ 4 x
+3 9007199254740993 7.0 1.2345678901234567e+19 ∞ 4 x
 2026-12-28T10:15:00
 16 columns; a megabyte each way: true true
 no key asked for: BadQuery: this database gives the key of a new row only to a statement that asks for it: end it with `returning id`, or name the column, `insert(…, key: "id")`, in: insert into docs (name) values ($1)

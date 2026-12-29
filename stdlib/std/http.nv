@@ -11,9 +11,10 @@
  *                           req.text, req.json()?, req.form()["name"], req.file("upload")
  *     an answer             Response.text(s), .html(s), .json(value), .redirect("/login"), .file(path),
  *                           .error(404), then .with("Cache-Control", "no-store") and .cookie(Cookie("k", "v"))
- *     around every handler  app.use(logged), app.use(recovered), or your own: fn (next: Handler) → Handler
+ *     around every handler  app.use(logged), app.use(recovered), app.use(compressed), or your own: fn (next: Handler) → Handler
  *     a part of the site    let api = app.group("/api"), then api.get(…) and api.use(…)
  *     more control          let s = Server(app.handle); s.start("127.0.0.1", 0)? → the port; s.stop()
+ *     stop on Ctrl-C        s.stopOn(); s.listen("127.0.0.1", 8080)?    returns when the server is told to stop
  *     a client              Http.get("http://example.com/")?, Http.post(url, body, "application/json")?
  *
  * A handler is a function from a `Request` to a `Response`, and middleware a function from a handler
@@ -40,6 +41,8 @@ import std.concurrent
 import std.string
 import std.encoding
 import std.hash
+import std.archive
+import std.signal
 
 @extern(fn: "nv_panic_message") fn _caught(body: fn() → ()) → str?
 
@@ -809,6 +812,54 @@ fn timed(next: Handler, request: Request) → Response
     eprintln("{oneLine(request.method)} {oneLine(request.target)} {response.status} {(monotonicNs() - start) ÷ 1000000}ms")
     → response
 
+/** The media types whose bodies are text, which compressing makes a fraction of; pictures, video and archives are compressed already. */
+let COMPRESSIBLE = ["application/json", "application/javascript", "application/xml", "application/xhtml+xml", "application/wasm", "image/svg+xml"]
+
+/** A body smaller than this is sent as it is: the saving would be less than the header that says it is compressed. */
+let WORTH_COMPRESSING = 1024
+
+/** True if one who sent this `Accept-Encoding` takes gzip: it is named, and not with `q=0`. */
+fn takesGzip(accepted: str) → bool
+    example takesGzip("gzip, deflate, br") ∧ takesGzip("br;q=1.0, GZIP;q=0.8") ∧ takesGzip("*")
+    example ¬takesGzip("") ∧ ¬takesGzip("br") ∧ ¬takesGzip("gzip;q=0") ∧ ¬takesGzip("gzip; q=0.0")
+    let named = [p.replace(" ", "").lower() for p in accepted.split(",")]
+    let ours = named.filter(p → p == "gzip" ∨ p == "*" ∨ p.startsWith("gzip;") ∨ p.startsWith("*;"))
+    → ours.length > 0 ∧ ¬(∃ p ∈ ours: p.endsWith(";q=0") ∨ p.contains(";q=0.0"))
+
+/**
+ * Middleware that sends a body as gzip to one who says it takes that (`Accept-Encoding: gzip`), where the
+ * body is text of some kind (HTML, CSS, JSON, JavaScript, SVG) and large enough to gain by it. `Vary` tells a
+ * cache that the answer depends on what was asked for.
+ *
+ * aka: gzip, compression, compress
+ */
+@since("0.2.0")
+pub fn compressed(next: Handler) → Handler
+    → request → packed(request, next(request))
+
+fn packed(request: Request, response: Response) → Response
+    let kind = (response.header("Content-Type") ?? "").split(";")[0].trim().lower()
+    let textual = kind.startsWith("text/") ∨ kind ∈ COMPRESSIBLE ∨ kind.endsWith("+json") ∨ kind.endsWith("+xml")
+    if ¬textual ∨ response.size < WORTH_COMPRESSING ∨ response.status ∉ [200, 299] ∨ response.status ∈ [204, 206]
+        → response
+    if response.headers.has("Content-Encoding") ∨ ¬takesGzip(request.header("Accept-Encoding") ?? "")
+        → response.with("Vary", "Accept-Encoding")
+    response.data = Gzip.compress(response.bytes)
+    → response.with("Content-Encoding", "gzip").with("Vary", "Accept-Encoding")
+
+/** What a body that came compressed stands for, by the name its `Content-Encoding` gave; nil for a name that is not read. `deflate` is zlib, and from some servers DEFLATE alone. */
+fn expanded(body: Bytes, encoding: str) → Result<Bytes>?
+    match encoding.trim().lower()
+        "gzip" | "x-gzip": → Gzip.expand(body, limit: MOST)
+        "deflate":
+            let whole = Zlib.expand(body, limit: MOST)
+            → if whole.isOk() then whole else Deflate.expand(body, limit: MOST)
+        _: → nil
+
+fn stopped(server: Server, told: Signals)
+    _ = told.wait()
+    server.stop()
+
 // ── Reading and writing messages ──────────────────────────────────────────────
 
 sealed class Incoming
@@ -1047,6 +1098,19 @@ pub class Server(handler: Handler)
     pub fn stop()
         stopping = true
 
+    /**
+     * Has the server stop when the program is told to: on Ctrl-C and on a request to end (`Signal.Interrupt`
+     * and `Signal.Terminate`), or on the signals given. Call it before `serve` or `listen`, which then return
+     * as after `stop`, with the answers under way given. From here on those signals no longer end the program
+     * by themselves.
+     *
+     * aka: gracefulShutdown, onInterrupt, trap
+     */
+    @since("0.2.0")
+    pub fn stopOn(signals: [Signal] = [Signal.Interrupt, Signal.Terminate])
+        let told = Signals.listen(signals)
+        _ = spawn stopped(self, told)
+
     /** Returns when the server has stopped and its port is free again; at once if it is not serving. Not for a handler, which is one of the answers a stopping server waits for. */
     pub fn wait()
         while serving
@@ -1125,6 +1189,10 @@ fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration,
         head.set("User-Agent", "nordvest")
     if ¬head.has("Accept")
         head.set("Accept", "*/*")
+    // Asked for here, a compressed answer is expanded here; one that the caller asked for is the caller's to read.
+    let expands = ¬head.has("Accept-Encoding")
+    if expands
+        head.set("Accept-Encoding", "gzip")
     if body ≠ "" ∨ method ∈ ["POST", "PUT", "PATCH"]
         head.set("Content-Length", "{body.byteLength}")
     plain(c.write("{method} {at.target} HTTP/1.1\r\n" + head.toString() + "\r\n" + body))?
@@ -1151,6 +1219,11 @@ fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration,
         response.body = plain(c.readText(length))?
     else
         response.body = plain(c.readAllText())?
+    let coding = found["Content-Encoding"] ?? → Ok(response)
+    let whole = (if expands then expanded(Bytes.ofStr(response.body), coding) else nil) ?? → Ok(response)
+    response.body = (whole ?? → Err("http: the answer from {at.origin} is compressed and cannot be expanded: it is damaged, or longer than {MOST} bytes")).rawText()
+    response.headers.remove("Content-Encoding")
+    response.headers.set("Content-Length", "{response.size}")
     → Ok(response)
 
 /**
@@ -1160,6 +1233,7 @@ fn once(method: str, at: Url, body: str, headers: [str: str], timeout: Duration,
  *     page.status, page.ok, page.text, page.json()?, page.header("Content-Type")
  *
  * An answer of any status is `Ok`: 404 is an answer. `Err` is for no answer at all. A redirect is followed.
+ * An answer that comes compressed (gzip, which the client says it takes) is expanded: `text` and `bytes` are what was meant.
  * An `https:` address is fetched over TLS, and the host must show a certificate for its name that an
  * authority this machine trusts has signed. For a host whose certificate is of one's own making, as in
  * development, `trust:` adds authorities (a file of PEM, or the text) and `pin:` accepts one certificate by

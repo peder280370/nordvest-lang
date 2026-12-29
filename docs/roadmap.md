@@ -12,17 +12,16 @@ An error or deficiency that is found and not fixed at once is written here, with
 
 ## The library, second tier
 
-Five modules are planned and not written. Importing one is the compile error `unknown-module`, which says the module is planned (`PLANNED_MODULES` in `Elaborator.kt`). Each is designed when its turn comes, as classes in the style of the existing library, with doc comments, contracts and a conformance program. Of the tier, `encoding`, `bytes`, `csv`, `stats`, `url` and `http` are written in Nordvest alone, `crypto` came with compiled packages, `net` (TCP) is the first over the platform layer, and `sql` is written with SQLite under it ([ADR-014](decisions/ADR-014-sql.md)).
+Two modules are planned and not written. Importing one is the compile error `unknown-module`, which says the module is planned (`PLANNED_MODULES` in `Elaborator.kt`). Each is designed when its turn comes, as classes in the style of the existing library, with doc comments, contracts and a conformance program. Of the tier, `encoding`, `bytes`, `csv`, `stats`, `url` and `http` are written in Nordvest alone, `crypto` came with compiled packages, `net` (TCP) is the first over the platform layer, and `sql` is written with SQLite under it ([ADR-014](decisions/ADR-014-sql.md)).
 
 | Needs | Module | Covers |
 |---|---|---|
-| Runtime C (portable, no system headers) | `bignum` | BigInt and Decimal with rounding modes |
-| | `unicode` | Normalisation, graphemes, categories, case folding; needs the Unicode tables ([ADR-002](decisions/ADR-002-unicode-policy.md) sets the policy) |
-| | `archive` | zip and tar, with gzip; needs an inflate and deflate |
-| The platform layer (POSIX) | `signal` | Register, wait for and send signals |
+| Runtime C (portable, no system headers) | `unicode` | Normalisation, graphemes, categories, case folding; needs the Unicode tables ([ADR-002](decisions/ADR-002-unicode-policy.md) sets the policy) |
 | A decision first | `debug` | Most of what was meant exists elsewhere: panic traces, `nv debug`, `NV_GC_STATS`, `assert`, `std.test`. Decide what is left (timers, heap statistics from inside a program) and whether it is a module at all. |
 
-The linker leaves out the runtime functions a program does not reach, so tables and codecs of the size `unicode` and `archive` need cost only the programs that use them.
+The linker leaves out the runtime functions a program does not reach, so tables of the size `unicode` needs cost only the programs that use them, as the codecs of `archive` do.
+
+`bignum`, `archive` and `signal` are written ([Status](status.md)). Left of them: `&`, `|` and `⊕` on a `BigInt`; an archive read and written a piece at a time, where today it is in memory whole, which waits for the same `Sequence<Bytes>` as a body in `std.http`; rights and links set by `extractTo`, which need `chmod` and `symlink` in `std.fs`; and `std.signal` on Windows, which is written and has never been compiled.
 
 ### A web application
 
@@ -38,14 +37,13 @@ And in `std.http` itself:
 
 - A body larger than memory: a request and a response are held whole today (`maxBody` is the limit), where a `Sequence<Bytes>` on both sides would pass a file through. With it, a `Range` request on a file.
 - A JSON body bound to an object: `@derive(Value)` gives a type `fromValue`, so `T.fromValue(req.json()?)` does it today; `Request` has no method that says it in one.
-- The client opens a connection for each request; one kept open between requests is not there. Neither are compression (`gzip` waits for `archive`), `ETag` and `If-Modified-Since` for files, WebSocket, and HTTP/2.
-- A server is stopped by `stop()` from the program; stopping on Ctrl-C waits for `signal`.
+- The client opens a connection for each request; one kept open between requests is not there. Neither are `ETag` and `If-Modified-Since` for files, WebSocket, and HTTP/2.
 
 `sql` is written: `std.sql`, `std.sql.sqlite` and `std.sql.postgres` ([ADR-014](decisions/ADR-014-sql.md), [Status](status.md)). Left of it:
 
 - **One more driver.** ODBC, as a package outside the library, since it needs a driver manager and a driver on the machine that runs the program: it reaches every other database. It implements the three interfaces of `std.sql` and says how a place is written and how a key is asked for, as the two that are there do.
 - **Declined: JDBC drivers through a binding to Java.** A JVM in the process means a JDK wherever the program runs, a dynamic `libjvm`, and two collectors that do not see each other's references. A JVM beside the program, holding the connection and spoken to over a pipe, stays possible as a package.
-- `NUMERIC`, which waits for the Decimal of `bignum` and is a `str` or a float until then; SQL checked against the schema when the program is compiled; a search of text (FTS5 is compiled in, and nothing of the library names it).
+- An exact number in a `Value`, so that a `Mapped` type may have a `Decimal` field (`row.decimal` reads one today, [Status](status.md)); SQL checked against the schema when the program is compiled; a search of text (FTS5 is compiled in, and nothing of the library names it).
 
 A module is finished when its name moves from `PLANNED_MODULES` to `STD_MODULES`, `nv doc --check --std <module>` is clean, and [Status](status.md) has its row.
 
@@ -53,7 +51,7 @@ Also for the library:
 
 - `example` clauses for the modules that touch files, the clock, processes and chance (`fs`, `io`, `process`, `rand`, `log`, `concurrent`), which need a place to work in.
 - `std.csv` reading a file row by row, over the sequences of `std.io`.
-- A form of `pop()` that gives `T?`; `crc32` over bytes in `std.hash`; a message on `assertTrue`.
+- A form of `pop()` that gives `T?`; a message on `assertTrue`.
 - `@config` and `@env` are to move from the compiler into a module `std.config`. That waits for a mechanism (see [Open questions](#open-questions)).
 - `std.net`: UDP, sockets of the file system (Unix domain), and a time limit on looking up a name, which today takes as long as the system's resolver does.
 - Not on the list, and mentioned in the first design of the language: `uuid`, and bindings to the Win32 and POSIX interfaces as modules.

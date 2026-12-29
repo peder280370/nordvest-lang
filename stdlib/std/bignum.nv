@@ -1,0 +1,656 @@
+/**
+ * Whole numbers of any size, and decimal fractions that are exact.
+ *
+ *     make                BigInt.of(42), BigInt.parse("123456789012345678901234567890") → BigInt?
+ *     compute             a + b, a - b, a * b, a ÷ b, a % b, a ^ 20, -a, a < b, a == b
+ *     more                a.pow(n), a.modPow(e, m), a.gcd(b), a.sqrt(), a.shl(k), a.divMod(b)
+ *     out                 "{a}", a.toInt() → int?, a.toFloat(), a.inRadix(16), a.toBytes()
+ *
+ *     money               Decimal.parse("19.99") → Decimal?, Decimal.of(3)
+ *     compute             a + b, a - b, a * b            exact, however many places
+ *     divide              a.divide(b, places: 2)         to so many places, rounded
+ *     round               a.round(2), a.round(0, Rounding.Up)
+ *     out                 "{a}", a.toFloat(), a.whole() → BigInt
+ *
+ * Both are values: nothing changes a number once it is made, and an operation gives a new one.
+ * The operators take two numbers of the same kind, so an `int` is written `BigInt.of(n)` first.
+ * `÷` rounds down and `%` goes with the division that rounds towards zero, as they do for an `int`.
+ *
+ * A `Decimal` is a whole number and how many of its digits are after the point: 19.99 is 1999
+ * with two places. `+`, `-` and `*` lose nothing, and keep the places they are given (1.10 + 1.90
+ * is 3.00). Division has no end in general (1 ÷ 3), so it is asked for to a number of places and
+ * with a way of rounding; `Rounding.HalfEven`, what a bank does, is the one taken where none is given.
+ * Two decimals are equal when they are the same number: 2.5 == 2.50.
+ */
+module std.bignum
+
+import std.bytes
+
+@extern(fn: "nv_big_zero")       pure fn _zero() → any
+@extern(fn: "nv_big_of_int")     pure fn _ofInt(n: int) → any
+@extern(fn: "nv_big_of_float")   pure fn _ofFloat(x: float) → any?
+@extern(fn: "nv_big_parse")      pure fn _parse(text: str, radix: int) → any?
+@extern(fn: "nv_big_of_bytes")   pure fn _ofBytes(store: any, negative: bool) → any
+@extern(fn: "nv_big_to_str")     pure fn _text(a: any, radix: int) → str
+@extern(fn: "nv_big_to_bytes")   pure fn _bytes(a: any) → any
+@extern(fn: "nv_big_to_float")   pure fn _float(a: any) → float
+@extern(fn: "nv_big_fits")       pure fn _fits(a: any) → bool
+@extern(fn: "nv_big_low")        pure fn _low(a: any) → int
+@extern(fn: "nv_big_sign")       pure fn _sign(a: any) → int
+@extern(fn: "nv_big_odd")        pure fn _odd(a: any) → bool
+@extern(fn: "nv_big_cmp")        pure fn _cmp(a: any, b: any) → int
+@extern(fn: "nv_big_hash")       pure fn _hash(a: any) → int
+@extern(fn: "nv_big_neg")        pure fn _neg(a: any) → any
+@extern(fn: "nv_big_abs")        pure fn _abs(a: any) → any
+@extern(fn: "nv_big_add")        pure fn _add(a: any, b: any) → any
+@extern(fn: "nv_big_sub")        pure fn _sub(a: any, b: any) → any
+@extern(fn: "nv_big_mul")        pure fn _mul(a: any, b: any) → any
+@extern(fn: "nv_big_div")        pure fn _div(a: any, b: any) → any
+@extern(fn: "nv_big_mod")        pure fn _mod(a: any, b: any) → any
+@extern(fn: "nv_big_quot")       pure fn _quot(a: any, b: any) → any
+@extern(fn: "nv_big_rem")        pure fn _rem(a: any, b: any) → any
+@extern(fn: "nv_big_pow")        pure fn _pow(a: any, e: int) → any
+@extern(fn: "nv_big_modpow")     pure fn _modPow(a: any, e: any, m: any) → any
+@extern(fn: "nv_big_shl")        pure fn _shl(a: any, count: int) → any
+@extern(fn: "nv_big_shr")        pure fn _shr(a: any, count: int) → any
+@extern(fn: "nv_big_bit_length") pure fn _bitLength(a: any) → int
+
+/**
+ * A whole number of any size. It is a value: an operation gives a new number and changes none.
+ *
+ * aka: BigInteger, bignum, arbitrary precision, mpz
+ */
+@since("0.2.0")
+pub class BigInt
+    /** The number, in the runtime's keeping: a sign and limbs of 32 bits. */
+    var store: any = _zero()
+
+    static pure fn held(store: any) → BigInt
+        let n = BigInt()
+        n.store = store
+        → n
+
+    /**
+     * The number an int is.
+     *
+     * aka: from, fromInt, valueOf
+     */
+    pub static pure fn of(n: int) → BigInt
+        example BigInt.of(-42).toString() == "-42"
+        → BigInt.held(_ofInt(n))
+
+    /**
+     * The number a text writes, in digits of the radix with `-` or `+` in front or neither. Letters
+     * are the digits from ten on, in either case.
+     *
+     * nil: the text is empty, or holds anything that is not a digit of the radix.
+     * panics: the radix is outside [2, 36].
+     * aka: fromString, valueOf
+     */
+    pub static pure fn parse(text: str, radix: int = 10) → BigInt?
+        requires 2 ≤ radix ∧ radix ≤ 36
+        example (BigInt.parse("123456789012345678901234567890") ?▷ _.toString()) == "123456789012345678901234567890"
+        example (BigInt.parse("ff", 16) ?▷ _.toInt()) == 255
+        example BigInt.parse("12a") == nil ∧ BigInt.parse("") == nil
+        let store = _parse(text, radix) ?? → nil
+        → BigInt.held(store)
+
+    /**
+     * The whole part of a float: what is after the point is dropped.
+     *
+     * nil: the float is no number, or an infinity.
+     */
+    pub static pure fn ofFloat(x: float) → BigInt?
+        example (BigInt.ofFloat(-2.9) ?▷ _.toInt()) == -2
+        example (BigInt.ofFloat(1e30) ?▷ _.toString()) == "1000000000000000019884624838656"
+        let store = _ofFloat(x) ?? → nil
+        → BigInt.held(store)
+
+    /**
+     * The number whose size the bytes write, most significant first, as `toBytes` gives them.
+     *
+     * aka: fromBytes
+     */
+    pub static pure fn ofBytes(bytes: Bytes, negative: bool = false) → BigInt
+        example BigInt.ofBytes(Bytes.of([1, 0])).toInt() == 256
+        → BigInt.held(_ofBytes(bytes.kept(), negative))
+
+    /** -1, 0 or 1: whether the number is below zero, zero, or above. */
+    pub pure fn sign → int
+        example BigInt.of(-7).sign == -1 ∧ BigInt.of(0).sign == 0
+        → _sign(store)
+
+    /** True for zero. */
+    pub pure fn isZero() → bool
+        → _sign(store) == 0
+
+    /** True for a number that two divides. */
+    pub pure fn isEven() → bool
+        example BigInt.of(10).isEven() ∧ ¬BigInt.of(-3).isEven()
+        → ¬_odd(store)
+
+    /** The sum. It never wraps: the number takes the words it needs. */
+    pub pure fn +(other: BigInt) → BigInt
+        example (BigInt.of(9223372036854775807) + BigInt.of(1)).toString() == "9223372036854775808"
+        → BigInt.held(_add(store, other.store))
+
+    /** The difference. */
+    pub pure fn -(other: BigInt) → BigInt
+        example (BigInt.of(5) - BigInt.of(8)).toInt() == -3
+        → BigInt.held(_sub(store, other.store))
+
+    /** The product. */
+    pub pure fn *(other: BigInt) → BigInt
+        example (BigInt.of(4294967296) * BigInt.of(4294967296)).toString() == "18446744073709551616"
+        → BigInt.held(_mul(store, other.store))
+
+    /**
+     * The quotient, rounded down, as `÷` on an int is.
+     *
+     * panics: `other` is zero.
+     * see: quotient, mod, divMod
+     */
+    pub pure fn ÷(other: BigInt) → BigInt
+        requires ¬other.isZero()
+        example (BigInt.of(-7) ÷ BigInt.of(2)).toInt() == -4
+        → BigInt.held(_div(store, other.store))
+
+    /**
+     * What is left of the division that rounds towards zero, as `%` on an int is: it has the sign
+     * of this number.
+     *
+     * panics: `other` is zero.
+     * see: mod
+     */
+    pub pure fn %(other: BigInt) → BigInt
+        requires ¬other.isZero()
+        example (BigInt.of(-7) % BigInt.of(2)).toInt() == -1
+        → BigInt.held(_rem(store, other.store))
+
+    /**
+     * This number to a power.
+     *
+     * panics: the power is below zero.
+     */
+    pub pure fn ^(power: int) → BigInt
+        requires power ≥ 0
+        example (BigInt.of(2) ^ 100).toString() == "1267650600228229401496703205376"
+        → BigInt.held(_pow(store, power))
+
+    /** The number with the other sign. */
+    pub pure fn negate() → BigInt
+        example (-BigInt.of(3)).toInt() == -3
+        → BigInt.held(_neg(store))
+
+    /** True where both are the same number. */
+    pub pure fn ==(other: BigInt) → bool
+        → _cmp(store, other.store) == 0
+
+    /** Below zero where this number is the smaller, zero where they are the same, above where it is the larger. */
+    pub pure fn compare(other: BigInt) → int
+        example BigInt.of(2) < BigInt.of(3) ∧ BigInt.of(-2) > BigInt.of(-3)
+        → _cmp(store, other.store)
+
+    /** A number for a table to find it by: the same for numbers that are equal. */
+    pub pure fn hash() → int
+        → _hash(store)
+
+    /** The number without its sign. */
+    pub pure fn abs() → BigInt
+        example BigInt.of(-3).abs().toInt() == 3
+        → BigInt.held(_abs(store))
+
+    /**
+     * This number to a power: `a.pow(n)` is `a ^ n`.
+     *
+     * panics: the power is below zero.
+     */
+    pub pure fn pow(power: int) → BigInt
+        requires power ≥ 0
+        → BigInt.held(_pow(store, power))
+
+    /**
+     * The quotient rounded towards zero, which goes with `%`: `a == a.quotient(b) * b + a % b`.
+     *
+     * panics: `divisor` is zero.
+     * aka: truncatedDiv, quot
+     */
+    pub pure fn quotient(divisor: BigInt) → BigInt
+        requires ¬divisor.isZero()
+        example BigInt.of(-7).quotient(BigInt.of(2)).toInt() == -3
+        → BigInt.held(_quot(store, divisor.store))
+
+    /**
+     * What is left of the division that rounds down, which goes with `÷`: it has the sign of `divisor`,
+     * so for a `divisor` above zero it is from 0 up to it.
+     *
+     * panics: `divisor` is zero.
+     * aka: floorMod, modulo
+     */
+    pub pure fn mod(divisor: BigInt) → BigInt
+        requires ¬divisor.isZero()
+        example BigInt.of(-7).mod(BigInt.of(2)).toInt() == 1
+        → BigInt.held(_mod(store, divisor.store))
+
+    /**
+     * `(a ÷ b, a.mod(b))`: the quotient rounded down and what is left, so that `a == q * b + r`.
+     *
+     * panics: `divisor` is zero.
+     * aka: divRem, divmod
+     */
+    pub pure fn divMod(divisor: BigInt) → (BigInt, BigInt)
+        requires ¬divisor.isZero()
+        → (BigInt.held(_div(store, divisor.store)), BigInt.held(_mod(store, divisor.store)))
+
+    /**
+     * This number to a power, of which only what is left after dividing by `modulus` is kept (and
+     * computed): from 0 up to the modulus.
+     *
+     * panics: the power is below zero, or the modulus is not above zero.
+     * aka: powMod, expMod
+     */
+    pub pure fn modPow(power: BigInt, modulus: BigInt) → BigInt
+        requires power.sign ≥ 0
+        requires modulus.sign > 0
+        example BigInt.of(4).modPow(BigInt.of(13), BigInt.of(497)).toInt() == 445
+        → BigInt.held(_modPow(store, power.store, modulus.store))
+
+    /**
+     * The number from 1 up to the modulus that this one times gives 1 after dividing by the modulus.
+     *
+     * nil: there is none, since this number and the modulus share a divisor.
+     * panics: the modulus is not above zero.
+     * aka: invMod, inverse
+     */
+    pub pure fn modInverse(modulus: BigInt) → BigInt?
+        requires modulus.sign > 0
+        example (BigInt.of(3).modInverse(BigInt.of(11)) ?▷ _.toInt()) == 4
+        example BigInt.of(4).modInverse(BigInt.of(8)) == nil
+        // Euclid's algorithm, keeping what each remainder is as a multiple of this number.
+        var (r0, r1) = (modulus, mod(modulus))
+        var (t0, t1) = (BigInt.of(0), BigInt.of(1))
+        while ¬r1.isZero()
+            let q = r0 ÷ r1
+            (r0, r1) = (r1, r0 - q * r1)
+            (t0, t1) = (t1, t0 - q * t1)
+        → if r0 == BigInt.of(1) then t0.mod(modulus) else nil
+
+    /**
+     * The largest number that divides both; zero where both are zero. Never below zero.
+     *
+     * aka: greatestCommonDivisor, hcf
+     */
+    pub pure fn gcd(other: BigInt) → BigInt
+        example BigInt.of(48).gcd(BigInt.of(-18)).toInt() == 6
+        var (a, b) = (abs(), other.abs())
+        while ¬b.isZero()
+            (a, b) = (b, a % b)
+        → a
+
+    /**
+     * The largest whole number whose square is no more than this one.
+     *
+     * panics: the number is below zero.
+     * aka: isqrt, integer square root
+     */
+    pub pure fn sqrt() → BigInt
+        requires sign ≥ 0
+        example BigInt.of(99).sqrt().toInt() == 9 ∧ BigInt.of(100).sqrt().toInt() == 10
+        if isZero()
+            → self
+        // Newton's method from above: the guesses fall until one is no smaller than the last.
+        var x = BigInt.of(1).shl((bitLength + 1) ÷ 2)
+        var next = (x + self ÷ x).shr(1)
+        while next < x
+            x = next
+            next = (x + self ÷ x).shr(1)
+        → x
+
+    /** How many bits the number without its sign takes; zero takes none. */
+    pub pure fn bitLength → int
+        example BigInt.of(255).bitLength == 8 ∧ BigInt.of(256).bitLength == 9
+        → _bitLength(store)
+
+    /**
+     * The number times two to the count.
+     *
+     * panics: the count is below zero.
+     */
+    pub pure fn shl(count: int) → BigInt
+        requires count ≥ 0
+        example BigInt.of(1).shl(70).toString() == "1180591620717411303424"
+        → BigInt.held(_shl(store, count))
+
+    /**
+     * The number divided by two to the count, rounded down.
+     *
+     * panics: the count is below zero.
+     */
+    pub pure fn shr(count: int) → BigInt
+        requires count ≥ 0
+        example BigInt.of(-5).shr(1).toInt() == -3
+        → BigInt.held(_shr(store, count))
+
+    /**
+     * The number as an int.
+     *
+     * nil: it does not fit one.
+     */
+    pub pure fn toInt() → int?
+        example BigInt.of(7).toInt() == 7 ∧ (BigInt.of(2) ^ 63).toInt() == nil
+        → if _fits(store) then _low(store) else nil
+
+    /** The nearest float; an infinity for a number beyond them. */
+    pub pure fn toFloat() → float
+        example (BigInt.of(10) ^ 20).toFloat() == 1e20
+        → _float(store)
+
+    /** The number in decimal digits, with `-` in front of one below zero. */
+    pub pure fn toString() → str
+        → _text(store, 10)
+
+    /**
+     * The number in digits of a radix, the letters small.
+     *
+     * panics: the radix is outside [2, 36].
+     * aka: toRadix, toStringRadix, toHex
+     */
+    pub pure fn inRadix(radix: int) → str
+        requires 2 ≤ radix ∧ radix ≤ 36
+        example BigInt.of(-255).inRadix(16) == "-ff"
+        → _text(store, radix)
+
+    /** The size of the number, most significant byte first and no zero byte in front; the sign is not in them. Zero is one zero byte. */
+    pub pure fn toBytes() → Bytes
+        example BigInt.of(65537).toBytes().toArray() == [1, 0, 1]
+        → Bytes.held(_bytes(store))
+
+/** Ten to a power. */
+pure fn tenTo(power: int) → BigInt
+    → BigInt.of(10) ^ power
+
+/**
+ * Which whole number is taken for one that lies between two.
+ *
+ * aka: RoundingMode
+ */
+@since("0.2.0")
+pub enum Rounding
+    /** To the nearest; one exactly halfway goes to the even neighbour. What a bank does, and what adds no drift to a sum. */
+    HalfEven,
+    /** To the nearest; one exactly halfway goes away from zero. What is taught at school. */
+    HalfUp,
+    /** To the nearest; one exactly halfway goes towards zero. */
+    HalfDown,
+    /** Away from zero. */
+    Up,
+    /** Towards zero: the digits are cut off. */
+    Down,
+    /** To the larger. */
+    Ceiling,
+    /** To the smaller. */
+    Floor
+
+/** One more than half, exactly half, or less, of the divisor is left: 1, 0, -1. Both are without sign. */
+pure fn half(left: BigInt, divisor: BigInt) → int
+    → left.shl(1).compare(divisor)
+
+/** True if a quotient that was cut off, with something left, is to be one further from zero. */
+pure fn away(mode: Rounding, negative: bool, odd: bool, half: int) → bool
+    match mode
+        Rounding.Up: → true
+        Rounding.Down: → false
+        Rounding.Ceiling: → ¬negative
+        Rounding.Floor: → negative
+        Rounding.HalfUp: → half ≥ 0
+        Rounding.HalfDown: → half > 0
+        Rounding.HalfEven: → half > 0 ∨ (half == 0 ∧ odd)
+
+/** n divided by d, as the whole number the mode takes. d is not zero. */
+pure fn rounded(n: BigInt, d: BigInt, mode: Rounding) → BigInt
+    example rounded(BigInt.of(5), BigInt.of(2), Rounding.HalfEven).toInt() == 2
+    example rounded(BigInt.of(7), BigInt.of(2), Rounding.HalfEven).toInt() == 4
+    example rounded(BigInt.of(-5), BigInt.of(2), Rounding.HalfUp).toInt() == -3
+    example rounded(BigInt.of(-5), BigInt.of(2), Rounding.Ceiling).toInt() == -2
+    example rounded(BigInt.of(5), BigInt.of(-2), Rounding.Floor).toInt() == -3
+    let q = n.quotient(d)
+    let left = n % d
+    if left.isZero()
+        → q
+    let negative = n.sign ≠ d.sign
+    if ¬away(mode, negative, ¬q.isEven(), half(left.abs(), d.abs()))
+        → q
+    → if negative then q - BigInt.of(1) else q + BigInt.of(1)
+
+/** The digits of a text, if it is one or more of them and nothing else. */
+pure fn allDigits(text: str) → bool
+    → text ≠ "" ∧ (∀ c ∈ text.chars(): c ≥ '0' ∧ c ≤ '9')
+
+/** A power of ten as a text writes it after an `e`: digits with a sign in front or none. */
+pure fn powerOf(text: str) → int?
+    let digits = if text.startsWith("-") ∨ text.startsWith("+") then text.substring(1) else text
+    if ¬allDigits(digits) ∨ digits.length > 9
+        → nil
+    → text.toInt()
+
+/**
+ * A decimal fraction that is exact: a whole number and how many of its digits are after the
+ * point. It is a value: an operation gives a new number and changes none.
+ *
+ * aka: BigDecimal, numeric, money, fixed point
+ */
+@since("0.2.0")
+pub class Decimal
+    /** The number without its point: 19.99 is 1999. */
+    var digits: BigInt = BigInt.of(0)
+    /** How many of the digits are after the point; never below zero. */
+    var places: int = 0
+
+    static pure fn made(digits: BigInt, places: int) → Decimal
+        let d = Decimal()
+        d.digits = digits
+        d.places = places
+        → d
+
+    /** The decimal an int is, with nothing after the point. */
+    pub static pure fn of(n: int) → Decimal
+        example Decimal.of(7).toString() == "7"
+        → Decimal.made(BigInt.of(n), 0)
+
+    /**
+     * A whole number with its last `places` digits after the point: `Decimal.ofBig(BigInt.of(1999), 2)` is 19.99.
+     *
+     * panics: `places` is below zero.
+     * aka: ofUnscaled, valueOf
+     */
+    pub static pure fn ofBig(digits: BigInt, places: int = 0) → Decimal
+        requires places ≥ 0
+        example Decimal.ofBig(BigInt.of(1999), 2).toString() == "19.99"
+        → Decimal.made(digits, places)
+
+    /**
+     * The decimal a text writes: digits with a point among them or none, a sign in front or none,
+     * and a power of ten after an `e` or none (`-12.50`, `.5`, `1.5e3`, `25E-4`). The places after
+     * the point are kept: "2.50" has two.
+     *
+     * nil: the text is anything else, `NaN` and `Infinity` among it.
+     * aka: fromString, valueOf
+     */
+    pub static pure fn parse(text: str) → Decimal?
+        example (Decimal.parse("19.99") ?▷ _.toString()) == "19.99"
+        example (Decimal.parse("-.5") ?▷ _.toString()) == "-0.5"
+        example (Decimal.parse("1.5e3") ?▷ _.toString()) == "1500"
+        example (Decimal.parse("25E-4") ?▷ _.toString()) == "0.0025"
+        example Decimal.parse("1.") == nil ∧ Decimal.parse("e5") == nil ∧ Decimal.parse("NaN") == nil
+        let low = text.toLower()
+        let mark = low.indexOf("e")
+        let number = if mark ≥ 0 then low.substring(0, mark) else low
+        let power = if mark ≥ 0 then powerOf(low.substring(mark + 1)) ?? → nil else 0
+        let sign = if number.startsWith("-") ∨ number.startsWith("+") then 1 else 0
+        let point = number.indexOf(".")
+        let whole = if point ≥ 0 then number.substring(sign, point) else number.substring(sign)
+        let rest = if point ≥ 0 then number.substring(point + 1) else ""
+        if ¬allDigits(whole + rest) ∨ (point ≥ 0 ∧ rest == "")
+            → nil
+        let digits = BigInt.parse(number.substring(0, sign) + whole + rest) ?? → nil
+        let places = rest.length - power
+        → if places ≥ 0 then Decimal.made(digits, places) else Decimal.made(digits * tenTo(-places), 0)
+
+    /**
+     * The decimal with the fewest digits that is this float and no other: 0.1 gives 0.1, though
+     * the float itself is a little more.
+     *
+     * nil: the float is no number, or an infinity.
+     */
+    pub static pure fn ofFloat(x: float) → Decimal?
+        example (Decimal.ofFloat(0.1) ?▷ _.toString()) == "0.1"
+        example (Decimal.ofFloat(-2.5) ?▷ _.toString()) == "-2.5"
+        → Decimal.parse(x.toString())
+
+    /** How many digits are after the point. */
+    pub pure fn scale → int
+        example (Decimal.parse("2.50") ?▷ _.scale) == 2
+        → places
+
+    /** The number without its point: 1999 for 19.99. */
+    pub pure fn unscaled → BigInt
+        → digits
+
+    /** -1, 0 or 1: whether the number is below zero, zero, or above. */
+    pub pure fn sign → int
+        → digits.sign
+
+    /** True for zero, with however many places. */
+    pub pure fn isZero() → bool
+        → digits.isZero()
+
+    /** The digits of this number as they are with `count` places, which is no fewer than it has. */
+    pure fn widened(count: int) → BigInt
+        → if count == places then digits else digits * tenTo(count - places)
+
+    /** The sum, exactly, with the places of whichever has more. */
+    pub pure fn +(other: Decimal) → Decimal
+        example (Decimal.parse("1.10")! + Decimal.parse("1.9")!).toString() == "3.00"
+        let count = max(places, other.places)
+        → Decimal.made(widened(count) + other.widened(count), count)
+
+    /** The difference, exactly, with the places of whichever has more. */
+    pub pure fn -(other: Decimal) → Decimal
+        example (Decimal.parse("1")! - Decimal.parse("0.25")!).toString() == "0.75"
+        let count = max(places, other.places)
+        → Decimal.made(widened(count) - other.widened(count), count)
+
+    /** The product, exactly: it has the places of both together. */
+    pub pure fn *(other: Decimal) → Decimal
+        example (Decimal.parse("1.5")! * Decimal.parse("0.25")!).toString() == "0.375"
+        → Decimal.made(digits * other.digits, places + other.places)
+
+    /** The number with the other sign. */
+    pub pure fn negate() → Decimal
+        → Decimal.made(-digits, places)
+
+    /** The number without its sign. */
+    pub pure fn abs() → Decimal
+        → Decimal.made(digits.abs(), places)
+
+    /** True where both are the same number, whatever places they are written with: 2.5 == 2.50. */
+    pub pure fn ==(other: Decimal) → bool
+        example Decimal.parse("2.5")! == Decimal.parse("2.50")!
+        → compare(other) == 0
+
+    /** Below zero where this number is the smaller, zero where they are the same, above where it is the larger. */
+    pub pure fn compare(other: Decimal) → int
+        example Decimal.parse("0.3")! < Decimal.parse("0.30001")! ∧ Decimal.parse("-1")! < Decimal.parse("0.5")!
+        let count = max(places, other.places)
+        → widened(count).compare(other.widened(count))
+
+    /** A number for a table to find it by: the same for decimals that are equal. */
+    pub pure fn hash() → int
+        let plain = normalized()
+        → plain.digits.hash() * 31 + plain.places
+
+    /**
+     * This number divided by another, to so many places after the point.
+     *
+     * panics: `divisor` is zero, or `places` is below zero.
+     * aka: div, quotient
+     */
+    pub pure fn divide(divisor: Decimal, places: int, rounding: Rounding = Rounding.HalfEven) → Decimal
+        requires ¬divisor.isZero()
+        requires places ≥ 0
+        example Decimal.of(1).divide(Decimal.of(3), 4).toString() == "0.3333"
+        example Decimal.of(2).divide(Decimal.of(3), 2).toString() == "0.67"
+        example Decimal.parse("10")!.divide(Decimal.parse("0.4")!, 0).toString() == "25"
+        // digits / 10^own ÷ (divisor.digits / 10^divisor.places), times 10^places
+        let shift = places + divisor.places - scale
+        let top = if shift ≥ 0 then digits * tenTo(shift) else digits
+        let bottom = if shift ≥ 0 then divisor.digits else divisor.digits * tenTo(-shift)
+        → Decimal.made(rounded(top, bottom, rounding), places)
+
+    /**
+     * The number with so many places after the point: rounded where it has more, and with zeros
+     * added where it has fewer.
+     *
+     * panics: `places` is below zero.
+     * aka: setScale, quantize, toFixed
+     */
+    pub pure fn round(places: int, rounding: Rounding = Rounding.HalfEven) → Decimal
+        requires places ≥ 0
+        example Decimal.parse("2.345")!.round(2).toString() == "2.34"
+        example Decimal.parse("2.345")!.round(2, Rounding.HalfUp).toString() == "2.35"
+        example Decimal.parse("-2.5")!.round(0).toString() == "-2"
+        example Decimal.parse("2.5")!.round(3).toString() == "2.500"
+        if places ≥ scale
+            → Decimal.made(widened(places), places)
+        → Decimal.made(rounded(digits, tenTo(scale - places), rounding), places)
+
+    /**
+     * The whole number this one is rounded to; with no rounding given, what is after the point is dropped.
+     *
+     * aka: toBigInt, truncate, integerPart
+     */
+    pub pure fn whole(rounding: Rounding = Rounding.Down) → BigInt
+        example Decimal.parse("-19.99")!.whole().toInt() == -19
+        example Decimal.parse("19.5")!.whole(Rounding.HalfUp).toInt() == 20
+        → round(0, rounding).digits
+
+    /**
+     * The same number with no zero at the end after the point: 2.500 is 2.5, and 3.00 is 3.
+     *
+     * aka: stripTrailingZeros, normalize
+     */
+    pub pure fn normalized() → Decimal
+        example Decimal.parse("2.500")!.normalized().toString() == "2.5"
+        example Decimal.parse("0.00")!.normalized().toString() == "0"
+        if digits.isZero()
+            → Decimal.made(digits, 0)
+        let ten = BigInt.of(10)
+        var (left, count) = (digits, places)
+        while count > 0 ∧ (left % ten).isZero()
+            (left, count) = (left.quotient(ten), count - 1)
+        → Decimal.made(left, count)
+
+    /**
+     * This number to a power, exactly.
+     *
+     * panics: the power is below zero.
+     */
+    pub pure fn pow(power: int) → Decimal
+        requires power ≥ 0
+        example Decimal.parse("1.1")!.pow(3).toString() == "1.331"
+        → Decimal.made(digits ^ power, places * power)
+
+    /** The nearest float. */
+    pub pure fn toFloat() → float
+        example Decimal.parse("0.1")!.toFloat() == 0.1
+        → toString().toFloat() ?? 0.0
+
+    /** The number in digits, with all its places after the point and never a power of ten: "-0.0025", "3.00". */
+    pub pure fn toString() → str
+        let text = digits.abs().toString()
+        let lead = if digits.sign < 0 then "-" else ""
+        if places == 0
+            → lead + text
+        let full = "0" * max(0, places + 1 - text.length) + text
+        let cut = full.length - places
+        → lead + full.substring(0, cut) + "." + full.substring(cut)

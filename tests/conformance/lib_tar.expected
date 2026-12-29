@@ -1,0 +1,24 @@
+8704 0 true
+readme.txt: File, 24 bytes, mode 420, 1700000000
+bin/run.sh: File, 22 bytes, mode 493, 0
+logs/: Directory, 0 bytes, mode 493, 1700000000
+latest: Link, 0 bytes, mode 511, 0 → readme.txt
+(long, 160): File, 23 bytes, mode 420, 0
+blåbær.txt: File, 6 bytes, mode 420, 0
+data/zeros.bin: File, 1000 bytes, mode 420, 0
+A tar made by Nordvest.
+found under a long name æøå
+true false true 1000 493
+2 Second.
+true false
+true true
+true true true
+Ok(7) Ok(7) true
+Ok(5)
+A tar made by Nordvest.
+true false found under a long name
+Err("the tar holds ../outside.txt, which would be written outside unpacked") false false
+the data is not a tar
+the tar is cut short
+the data is not a tar, or is damaged: the checksum of a header does not match
+Ok([])

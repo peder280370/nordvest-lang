@@ -1,0 +1,49 @@
+// std.archive: a tar written, read back, inside gzip, and unpacked.
+
+import std.archive
+import std.bytes
+import std.fs
+
+fn main()
+    let tar = Tar()
+    tar.addText("readme.txt", "A tar made by Nordvest.\n", modified: 1700000000)
+    tar.add("bin/run.sh", Bytes.ofStr("#!/bin/sh\nexec ./main\n"), mode: 493)
+    tar.addDirectory("logs", modified: 1700000000)
+    tar.addLink("latest", "readme.txt")
+    let long = "a/{"very-long-directory-name/" * 6}file.txt"
+    tar.addText(long, "found under a long name")
+    tar.addText("blåbær.txt", "æøå")
+    tar.add("data/zeros.bin", Bytes.zeros(1000))
+
+    let data = tar.toBytes()
+    println("{data.length} {data.length % 512} {tar.toBytes().equals(data)}")
+    let read = Tar.read(data)!
+    for e in read.entries
+        println("{if e.name.length > 40 then "(long, {e.name.length})" else e.name}: {e.kind}, {e.size} bytes, mode {e.mode}, {e.modified}{if e.link ≠ "" then " → {e.link}" else ""}")
+    println("{read.text("readme.txt") ?? "?"}{read.text(long) ?? "?"} {read.text("blåbær.txt") ?? "?"}")
+    println("{read.has("logs/")} {read.has("nope")} {read.bytes("logs/") == nil} {read.bytes("data/zeros.bin") ?▷ _.length} {read.entry("bin/run.sh") ?▷ _.mode}")
+
+    // The same name twice: the later one is what unpacking would leave.
+    read.addText("readme.txt", "Second.\n")
+    println("{read.names.filter(n → n == "readme.txt").length} {read.text("readme.txt") ?? "?"}{read.remove("readme.txt")} {read.has("readme.txt")}")
+
+    // A .tar.gz is the tar inside gzip; `save` and `open` go by the name and by what the file holds.
+    println("{tar.save("out.tar.gz")} {tar.save("out.tar")}")
+    let packed = readBytes("out.tar.gz")!
+    println("{Gzip.marked(packed)} {packed.length < data.length ÷ 5} {sizeOf("out.tar") == data.length}")
+    println("{Tar.open("out.tar.gz") ?▷ _.names.length} {Tar.open("out.tar") ?▷ _.names.length} {Tar.open("nowhere.tar").isErr()}")
+
+    println(tar.extractTo("unpacked"))
+    println("{readText("unpacked/readme.txt") ?? "?"}{isDir("unpacked/logs")} {exists("unpacked/latest")} {readText(joinPath("unpacked", long)) ?? "?"}")
+    let evil = Tar()
+    evil.addText("fine.txt", "fine")
+    evil.addText("../outside.txt", "not fine")
+    println("{evil.extractTo("unpacked")} {exists("unpacked/fine.txt")} {exists("outside.txt")}")
+
+    // What is not a tar, one cut short, and one with a header changed.
+    println(Tar.read(Bytes.ofStr("this is not a tar archive. " * 40)).error() ?? "read")
+    println(Tar.read(data.slice(0, 520)).error() ?? "read")
+    let broken = data.slice(0, data.length)
+    broken[0] = 88
+    println(Tar.read(broken).error() ?? "read")
+    println(Tar.read(Bytes()) ?▷ _.names)

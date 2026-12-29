@@ -1,0 +1,23 @@
+text: 9000 → under a tenth, back true
+noise: 3000 → no smaller, back true
+zeros: 100000 → under a tenth, back true
+nothing: 0 → no smaller, back true
+true true true
+true
+Ok("hello")
+Ok("hi")
+true false [31, 139, 8, 0] true
+true
+[8, 0, 241, 83, 101, 0, 255, 120, 46, 116, 120, 116, 0] Ok("x")
+Ok("one, two")
+[120, 156] true
+true
+limit: the data expands to more than the limit of 1000 bytes
+within the limit: 9000 bytes
+a bomb: the data expands to more than the limit of 1000000 bytes
+cut short: the compressed data ends before it is finished
+changed: the gzip data is damaged: its checksum does not match
+not gzip: the data is not gzip
+not zlib: the data is not zlib
+not deflate: the data is not compressed with DEFLATE, or is damaged
+zlib changed: the zlib data ends before it is finished

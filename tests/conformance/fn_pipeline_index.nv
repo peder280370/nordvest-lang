@@ -1,0 +1,13 @@
+// The hole of a pipeline as an index: what the step before gave says which element.
+
+fn main()
+    let names = ["ada", "bo", "cy"]
+    let places = ["second": 1, "third": 2, "tenth": 9]
+    println(1 ▷ names[_])
+    println(places["third"] ?▷ names[_])
+    println(places["fourth"] ?▷ names[_] ?? "nobody")
+    println(places["tenth"] ?▷ names.get(_) ?? "nobody")
+    let grid = [[1, 2], [3, 4]]
+    println(1 ▷ grid[_][0])
+    println(0 ▷ grid[1][_])
+    println([i ▷ names[_].length for i in [0, 2]])

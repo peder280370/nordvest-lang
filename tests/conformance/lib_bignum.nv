@@ -1,0 +1,60 @@
+// std.bignum: whole numbers of any size.
+
+import std.bignum
+import std.bytes
+
+fn factorial(n: int) → BigInt
+    var product = BigInt.of(1)
+    for i in [2, n]
+        product = product * BigInt.of(i)
+    → product
+
+fn fibonacci(n: int) → BigInt
+    var (a, b) = (BigInt.of(0), BigInt.of(1))
+    for i in [0, n[
+        (a, b) = (b, a + b)
+    → a
+
+fn main()
+    let big = factorial(30)
+    println("30! = {big}")
+    println("fib(200) = {fibonacci(200)}")
+    println("2^127 - 1 = {(BigInt.of(2) ^ 127) - BigInt.of(1)}")
+
+    // Arithmetic rounds as it does for an int: ÷ down, % with the division towards zero.
+    let a = BigInt.parse("-1000000000000000000000000000007")!
+    let b = BigInt.of(1000000007)
+    println("{a ÷ b} {a % b}")
+    println("{a.quotient(b)} {a.mod(b)}")
+    println("{-7 ÷ 2} {-7 % 2}")
+    let (q, r) = a.divMod(b)
+    println(q * b + r == a)
+
+    println("{a < b} {a.abs() > b} {a == a + BigInt.of(0)} {-a == a.abs()}")
+    println("{a.sign} {b.sign} {(a - a).sign} {(a - a).isZero()}")
+    println([BigInt.of(30), big, a, BigInt.of(-2)].sorted())
+    println([big: "30!"][factorial(30)] ?? "not found")
+
+    println("{big.toInt() ?? -1} {factorial(20).toInt() ?? -1} {big.toFloat()}")
+    println("{BigInt.parse("ff_ff") == nil} {BigInt.parse("") == nil} {BigInt.parse("-0")!} {BigInt.parse("+12")!}")
+    println("{BigInt.parse("zz", 36)!} {big.inRadix(16)} {BigInt.of(-5).inRadix(2)}")
+    println(BigInt.ofBytes(Bytes.of([1, 0, 0, 0, 0, 0, 0, 0, 0])) == BigInt.of(2) ^ 64)
+    println(big.toBytes().toHex())
+
+    println("{BigInt.of(48).gcd(BigInt.of(180))} {big.gcd(fibonacci(200))} {BigInt.of(0).gcd(BigInt.of(0))}")
+    println("{(BigInt.of(10) ^ 40).sqrt()} {BigInt.of(2).shl(100).sqrt()}")
+    println("{big.bitLength} {big.shr(100)} {BigInt.of(-1).shr(64)} {BigInt.of(1).shl(64)}")
+
+    // The numbers of a small RSA key: what one of them hides, the other shows.
+    let p = BigInt.parse("170141183460469231731687303715884105727")!
+    let m = p * BigInt.parse("2305843009213693951")!
+    let phi = (p - BigInt.of(1)) * BigInt.parse("2305843009213693950")!
+    let e = BigInt.of(65537)
+    let d = e.modInverse(phi)!
+    let message = BigInt.parse("1234567890123456789012345678901234567890")!
+    let hidden = message.modPow(e, m)
+    println("{hidden ≠ message} {hidden.modPow(d, m) == message}")
+    println(BigInt.of(6).modInverse(BigInt.of(9)) == nil)
+
+    println("{BigInt.ofFloat(1e20)!} {BigInt.ofFloat(-0.5)!} {BigInt.ofFloat(∞) == nil}")
+    println(factorial(1000).toString().length)

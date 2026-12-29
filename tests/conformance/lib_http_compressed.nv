@@ -1,0 +1,78 @@
+// std.http: answers sent as gzip to one who takes it, a client that expands them, and a server
+// that stops when the program is told to.
+
+import std.http
+import std.archive
+import std.bytes
+import std.signal
+import std.time
+
+fn page(req: Request) → Response
+    → Response.html("<ul>{"<li>blåbær og fløte</li>" * 300}</ul>")
+
+fn note(req: Request) → Response
+    → Response.text("short")
+
+fn picture(req: Request) → Response
+    → Response.binary(Bytes.zeros(4000), "image/png")
+
+fn packedAlready(req: Request) → Response
+    → Response.binary(Gzip.compress(Bytes.ofStr("made earlier " * 200)), "text/plain").with("Content-Encoding", "gzip")
+
+fn zlibbed(req: Request) → Response
+    → Response.binary(Zlib.compress(Bytes.ofStr("from a server that says deflate " * 100)), "text/plain").with("Content-Encoding", "deflate")
+
+fn damaged(req: Request) → Response
+    → Response.binary(Bytes.ofStr("this is not gzip at all"), "text/plain").with("Content-Encoding", "gzip")
+
+fn show(what: str, r: Response)
+    println("{what}: {r.status}, {r.size} bytes, encoding {r.header("Content-Encoding") ?? "none"}, vary {r.header("Vary") ?? "none"}")
+
+fn main()
+    let app = Router()
+    app.use(compressed)
+    app.get("/", page)
+    app.get("/note", note)
+    app.get("/picture", picture)
+    app.get("/packed", packedAlready)
+    let plain = Router()
+    plain.get("/zlib", zlibbed)
+    plain.get("/damaged", damaged)
+
+    // Without a server: what the middleware does with a request.
+    let whole = app.handle(Request.of("GET", "/"))
+    let asked = app.handle(Request.of("GET", "/", headers: ["Accept-Encoding": "br, gzip"]))
+    show("not asked for", whole)
+    show("asked for", asked)
+    println("{asked.size < whole.size ÷ 20} {Gzip.expand(asked.bytes).value() ?▷ _.equals(whole.bytes) ?? false}")
+    show("refused", app.handle(Request.of("GET", "/", headers: ["Accept-Encoding": "gzip;q=0, identity"])))
+    show("too small", app.handle(Request.of("GET", "/note", headers: ["Accept-Encoding": "gzip"])))
+    show("a picture", app.handle(Request.of("GET", "/picture", headers: ["Accept-Encoding": "gzip"])))
+    show("missing", app.handle(Request.of("GET", "/nowhere", headers: ["Accept-Encoding": "gzip"])))
+
+    // Over a connection: the client says it takes gzip, and gives the body as it was meant.
+    let server = Server(app.handle)
+    server.stopOn([Signal.Hangup])
+    let port = server.start("127.0.0.1", 0) ?? → println("could not listen")
+    let at = "http://127.0.0.1:{port}"
+    let got = Http.get("{at}/")!
+    show("fetched", got)
+    println("{got.text == whole.text} {got.header("Content-Length") == "{got.size}"}")
+    // One who asks for an encoding by name gets what was sent.
+    let raw = Http.get("{at}/", headers: ["Accept-Encoding": "gzip"])!
+    show("fetched as sent", raw)
+    println(Gzip.marked(raw.bytes))
+    show("fetched plain", Http.get("{at}/", headers: ["Accept-Encoding": "identity"])!)
+    println(Http.get("{at}/packed") ?▷ _.text.length)
+
+    let other = Server(plain.handle)
+    let second = other.start("127.0.0.1", 0) ?? → println("could not listen")
+    println(Http.get("http://127.0.0.1:{second}/zlib") ?▷ _.text.length)
+    println(Http.get("http://127.0.0.1:{second}/damaged").error() ?▷ _.message().contains("cannot be expanded"))
+    other.stop()
+    other.wait()
+
+    // Told to stop, as Ctrl-C tells a server that listens for it.
+    _ = Signals.raise(Signal.Hangup)
+    server.wait()
+    println("stopped: {Http.get("{at}/", timeout: Duration(500)).isErr()}")

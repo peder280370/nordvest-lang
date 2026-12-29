@@ -1,0 +1,16 @@
+not asked for: 200, 8109 bytes, encoding none, vary Accept-Encoding
+asked for: 200, 94 bytes, encoding gzip, vary Accept-Encoding
+true true
+refused: 200, 8109 bytes, encoding none, vary Accept-Encoding
+too small: 200, 5 bytes, encoding none, vary none
+a picture: 200, 4000 bytes, encoding none, vary none
+missing: 404, 14 bytes, encoding none, vary none
+fetched: 200, 8109 bytes, encoding none, vary Accept-Encoding
+true true
+fetched as sent: 200, 94 bytes, encoding gzip, vary Accept-Encoding
+true
+fetched plain: 200, 8109 bytes, encoding none, vary Accept-Encoding
+Ok(2600)
+Ok(3200)
+true
+stopped: true

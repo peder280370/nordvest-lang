@@ -1,0 +1,59 @@
+// std.archive: DEFLATE with gzip and zlib around it, limits, and what is refused.
+
+import std.archive
+import std.bytes
+import std.hash
+
+fn outcome(what: str, r: Result<Bytes>)
+    match r
+        Ok(b): println("{what}: {b.length} bytes")
+        Err(e): println("{what}: {e}")
+
+fn main()
+    let text = Bytes.ofStr("the quick brown fox jumps over the lazy dog. " * 200)
+    // Bytes with no pattern to them, from a generator that gives the same on every run.
+    let noise = Bytes()
+    var seed = 12345
+    for i in [0, 3000[
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        noise.append(seed ÷ 65536 % 256)
+
+    for (name, data) in [("text", text), ("noise", noise), ("zeros", Bytes.zeros(100000)), ("nothing", Bytes())]
+        let packed = Deflate.compress(data)
+        let back = Deflate.expand(packed)!
+        println("{name}: {data.length} → {if packed.length < data.length ÷ 10 then "under a tenth" else if packed.length < data.length then "smaller" else "no smaller"}, back {back.equals(data)}")
+
+    // More is searched for less at a higher level, and level 0 only wraps the bytes.
+    let sizes = [Deflate.compress(text, level).length for level in [0, 1, 6, 9]]
+    println("{sizes[0] > text.length} {sizes[1] ≥ sizes[2]} {sizes[2] ≥ sizes[3]}")
+    println(∀ level ∈ [0, 9]: Deflate.expand(Deflate.compress(noise, level)).value() ?▷ _.equals(noise) ?? false)
+
+    // A stream every reader knows: "hello" from zlib, and one that is the bytes themselves.
+    println(Deflate.expand(Bytes.of([0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00])) ?▷ _.toStr())
+    println(Deflate.expand(Bytes.of([1, 2, 0, 0xFD, 0xFF, 104, 105])) ?▷ _.toStr())
+
+    // gzip and zlib are the same stream with a header and a checksum.
+    let gz = Gzip.compress(text)
+    println("{Gzip.marked(gz)} {Gzip.marked(text)} {gz.toArray().take(4)} {Gzip.expand(gz).value() ?▷ _.equals(text) ?? false}")
+    println(Gzip.compress(text).equals(gz))
+    let named = Gzip.compress(Bytes.ofStr("x"), name: "x.txt", modified: 1700000000)
+    println("{named.toArray().slice(3, 16)} {Gzip.expand(named) ?▷ _.toStr()}")
+    let two = Gzip.compress(Bytes.ofStr("one, "))
+    two.appendBytes(Gzip.compress(Bytes.ofStr("two")))
+    println(Gzip.expand(two) ?▷ _.toStr())
+    let zz = Zlib.compress(text, level: 9)
+    println("{zz.toArray().take(2)} {Zlib.expand(zz).value() ?▷ _.equals(text) ?? false}")
+    println(crc32Bytes(text) == gz.u32(gz.length - 8, ByteOrder.Little))
+
+    // What is refused: a limit, a cut, a changed byte, and what is something else.
+    outcome("limit", Gzip.expand(gz, limit: 1000))
+    outcome("within the limit", Gzip.expand(gz, limit: 9000))
+    outcome("a bomb", Deflate.expand(Deflate.compress(Bytes.zeros(10000000)), limit: 1000000))
+    outcome("cut short", Gzip.expand(gz.slice(0, gz.length - 20)))
+    let changed = gz.slice(0, gz.length)
+    changed[gz.length - 6] = changed[gz.length - 6] ⊕ 1
+    outcome("changed", Gzip.expand(changed))
+    outcome("not gzip", Gzip.expand(text))
+    outcome("not zlib", Zlib.expand(gz))
+    outcome("not deflate", Deflate.expand(Bytes.of([0xFF, 0xFF, 0xFF])))
+    outcome("zlib changed", Zlib.expand(zz.slice(0, zz.length - 1)))

@@ -374,4 +374,79 @@ uint64_t nv_plat_entropy(void) {
 void *nv_plat_pages_alloc(int64_t bytes) { return VirtualAlloc(NULL, (SIZE_T)bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
 void nv_plat_pages_free(void *p, int64_t bytes) { (void)bytes; if (p) VirtualFree(p, 0, MEM_RELEASE); }
 
+/* ── signals ────────────────────────────────────────────────────────────────
+ * Windows has no signals. What it has that a program is told in the same way is what its console
+ * says: Ctrl-C (the interrupt), Ctrl-Break (quit), the window being closed (hangup), and the user
+ * logging off or the machine shutting down (terminate). The console calls on_console on a thread
+ * it makes for the purpose, which may lock and wake as any thread may. */
+static volatile LONG64 g_sig_arrived[NV_SIG_COUNT];
+static volatile LONG g_sig_what[NV_SIG_COUNT];           /* NV_SIG_KEEP + 1 and so on; 0 is the system's own way */
+static CRITICAL_SECTION g_sig_lock;
+static CONDITION_VARIABLE g_sig_came;
+static INIT_ONCE g_sig_once = INIT_ONCE_STATIC_INIT;
+
+static void signal_arrived(int sig) {
+    EnterCriticalSection(&g_sig_lock);
+    g_sig_arrived[sig]++;
+    WakeAllConditionVariable(&g_sig_came);
+    LeaveCriticalSection(&g_sig_lock);
+}
+static BOOL WINAPI on_console(DWORD kind) {
+    int sig = kind == CTRL_C_EVENT ? NV_SIG_INTERRUPT : kind == CTRL_BREAK_EVENT ? NV_SIG_QUIT : kind == CTRL_CLOSE_EVENT ? NV_SIG_HANGUP : NV_SIG_TERMINATE;
+    LONG what = g_sig_what[sig];
+    if (what == NV_SIG_IGNORE + 1) return TRUE;
+    if (what != NV_SIG_KEEP + 1) return FALSE;          /* the system's own way: the process ends */
+    signal_arrived(sig);
+    return TRUE;
+}
+static BOOL CALLBACK signal_begin(PINIT_ONCE once, PVOID arg, PVOID *out) {
+    (void)once; (void)arg; (void)out;
+    InitializeCriticalSection(&g_sig_lock);
+    InitializeConditionVariable(&g_sig_came);
+    return SetConsoleCtrlHandler(on_console, TRUE);
+}
+static bool signal_known(int sig) { return sig == NV_SIG_INTERRUPT || sig == NV_SIG_TERMINATE || sig == NV_SIG_HANGUP || sig == NV_SIG_QUIT; }
+bool nv_plat_signal_set(int sig, int what) {
+    if (!signal_known(sig)) return false;
+    if (!InitOnceExecuteOnce(&g_sig_once, signal_begin, NULL, NULL)) return false;
+    InterlockedExchange(&g_sig_what[sig], what == NV_SIG_DEFAULT ? 0 : what + 1);
+    return true;
+}
+int64_t nv_plat_signal_count(int sig) { return sig < 0 || sig >= NV_SIG_COUNT ? 0 : (int64_t)g_sig_arrived[sig]; }
+int nv_plat_signal_wait(int64_t *seen, int64_t timeout_ms) {
+    if (!InitOnceExecuteOnce(&g_sig_once, signal_begin, NULL, NULL)) return -1;
+    ULONGLONG until = GetTickCount64() + (ULONGLONG)(timeout_ms > 0 ? timeout_ms : 0);
+    EnterCriticalSection(&g_sig_lock);
+    for (;;) {
+        for (int i = 0; i < NV_SIG_COUNT; i++) {
+            if (seen[i] < 0 || g_sig_arrived[i] <= seen[i]) continue;
+            seen[i]++;
+            LeaveCriticalSection(&g_sig_lock);
+            return i;
+        }
+        ULONGLONG now = GetTickCount64();
+        if (timeout_ms >= 0 && now >= until) break;
+        SleepConditionVariableCS(&g_sig_came, &g_sig_lock, timeout_ms < 0 ? INFINITE : (DWORD)(until - now));
+    }
+    LeaveCriticalSection(&g_sig_lock);
+    return -1;
+}
+/* To this process, a signal that is kept arrives as if the console had said it, and one that is not ends
+   it. Another process can only be ended. */
+bool nv_plat_signal_send(int64_t pid, int sig) {
+    if (sig < 0 || sig >= NV_SIG_COUNT) return false;
+    if (pid == (int64_t)GetCurrentProcessId()) {
+        if (signal_known(sig) && g_sig_what[sig] == NV_SIG_IGNORE + 1) return true;
+        if (signal_known(sig) && g_sig_what[sig] == NV_SIG_KEEP + 1) { signal_arrived(sig); return true; }
+        if (sig == NV_SIG_KILL || signal_known(sig)) ExitProcess(3);
+        return false;
+    }
+    if (sig != NV_SIG_KILL && sig != NV_SIG_TERMINATE) return false;
+    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
+    if (!h) return false;
+    BOOL ok = TerminateProcess(h, 1);
+    CloseHandle(h);
+    return ok != 0;
+}
+
 #endif

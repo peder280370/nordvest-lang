@@ -1,0 +1,30 @@
+["readme.txt", "src/main.nv", "bin/run.sh", "data/zeros.bin", "blåbær/søt.txt", "empty/"]
+[80, 75, 3, 4] true true
+readme.txt: 24 bytes, as it is, mode 420, 1700000000, directory false
+src/main.nv: 1450 bytes, compressed, mode 420, 315532800, directory false
+bin/run.sh: 22 bytes, as it is, mode 493, 315532800, directory false
+data/zeros.bin: 20000 bytes, compressed, mode 420, 315532800, directory false
+blåbær/søt.txt: 6 bytes, as it is, mode 420, 315532800, directory false
+empty/: 0 bytes, as it is, mode 493, 315532800, directory true
+Ok("A zip made by Nordvest.
+")
+Ok("æøå")
+true false true 493
+zeros: 20000 bytes
+missing: the zip has no file nope
+over the limit: data/zeros.bin is 20000 bytes, more than the limit of 1000
+true false
+["readme.txt", "src/main.nv", "bin/run.sh", "blåbær/søt.txt", "empty/", "new.txt"]
+Ok("Changed.
+") Ok(1450) 493
+Ok(5)
+Changed.
+true æøå
+Err("the zip holds ../../outside.txt, which would be written outside unpacked")
+false false false
+["a/b.txt", "a/b.txt", "abs/x", "refused", "refused", "refused", "dir"]
+the data is not a zip: it has no directory at its end
+the data is not a zip: it has no directory at its end
+a changed byte: readme.txt is damaged: its checksum does not match
+the data is not a zip: it has no directory at its end
+70000 true

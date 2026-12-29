@@ -41,6 +41,8 @@ a different result.
 | `"{}"` or `"a{2}"` as text | `{` in a string starts an interpolation. Write `\{`, or a raw string `r"…"` |
 | `x++` | `x += 1` |
 | `"select … where id = " + id`, `f"… {id}"` as SQL | `db.query("select … where id = {id}")`: a literal given to `std.sql` is the query, and `{id}` is bound, not pasted. A `str` is not a query (`sql-text`) |
+| `BigInteger`, `BigDecimal`, money in a `float` | `BigInt` and `Decimal` of `std.bignum`. The operators take two of one kind (`a + BigInt.of(1)`), and a quotient says its places: `a.divide(b, 2)` |
+| `signal(SIGINT, handler)`, `process.on("SIGINT", …)` | `Signals.listen([Signal.Interrupt]).wait()` of `std.signal`, in a task; `server.stopOn()` for a server of `std.http` |
 | Reflection to turn an object into JSON or a row | `@derive(Value)` on the type: `x.toValue()`, `T.fromValue(v)` |
 | `0 <= i < n` | `0 ≤ i ∧ i < n`, or `i ∈ [0, n[`. A comparison is not chained |
 | `guard cond else` | `guard let x = e else` only; on a condition, `if` with the `return` below it |
@@ -839,6 +841,44 @@ fn main()
 1 a.pdf 3
 2 b'; -- 12
 1 more
+```
+
+## Exact numbers, archives, signals
+
+`std.bignum` has whole numbers of any size and decimal fractions that are exact, `std.archive`
+gzip, zip and tar, and `std.signal` what the system tells a program. What expands data takes a
+`limit`, and `extractTo` writes nothing outside its directory.
+
+```nv
+import std.archive
+import std.bignum
+import std.bytes
+import std.signal
+
+fn main()
+    let price = Decimal.parse("19.99") ?? → print("not a number")
+    print(price * Decimal.of(3))
+    print(Decimal.of(1).divide(Decimal.of(3), 4, Rounding.HalfUp))
+    print((BigInt.of(2) ^ 100) + BigInt.of(1))
+
+    let zip = Zip()
+    zip.addText("notes/a.txt", "hello " * 100)
+    let back = Zip.read(zip.toBytes()) ?? → print("not a zip")
+    print("{back.names} {back.text("notes/a.txt") ?▷ _.length}")
+    print(Gzip.expand(Gzip.compress(Bytes.ofStr("hello")), limit: 3).error() ?? "expanded")
+
+    let told = Signals.listen([Signal.Terminate])    // from here on it does not end the program
+    _ = Signals.raise(Signal.Terminate)
+    print(told.wait())
+```
+
+```output
+59.97
+0.3333
+1267650600228229401496703205377
+["notes/a.txt"] Ok(600)
+the data expands to more than the limit of 3 bytes
+Terminate
 ```
 
 ## Programs of more than one file

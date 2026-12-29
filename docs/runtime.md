@@ -31,6 +31,8 @@ flowchart TD
 | `nv_conc.c` | Tasks, channels, `select`, `par`, generators |
 | `nv_lib.c` | Files, paths, processes, clocks, random numbers, hashes, JSON, logging, formatting |
 | `nv_regex.c` | A backtracking regular expression engine |
+| `nv_bignum.c` | Whole numbers of any size (`std.bignum`) |
+| `nv_deflate.c` | DEFLATE, both ways (`std.archive`) |
 
 **The library is Nordvest source.** The modules in `stdlib/std/` are classes and functions written in the language, over `@extern` declarations of runtime functions. A module is loaded on `import std.x`, or when a program first uses a name the module defines, and a library function's body is compiled only if it is called.
 

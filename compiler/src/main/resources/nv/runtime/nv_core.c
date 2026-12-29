@@ -298,6 +298,8 @@ void nv_bytes_put_bits(NvBytes *b, int64_t at, int64_t value, int64_t count, boo
 }
 bool nv_bytes_same(NvBytes *a, NvBytes *b) { return a->len == b->len && (a->len == 0 || memcmp(a->data, b->data, (size_t)a->len) == 0); }
 /* The bytes as the string they spell; NULL where they are not well-formed UTF-8 (the library then says where). */
+/* The bytes as a string whether or not they are UTF-8: a body of std.http is a string of whatever bytes came. */
+NvStr *nv_bytes_raw_text(NvBytes *b) { return nv_str_new((const char *)b->data, b->len); }
 NvStr *nv_bytes_text(NvBytes *b) {
     const unsigned char *p = b->data; int64_t n = b->len, i = 0;
     while (i < n) {

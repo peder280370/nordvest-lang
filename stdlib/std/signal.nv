@@ -1,0 +1,176 @@
+/**
+ * Signals: what the terminal, the system or another process tells this one.
+ *
+ * Ctrl-C is one, and so is what `kill` and a service manager send to ask a program to stop.
+ *
+ *     stop on Ctrl-C       let told = Signals.listen([Signal.Interrupt, Signal.Terminate])
+ *                          told.wait()                     returns when one arrives
+ *     without waiting      told.poll() → Signal?, told.poll(500)
+ *     run something        Signals.onEach([Signal.Hangup], s → reload())
+ *     leave alone          Signals.ignore([Signal.Pipe]), Signals.restore([Signal.Interrupt])
+ *     tell a process       Signals.send(pid, Signal.Terminate) → bool, Signals.raise(Signal.Hangup)
+ *
+ * A signal that nothing listens for does what the system does with it, which for most is to end
+ * the program at once: nothing after it runs, and no `defer`. From `listen` on, the signals it
+ * names end nothing: each arrival is kept for the listener, and the program decides. So a
+ * program that listens for `Interrupt` must itself stop when it is told to.
+ *
+ * Waiting blocks the task that waits, as any waiting call does: a program that has other work
+ * waits in a task of its own (`spawn`), or asks with `poll` between two pieces of work. Every
+ * listener is told of every arrival, however many listen for the same signal.
+ *
+ * `Kill` and `Stop` can be sent and never listened for: the system asks no process about them.
+ * There is no signal for a program's own use (SIGUSR1, SIGUSR2): the collector stops and
+ * starts the tasks with those. On Windows, `Interrupt` is Ctrl-C, `Quit` Ctrl-Break, `Hangup`
+ * the console window being closed and `Terminate` the user logging off; the rest are never told.
+ */
+module std.signal
+
+import std.process
+
+@extern(fn: "nv_signal_set")   fn _set(signal: int, what: int) → bool
+@extern(fn: "nv_signal_count") fn _count(signal: int) → int
+@extern(fn: "nv_signal_next")  fn _next(seen: [int], timeout: int) → int
+@extern(fn: "nv_signal_send")  fn _send(pid: int, signal: int) → bool
+
+/**
+ * What a process can be told.
+ *
+ * aka: SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGPIPE, SIGCHLD, SIGWINCH, SIGCONT, SIGKILL, SIGSTOP
+ */
+@since("0.2.0")
+pub enum Signal
+    /** Ctrl-C at the terminal (SIGINT). Left alone, it ends the program. */
+    Interrupt,
+    /** A request to stop, from `kill`, a service manager or a container (SIGTERM). Left alone, it ends the program. */
+    Terminate,
+    /** The terminal went away; by custom also a request to read the configuration again (SIGHUP). Left alone, it ends the program. */
+    Hangup,
+    /** Ctrl-\ at the terminal (SIGQUIT). Left alone, it ends the program and leaves a core file. */
+    Quit,
+    /** What was written to has no reader any more (SIGPIPE). Left alone, it ends the program. */
+    Pipe,
+    /** A process this one started has ended or stopped (SIGCHLD). Left alone, it does nothing. */
+    Child,
+    /** The terminal window changed its size (SIGWINCH). Left alone, it does nothing. */
+    WindowChange,
+    /** The process goes on after having been stopped (SIGCONT). */
+    Continue,
+    /** Ends a process at once (SIGKILL). It can be sent, and no process can listen for it or ignore it. */
+    Kill,
+    /** Stops a process until it is told to continue (SIGSTOP). It can be sent, and no process can listen for it or ignore it. */
+    Stop
+
+/** The signals in the order of their numbers in the runtime, which is that of the enum. */
+let ALL = [Signal.Interrupt, Signal.Terminate, Signal.Hangup, Signal.Quit, Signal.Pipe, Signal.Child, Signal.WindowChange, Signal.Continue, Signal.Kill, Signal.Stop]
+
+let KEEP = 0
+let DEFAULT = 1
+let IGNORE = 2
+
+/** True for a signal that a process can listen for or ignore. */
+fn heard(signal: Signal) → bool
+    → signal ≠ Signal.Kill ∧ signal ≠ Signal.Stop
+
+/** Tell a listener's function of each signal as it arrives, for as long as the program runs. */
+fn told(listener: Signals, handler: (Signal) → unit)
+    while true
+        handler(listener.wait())
+
+/**
+ * A listener for some signals: from when it is made, each arrival of one of them is kept until
+ * the listener is asked.
+ *
+ * aka: signal handler, sigaction, signal.Notify, trap
+ */
+@since("0.2.0")
+pub class Signals
+    /** For each signal, how many of its arrivals this listener has been told of; below zero for one it does not listen for. */
+    var seen: [int] = [-1 for s in ALL]
+
+    /**
+     * A listener for the signals given. From now on none of them ends the program or does
+     * anything else by itself, also after the listener is no longer used: `restore` gives one back to the system.
+     *
+     * panics: `Kill` or `Stop` is among them, or there are none.
+     * aka: notify, watch, trap, on
+     */
+    pub static fn listen(signals: [Signal]) → Signals
+        requires signals.length > 0
+        requires ∀ s ∈ signals: heard(s)
+        let listener = Signals()
+        for s in signals
+            _ = _set(s.ordinal, KEEP)
+            listener.seen[s.ordinal] = _count(s.ordinal)
+        → listener
+
+    /**
+     * The next of the signals to arrive: at once if one has arrived since it was last asked, and else when one does.
+     *
+     * aka: next, receive, sigwait
+     */
+    pub fn wait() → Signal
+        → ALL[_next(seen, -1)]
+
+    /**
+     * A signal that has arrived, waiting no longer than `ms` milliseconds for one.
+     *
+     * nil: none arrived in that time.
+     * panics: `ms` is below zero.
+     * aka: tryWait, check, pending
+     */
+    pub fn poll(ms: int = 0) → Signal?
+        requires ms ≥ 0
+        let which = _next(seen, ms)
+        → if which < 0 then nil else ALL[which]
+
+    /**
+     * Run a function for each arrival of the signals given, in a task of its own, for as long
+     * as the program runs. The function is called with the signal, one arrival at a time.
+     *
+     * panics: `Kill` or `Stop` is among them, or there are none.
+     * aka: handle, on, trap, signal
+     */
+    pub static fn onEach(signals: [Signal], handler: (Signal) → unit)
+        requires signals.length > 0
+        requires ∀ s ∈ signals: heard(s)
+        let listener = Signals.listen(signals)
+        _ = spawn told(listener, handler)
+
+    /**
+     * From now on the signals given do nothing at all. `Pipe` is the usual one: a program that
+     * writes to a pipe then gets an error from the write instead of being ended.
+     *
+     * panics: `Kill` or `Stop` is among them.
+     */
+    pub static fn ignore(signals: [Signal])
+        requires ∀ s ∈ signals: heard(s)
+        for s in signals
+            _ = _set(s.ordinal, IGNORE)
+
+    /**
+     * From now on the signals given do what the system does with them by itself, as before any
+     * `listen` or `ignore`. A listener for one of them is told of no more arrivals.
+     *
+     * panics: `Kill` or `Stop` is among them.
+     * aka: reset, default
+     */
+    pub static fn restore(signals: [Signal])
+        requires ∀ s ∈ signals: heard(s)
+        for s in signals
+            _ = _set(s.ordinal, DEFAULT)
+
+    /**
+     * Send a signal to a process, by its id. False if there is no such process, or this one
+     * may not signal it.
+     *
+     * panics: the id is not above zero.
+     * aka: kill
+     */
+    pub static fn send(pid: int, signal: Signal) → bool
+        requires pid > 0
+        → _send(pid, signal.ordinal)
+
+    /** Send a signal to this process itself. */
+    pub static fn raise(signal: Signal) → bool
+        → _send(pid(), signal.ordinal)

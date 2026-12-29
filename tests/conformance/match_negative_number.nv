@@ -1,0 +1,26 @@
+// A number below zero as the pattern of an arm, alone, among others and in a tuple.
+
+fn name(n: int) → str
+    match n
+        -1: → "one below"
+        0: → "zero"
+        -3 | -2 | 2: → "two or three away"
+        [-9, -4]: → "well below"
+        _: → "other"
+
+fn step(x: float) → str
+    → match x
+        -0.5: "half back"
+        0.5: "half on"
+        _: "elsewhere"
+
+fn corner(p: (int, int)) → str
+    match p
+        (-1, -1): → "lower left"
+        (1, -1): → "lower right"
+        (x, y): → "({x}, {y})"
+
+fn main()
+    println([name(n) for n in [-5, -3, -2, -1, 0, 2, 7]])
+    println("{step(-0.5)} {step(0.5)} {step(-1.0)}")
+    println("{corner((-1, -1))} {corner((1, -1))} {corner((-1, 1))}")

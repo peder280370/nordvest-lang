@@ -30,8 +30,9 @@
  * `real` and `double precision` a float, `bytea` bytes, and every other type its text as the server
  * writes it, but `timestamp` and `timestamptz`, which come as RFC 3339 writes a time and a program
  * gives one ("2026-12-28T10:15:00Z"), and `json` and `jsonb`, which are JSON that `row.json` and a
- * `Mapped` read. `numeric` is an int where it has no fraction and fits one, and else
- * a float, which keeps some 15 of its digits: ask for `amount::text` to have them all.
+ * `Mapped` read. `numeric` is an int where it has no fraction and fits one, and else the number
+ * exactly: `row.decimal("amount")` gives a `Decimal` of std.bignum, and `row.float` the nearest float.
+ * A `Decimal` in a query (`where amount > {limit}`) is bound exactly too.
  *
  * What an error says is the server's message without its detail, which may hold the values of a row.
  *
@@ -50,6 +51,7 @@
  */
 module std.sql.postgres
 
+import std.bignum
 import std.bytes
 import std.crypto
 import std.encoding
@@ -391,6 +393,7 @@ fn sent(v: SqlValue) → Bytes?
         SqlFloat(x): → Bytes.ofStr(floatText(x))
         SqlText(s): → Bytes.ofStr(s)
         SqlBlob(bytes): → bytes
+        SqlDecimal(d): → Bytes.ofStr(d.toString())
 
 fn isBlob(v: SqlValue) → bool
     → match v
@@ -405,13 +408,14 @@ fn floatOf(text: str) → SqlValue
             let x = text.toFloat() ?? → SqlText(text)
             → SqlFloat(x)
 
-/** A `numeric` as the nearest thing there is to it: an int where it is one that fits, and else a float, which keeps some 15 of its digits. */
+/** A `numeric`: an int where it is one that fits, and else the number exactly, as a decimal. What is no number (`NaN`, which the type has) is that float. */
 fn numericOf(text: str) → SqlValue
     example numericOf("42").toValue() == Int(42) ∧ numericOf("2.50").toValue() == Float(2.5) ∧ numericOf("NaN").kind() == "float"
-    example numericOf("12345678901234567890").toValue() == Float(12345678901234567890.0) ∧ numericOf("0.33333333333333333333").kind() == "float"
+    example numericOf("12345678901234567890").kind() == "decimal" ∧ numericOf("0.33333333333333333333").toValue() == Float(0.3333333333333333)
     if let n = text.toInt()
         → SqlInt(n)
-    → floatOf(text)
+    let d = Decimal.parse(text) ?? → floatOf(text)
+    → SqlDecimal(d)
 
 /** What a column holds, from the text the server wrote for it and the type of the column. */
 /**

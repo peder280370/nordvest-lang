@@ -39,6 +39,7 @@ pub enum ByteOrder
 @extern(fn: "nv_bytes_find")        pure fn _find(store: any, pattern: [int], start: int) → int
 @extern(fn: "nv_bytes_same")        pure fn _same(store: any, other: any) → bool
 @extern(fn: "nv_bytes_text")        pure fn _text(store: any) → str?
+@extern(fn: "nv_bytes_raw_text")    pure fn _rawText(store: any) → str
 @extern(fn: "nv_bytes_bits")        pure fn _bits(store: any, at: int, count: int, low: bool) → int
 @extern(fn: "nv_bytes_put_bits")    pure fn _putBits(store: any, at: int, value: int, count: int, low: bool)
 
@@ -55,13 +56,17 @@ pub class Bytes
         → _values(store)
 
     /** A buffer over bytes that the runtime read: a file's, a socket's, a column's. */
-    pub(pkg) static fn held(store: any) → Bytes
+    pub(pkg) static pure fn held(store: any) → Bytes
         let b = Bytes()
         b.store = store
         → b
 
+    /** The bytes as a string whatever they are: for std.http, whose bodies are strings of the bytes that came. */
+    pub(pkg) pure fn rawText() → str
+        → _rawText(store)
+
     /** The bytes as the runtime keeps them, for what it writes. */
-    pub(pkg) fn kept() → any
+    pub(pkg) pure fn kept() → any
         → store
 
     /**

@@ -1,0 +1,984 @@
+/**
+ * Compressed data and archives: DEFLATE, gzip and zlib, and the files of zip and tar.
+ *
+ *     compress            Gzip.compress(data), Zlib.compress(data, level: 9), Deflate.compress(data)
+ *     expand              Gzip.expand(data)? → Bytes, Gzip.expand(data, limit: 10_000_000)?
+ *     read a zip          let zip = Zip.open("site.zip")?; zip.names, zip.text("index.html")?, zip.bytes("logo.png")?
+ *     write a zip         let zip = Zip(); zip.addText("a.txt", "hello"); zip.add("b.bin", bytes); zip.save("out.zip")
+ *     read a tar          let tar = Tar.open("src.tar.gz")?; tar.names, tar.text("README")
+ *     write a tar         let tar = Tar(); tar.addText("a.txt", "hello"); tar.save("out.tar.gz")
+ *     unpack              zip.extractTo("dir")? → how many files, tar.extractTo("dir")?
+ *
+ * Data is `Bytes` on both sides, held whole in memory. An archive that was read can be added to,
+ * taken from, and written again.
+ *
+ * What is expanded says nothing of how large it will be until it is done, and a few bytes can
+ * expand to gigabytes. Where the data comes from a stranger, give `limit`: more than that many
+ * bytes is an `Err` and is never held. A zip states the size of each file, and no more than that
+ * is ever expanded.
+ *
+ * A name in an archive is whatever its maker wrote: `../../etc/passwd`, `/root/x`, `C:\x`.
+ * `extractTo` writes no file whose name would leave the directory; a program that writes files
+ * by name itself asks `safeName` first.
+ *
+ * A time is in seconds since 1970, as a file's is on Unix. A zip keeps a time without saying
+ * where on Earth its clock stood, and beside it, where its writer knew better, the moment itself:
+ * that is written here and read where it is there, and the clock's time is taken as UTC.
+ */
+module std.archive
+
+import std.bytes
+import std.hash
+import std.fs
+import std.encoding
+
+@extern(fn: "nv_deflate_expand")   fn _expand(data: any, start: int, limit: int, out: any) → int
+@extern(fn: "nv_deflate_compress") fn _compress(data: any, level: int) → any
+@extern(fn: "nv_deflate_adler32")  fn _adler32(data: any) → int
+
+let LE = ByteOrder.Little
+
+/** Why a stream was not expanded, by the number the runtime gave. */
+fn refusal(code: int, limit: int) → str
+    if code == -2
+        → "the data expands to more than the limit of {limit} bytes"
+    → if code == -3 then "the compressed data ends before it is finished" else "the data is not compressed with DEFLATE, or is damaged"
+
+/** Expand the stream that begins at `start` onto the end of `out`, which may grow by `limit` bytes; gives how many bytes of `data` the stream was. */
+fn expandInto(data: Bytes, start: int, limit: int?, out: Bytes) → Result<int>
+    let used = _expand(data.kept(), start, limit ?? -1, out.kept())
+    → if used < 0 then Err(refusal(used, limit ?? 0)) else Ok(used)
+
+/** What is left of a limit once `held` bytes are there; a stream that then holds more than nothing is too large. */
+fn leftOf(limit: int?, held: int) → int?
+    → limit ?▷ max(0, _ - held)
+
+/**
+ * DEFLATE (RFC 1951), the compression inside gzip, zlib, zip and PNG, with nothing around it.
+ *
+ * aka: inflate, zlib raw, flate
+ */
+@since("0.2.0")
+pub class Deflate
+    /**
+     * The bytes compressed. `level` runs from 0, which only wraps them, to 9, which looks longest
+     * for what repeats; 6 is a good trade.
+     *
+     * panics: the level is outside [0, 9].
+     * aka: deflate, pack
+     */
+    pub static fn compress(data: Bytes, level: int = 6) → Bytes
+        requires 0 ≤ level ∧ level ≤ 9
+        example Deflate.compress(Bytes.ofStr("a" * 1000)).length < 30
+        → Bytes.held(_compress(data.kept(), level))
+
+    /**
+     * The bytes that compressed data stands for.
+     *
+     * Err: the data is not DEFLATE or is cut short, or it holds more than `limit` bytes.
+     * aka: inflate, decompress, uncompress, unpack
+     */
+    pub static fn expand(data: Bytes, limit: int? = nil) → Result<Bytes>
+        example (Deflate.expand(Deflate.compress(Bytes.ofStr("hello hello hello"))).value() ?▷ _.toStr()) == Ok("hello hello hello")
+        example Deflate.expand(Deflate.compress(Bytes.zeros(5000)), limit: 100).isErr()
+        example Deflate.expand(Bytes.of([7, 7, 7])).isErr()
+        let out = Bytes()
+        _ = expandInto(data, 0, limit, out)?
+        → Ok(out)
+
+/**
+ * gzip (RFC 1952): DEFLATE with a header and a checksum, the form of `.gz` files and of
+ * `Content-Encoding: gzip`.
+ *
+ * aka: gunzip, gz
+ */
+@since("0.2.0")
+pub class Gzip
+    /** True if the bytes begin as gzip does. */
+    pub static fn marked(data: Bytes) → bool
+        example Gzip.marked(Gzip.compress(Bytes.ofStr("x"))) ∧ ¬Gzip.marked(Bytes.ofStr("plain"))
+        → data.length ≥ 2 ∧ data[0] == 0x1F ∧ data[1] == 0x8B
+
+    /**
+     * The bytes as gzip. The same bytes give the same result on every run: no time is written
+     * unless `modified` (seconds since 1970) is given, and no name unless `name` is.
+     *
+     * panics: the level is outside [0, 9].
+     * aka: gzip, pack
+     */
+    pub static fn compress(data: Bytes, level: int = 6, name: str? = nil, modified: int = 0) → Bytes
+        requires 0 ≤ level ∧ level ≤ 9
+        example (Gzip.expand(Gzip.compress(Bytes.ofStr("hello"))).value() ?▷ _.toStr()) == Ok("hello")
+        let out = Bytes.of([0x1F, 0x8B, 8, if name == nil then 0 else 8])
+        out.appendU32(modified, LE)
+        out.appendAll([0, 255])                                 // no hint of the level; a system that is not said
+        if let n = name
+            out.appendStr(n.replace("\0", ""))
+            out.append(0)
+        out.appendBytes(Deflate.compress(data, level))
+        out.appendU32(crc32Bytes(data), LE)
+        out.appendU32(data.length & 0xFFFFFFFF, LE)
+        → out
+
+    /**
+     * The bytes that gzip data stands for, its checksum checked. Data that is several gzip
+     * files one after another is all of them, as `gunzip` reads it.
+     *
+     * Err: the data is not gzip, is cut short or damaged, or holds more than `limit` bytes.
+     * aka: gunzip, decompress, uncompress
+     */
+    pub static fn expand(data: Bytes, limit: int? = nil) → Result<Bytes>
+        example Gzip.expand(Bytes.ofStr("not gzip")).isErr()
+        example Gzip.expand(Gzip.compress(Bytes.zeros(5000)), limit: 100).isErr()
+        let out = Bytes()
+        var at = gzipMember(data, 0, limit, out)?
+        while at + 1 < data.length ∧ data[at] == 0x1F ∧ data[at + 1] == 0x8B
+            at = gzipMember(data, at, limit, out)?
+        → Ok(out)
+
+/** The index after a text that ends with a zero byte, or nil if there is no end. */
+fn afterZero(data: Bytes, at: int) → int?
+    → data.indexOf([0], at) ?▷ _ + 1
+
+/** Where the compressed data of the gzip file at `at` begins: after its header. */
+fn gzipBody(data: Bytes, at: int) → Result<int>
+    if data.length < at + 18 ∨ data[at] ≠ 0x1F ∨ data[at + 1] ≠ 0x8B
+        → Err("the data is not gzip")
+    if data[at + 2] ≠ 8
+        → Err("the gzip data is compressed in a way that is not read")
+    let flags = data[at + 3]
+    var body = at + 10
+    if flags & 4 ≠ 0                                            // a field of the maker's own, with its length
+        body += 2 + data.u16(body, LE)
+    if flags & 8 ≠ 0 ∧ body < data.length                       // a file name
+        body = afterZero(data, body) ?? data.length
+    if flags & 16 ≠ 0 ∧ body < data.length                      // a comment
+        body = afterZero(data, body) ?? data.length
+    if flags & 2 ≠ 0                                            // a checksum of the header
+        body += 2
+    → if body + 8 > data.length then Err("the gzip data ends before it is finished") else Ok(body)
+
+/** Expand the gzip file that begins at `at` onto `out`; gives the index after it. */
+fn gzipMember(data: Bytes, at: int, limit: int?, out: Bytes) → Result<int>
+    let body = gzipBody(data, at)?
+    let before = out.length
+    let end = body + expandInto(data, body, leftOf(limit, before), out)?
+    if end + 8 > data.length
+        → Err("the gzip data ends before it is finished")
+    let made = if before == 0 then out else out.slice(before, out.length)
+    if crc32Bytes(made) ≠ data.u32(end, LE) ∨ made.length & 0xFFFFFFFF ≠ data.u32(end + 4, LE)
+        → Err("the gzip data is damaged: its checksum does not match")
+    → Ok(end + 8)
+
+/**
+ * zlib (RFC 1950): DEFLATE with two bytes in front and a checksum behind, the form inside PNG,
+ * PDF and git, and of `Content-Encoding: deflate`.
+ */
+@since("0.2.0")
+pub class Zlib
+    /**
+     * The bytes as zlib.
+     *
+     * panics: the level is outside [0, 9].
+     */
+    pub static fn compress(data: Bytes, level: int = 6) → Bytes
+        requires 0 ≤ level ∧ level ≤ 9
+        example Zlib.compress(Bytes.ofStr("x")).toArray().take(2) == [0x78, 0x9C]
+        example (Zlib.expand(Zlib.compress(Bytes.ofStr("hello"))).value() ?▷ _.toStr()) == Ok("hello")
+        let out = Bytes.of([0x78, 0x9C])
+        out.appendBytes(Deflate.compress(data, level))
+        out.appendU32(_adler32(data.kept()))
+        → out
+
+    /**
+     * The bytes that zlib data stands for, its checksum checked.
+     *
+     * Err: the data is not zlib, is cut short or damaged, or holds more than `limit` bytes.
+     * aka: decompress, uncompress, inflate
+     */
+    pub static fn expand(data: Bytes, limit: int? = nil) → Result<Bytes>
+        example Zlib.expand(Bytes.ofStr("not zlib")).isErr()
+        if data.length < 6 ∨ data[0] & 15 ≠ 8 ∨ (data[0] * 256 + data[1]) % 31 ≠ 0
+            → Err("the data is not zlib")
+        if data[1] & 32 ≠ 0
+            → Err("the zlib data needs a dictionary, which is not read")
+        let out = Bytes()
+        let end = 2 + expandInto(data, 2, limit, out)?
+        if end + 4 > data.length
+            → Err("the zlib data ends before it is finished")
+        if _adler32(out.kept()) ≠ data.u32(end)
+            → Err("the zlib data is damaged: its checksum does not match")
+        → Ok(out)
+
+// ── names and times ──────────────────────────────────────────────────────────────
+
+/** The text that bytes of a name spell: UTF-8 where they are that, and else a character to a byte. */
+fn named(raw: Bytes) → str
+    → raw.toStr().value() ?? Charset.decode(raw.toArray(), "windows-1252", mend: true).value() ?? ""
+
+/**
+ * The name of a file in an archive as a path that stays under the directory it is unpacked in:
+ * with `/` between its parts, and none of them empty or `.`.
+ *
+ * nil: the name has a part `..`, a drive (`C:`), or nothing at all in it.
+ * aka: sanitize, zip slip, path traversal
+ */
+@since("0.2.0")
+pub fn safeName(name: str) → str?
+    example safeName("docs/./a.txt") == "docs/a.txt"
+    example safeName("/etc/passwd") == "etc/passwd"
+    example safeName("../x") == nil ∧ safeName("a/../../x") == nil ∧ safeName("C:\\x") == nil ∧ safeName("/") == nil
+    let parts = [p for p in name.replace("\\", "/").split("/") if p ≠ "" ∧ p ≠ "."]
+    if parts.isEmpty() ∨ (∃ p ∈ parts: p == ".." ∨ p.contains(":"))
+        → nil
+    → parts.join("/")
+
+/** Make a directory and those above it that are missing. */
+fn makeDirs(path: str) → bool
+    if path == "" ∨ isDir(path)
+        → true
+    → makeDirs(parentDir(path)) ∧ mkdir(path) == 0
+
+/** Write a file of an archive under a directory, making the directories it lies in. */
+fn unpack(dir: str, name: str, data: Bytes) → Result<int>
+    let path = joinPath(dir, name)
+    if ¬makeDirs(parentDir(path)) ∨ ¬writeBytes(path, data)
+        → Err("{path} could not be written")
+    → Ok(1)
+
+/** The days from 1 January 1970 to a date. */
+fn daysTo(year: int, month: int, day: int) → int
+    example daysTo(1970, 1, 1) == 0 ∧ daysTo(2000, 3, 1) == 11017 ∧ daysTo(1969, 12, 31) == -1
+    let y = if month ≤ 2 then year - 1 else year
+    let era = y ÷ 400
+    let inEra = y - era * 400
+    let inYear = (153 * (if month > 2 then month - 3 else month + 9) + 2) ÷ 5 + day - 1
+    → era * 146097 + inEra * 365 + inEra ÷ 4 - inEra ÷ 100 + inYear - 719468
+
+/** The date that is so many days from 1 January 1970: year, month, day. */
+fn dateOf(days: int) → (int, int, int)
+    example dateOf(0) == (1970, 1, 1) ∧ dateOf(11017) == (2000, 3, 1) ∧ dateOf(-1) == (1969, 12, 31)
+    let z = days + 719468
+    let era = z ÷ 146097
+    let inEra = z - era * 146097
+    let years = (inEra - inEra ÷ 1460 + inEra ÷ 36524 - inEra ÷ 146096) ÷ 365
+    let inYear = inEra - (365 * years + years ÷ 4 - years ÷ 100)
+    let turn = (5 * inYear + 2) ÷ 153
+    let month = if turn < 10 then turn + 3 else turn - 9
+    → (years + era * 400 + (if month ≤ 2 then 1 else 0), month, inYear - (153 * turn + 2) ÷ 5 + 1)
+
+/** Seconds since 1970 from the two numbers a zip keeps a time as. */
+fn fromDos(time: int, date: int) → int
+    example fromDos(0, 33) == 315532800
+    let days = daysTo(1980 + (date >> 9), max(1, (date >> 5) & 15), max(1, date & 31))
+    → days * 86400 + (time >> 11) * 3600 + ((time >> 5) & 63) * 60 + (time & 31) * 2
+
+/** The two numbers a zip keeps a time as, time and date; a time before 1980 is its first day. */
+fn toDos(seconds: int) → (int, int)
+    example toDos(0) == (0, 33) ∧ toDos(1767225845) == ((4 << 5) | 2, (46 << 9) | (1 << 5) | 1)
+    let (year, month, day) = dateOf(seconds ÷ 86400)
+    if year < 1980 ∨ year > 2107
+        → (0, 33)
+    let inDay = seconds - (seconds ÷ 86400) * 86400
+    → (((inDay ÷ 3600) << 11) | ((inDay % 3600 ÷ 60) << 5) | (inDay % 60 ÷ 2), ((year - 1980) << 9) | (month << 5) | day)
+
+// ── zip ──────────────────────────────────────────────────────────────────────────
+
+let LOCAL = 0x04034B50
+let CENTRAL = 0x02014B50
+let END = 0x06054B50
+let END_64 = 0x06064B50
+let LOCATOR_64 = 0x07064B50
+/** What a field of 32 bits holds when the number is in the wide fields instead. */
+let WIDE = 0xFFFFFFFF
+let STORED = 0
+let DEFLATED = 8
+/** How Unix marks a plain file and a directory, in the bits above the rights. */
+let FILE_KIND = 0x8000
+let DIR_KIND = 0x4000
+
+/**
+ * One file or directory of a zip: its name and sizes. Its bytes are asked of the `Zip`.
+ */
+@since("0.2.0")
+pub class ZipEntry(
+    /** The name as the archive has it, with `/` between directories; a directory ends with one. */
+    pub name: str,
+    /** How many bytes the file is. */
+    pub size: int,
+    /** How many bytes it takes in the archive. */
+    pub packedSize: int,
+    /** When the file was last changed, in seconds since 1970: the moment where the archive says it, and else its clock's time read as UTC. */
+    pub modified: int,
+    /** The rights of the file as Unix has them (0o644 is 420), or 0 where the archive does not say. */
+    pub mode: int,
+    method: int, crc: int, flags: int, source: Bytes, at: int)
+    /** True for a directory: a name that ends with `/`. */
+    pub fn isDirectory() → bool
+        → name.endsWith("/")
+
+    /** The bytes as they lie in the archive, compressed or not. `at` is where the file's own header is, or below zero where `source` is those bytes. */
+    fn packed() → Result<Bytes>
+        if at < 0
+            → Ok(source)
+        if at + 30 > source.length ∨ source.u32(at, LE) ≠ LOCAL
+            → Err("the zip is damaged: {name} is not where the directory says")
+        let start = at + 30 + source.u16(at + 26, LE) + source.u16(at + 28, LE)
+        if start + packedSize > source.length
+            → Err("the zip is cut short: {name} runs past its end")
+        → Ok(source.slice(start, start + packedSize))
+
+    /** The file's bytes, expanded and checked against its checksum. */
+    fn bytes(limit: int?) → Result<Bytes>
+        if flags & 1 ≠ 0
+            → Err("{name} is encrypted, which is not read")
+        if limit ≠ nil ∧ size > limit
+            → Err("{name} is {size} bytes, more than the limit of {limit}")
+        if method ≠ STORED ∧ method ≠ DEFLATED
+            → Err("{name} is compressed by method {method}, which is not read")
+        let raw = packed()?
+        let data = if method == STORED then raw else Deflate.expand(raw, limit: size) ?? → Err("{name} could not be expanded: it is damaged, or larger than it says")
+        if data.length ≠ size ∨ crc32Bytes(data) ≠ crc
+            → Err("{name} is damaged: its checksum does not match")
+        → Ok(data)
+
+/** The numbers of a zip's directory: how many entries, and where it begins. */
+fn zipDirectory(data: Bytes) → Result<(int, int)>
+    var end = -1
+    var seek = data.indexOf([0x50, 0x4B, 5, 6], max(0, data.length - 65557))
+    while seek ≠ nil
+        end = seek!
+        seek = data.indexOf([0x50, 0x4B, 5, 6], end + 1)
+    if end < 0 ∨ end + 22 > data.length
+        → Err("the data is not a zip: it has no directory at its end")
+    let count = data.u16(end + 10, LE)
+    let start = data.u32(end + 16, LE)
+    if count ≠ 0xFFFF ∧ start ≠ WIDE
+        → Ok((count, start))
+    // more than the old fields hold: the wide directory, found through the locator in front of this one
+    if end < 20 ∨ data.u32(end - 20, LE) ≠ LOCATOR_64
+        → Err("the zip is damaged: its wide directory is missing")
+    let wide = data.u64(end - 12, LE)
+    if wide < 0 ∨ wide + 56 > data.length ∨ data.u32(wide, LE) ≠ END_64
+        → Err("the zip is damaged: its wide directory is missing")
+    → Ok((data.u64(wide + 32, LE), data.u64(wide + 48, LE)))
+
+/** The size, packed size and place of an entry, with those that the old fields could not hold read from the wide ones among its extra fields. */
+fn wideFields(extra: Bytes, size: int, packed: int, place: int) → (int, int, int)
+    var at = 0
+    while at + 4 ≤ extra.length ∧ extra.u16(at, LE) ≠ 1
+        at += 4 + extra.u16(at + 2, LE)
+    var next = at + 4
+    var fields = [size, packed, place]
+    for i in [0, 3[ if fields[i] == WIDE ∧ next + 8 ≤ extra.length
+        fields[i] = extra.u64(next, LE)
+        next += 8
+    → (fields[0], fields[1], fields[2])
+
+/**
+ * The extra field that says a time exactly, in seconds since 1970. The two numbers a zip keeps a time
+ * as are a clock's, with no zone, and every reader takes them for its own; with this field beside them
+ * (written here as the clock of UTC) a reader that knows it has the moment. Nothing where no time was given.
+ */
+fn timeExtra(seconds: int) → Bytes
+    example timeExtra(0).isEmpty() ∧ timeExtra(1700000000).toHex() == "555405000100f15365"
+    let out = Bytes()
+    if seconds ≤ 0 ∨ seconds ≥ WIDE
+        → out
+    out.appendU16(0x5455, LE)
+    out.appendU16(5, LE)
+    out.append(1)
+    out.appendU32(seconds, LE)
+    → out
+
+/** The time an extra field says exactly, or nil where there is none. */
+fn exactTime(extra: Bytes) → int?
+    example exactTime(timeExtra(1700000000)) == 1700000000 ∧ exactTime(Bytes()) == nil
+    var at = 0
+    while at + 4 ≤ extra.length ∧ extra.u16(at, LE) ≠ 0x5455
+        at += 4 + extra.u16(at + 2, LE)
+    if at + 9 > extra.length ∨ extra.u16(at + 2, LE) < 5 ∨ extra[at + 4] & 1 == 0
+        → nil
+    → extra.u32(at + 5, LE)
+
+/** The entry whose line of the directory begins at `at`, and where the next line begins. */
+fn zipLine(data: Bytes, at: int) → Result<(ZipEntry, int)>
+    if at < 0 ∨ at + 46 > data.length ∨ data.u32(at, LE) ≠ CENTRAL
+        → Err("the zip is damaged: its directory is cut short")
+    let nameEnd = at + 46 + data.u16(at + 28, LE)
+    let extraEnd = nameEnd + data.u16(at + 30, LE)
+    let next = extraEnd + data.u16(at + 32, LE)
+    if next > data.length
+        → Err("the zip is damaged: its directory is cut short")
+    let extra = data.slice(nameEnd, extraEnd)
+    let (size, packed, place) = wideFields(extra, data.u32(at + 24, LE), data.u32(at + 20, LE), data.u32(at + 42, LE))
+    let unix = data[at + 5] == 3
+    let mode = if unix then (data.u32(at + 38, LE) >> 16) & 4095 else 0
+    let modified = exactTime(extra) ?? fromDos(data.u16(at + 12, LE), data.u16(at + 14, LE))
+    let entry = ZipEntry(named(data.slice(at + 46, nameEnd)), size, packed, modified, mode, data.u16(at + 10, LE), data.u32(at + 16, LE), data.u16(at + 8, LE), data, place)
+    → Ok((entry, next))
+
+/** The extra field that holds the numbers too large for the old fields, or nothing where all fit. */
+fn wideExtra(numbers: [int]) → Bytes
+    let wide = [n for n in numbers if n ≥ WIDE]
+    let out = Bytes()
+    if wide.isEmpty()
+        → out
+    out.appendU16(1, LE)
+    out.appendU16(8 * wide.length, LE)
+    for n in wide
+        out.appendU64(n, LE)
+    → out
+
+/** A number as an old field holds it: itself, or the mark that it is in the wide fields. */
+fn narrow(n: int) → int
+    → min(n, WIDE)
+
+/**
+ * A zip archive: files by name, each compressed by itself.
+ *
+ * `Zip.read` and `Zip.open` read the directory of an archive and expand nothing; `bytes` and
+ * `text` expand one file when it is asked for and check it. `Zip()` is an empty archive to add
+ * to. Encrypted files and methods of compression other than DEFLATE are not read.
+ *
+ * aka: ZipFile, ZipArchive, jar, unzip
+ */
+@since("0.2.0")
+pub class Zip
+    var held: [ZipEntry] = []
+    var places: [str: int] = [:]
+
+    /**
+     * The archive that bytes are.
+     *
+     * Err: the bytes are not a zip, or its directory is damaged.
+     * aka: parse, load, fromBytes
+     */
+    pub static fn read(data: Bytes) → Result<Zip>
+        example Zip.read(Bytes.ofStr("not a zip")).isErr()
+        let (count, start) = zipDirectory(data)?
+        let zip = Zip()
+        var at = start
+        for i in [0, count[
+            let (entry, next) = zipLine(data, at)?
+            zip.keep(entry)
+            at = next
+        → Ok(zip)
+
+    /**
+     * The archive in a file.
+     *
+     * Err: the file cannot be read, or is not a zip.
+     */
+    pub static fn open(path: str) → Result<Zip>
+        let data = readBytes(path) ?? → Err("{path} could not be read")
+        → Zip.read(data)
+
+    fn keep(entry: ZipEntry)
+        if let place = places[entry.name]
+            held[place] = entry
+            return
+        places[entry.name] = held.length
+        held.push(entry)
+
+    /** The files and directories, in the order the archive has them. */
+    pub fn entries → [ZipEntry]
+        → held.copy()
+
+    /** The names, in the order the archive has them. */
+    pub fn names → [str]
+        → held.map(e → e.name)
+
+    /** True if there is a file or directory of the name. */
+    pub fn has(name: str) → bool
+        → places.has(name)
+
+    /**
+     * The entry of a name.
+     *
+     * nil: there is none of the name.
+     */
+    pub fn entry(name: str) → ZipEntry?
+        let place = places[name] ?? → nil
+        → held[place]
+
+    /**
+     * The bytes of a file, expanded and checked against its checksum.
+     *
+     * Err: there is no file of the name, it is damaged or encrypted, or it is larger than `limit` bytes.
+     * aka: read, extract, get
+     */
+    pub fn bytes(name: str, limit: int? = nil) → Result<Bytes>
+        let found = entry(name) ?? → Err("the zip has no file {name}")
+        → found.bytes(limit)
+
+    /**
+     * A file as text.
+     *
+     * Err: as `bytes`, or the file is not UTF-8.
+     * aka: readText, string
+     */
+    pub fn text(name: str, limit: int? = nil) → Result<str>
+        → (bytes(name, limit)?).toStr()
+
+    /**
+     * Add a file, in place of one of the same name if there is one. It is compressed where that
+     * makes it smaller. `modified` is in seconds since 1970, and `mode` the rights as Unix has
+     * them: 0o755, for a program, is 493, and 0 leaves them to whoever unpacks it.
+     *
+     * panics: the level is outside [0, 9].
+     * aka: put, write, writestr
+     */
+    pub fn add(name: str, data: Bytes, level: int = 6, modified: int = 0, mode: int = 0)
+        requires 0 ≤ level ∧ level ≤ 9
+        let small = if level == 0 then data else Deflate.compress(data, level)
+        let method = if small.length < data.length then DEFLATED else STORED
+        let packed = if method == DEFLATED then small else data
+        keep(ZipEntry(name, data.length, packed.length, modified, mode & 4095, method, crc32Bytes(data), 0, packed, -1))
+
+    /** Add a file of text, as UTF-8. */
+    pub fn addText(name: str, text: str, level: int = 6, modified: int = 0)
+        example zipOf("a.txt", "hello").text("a.txt") == Ok("hello")
+        add(name, Bytes.ofStr(text), level, modified)
+
+    /** Add a directory that holds nothing; one that holds files needs no entry of its own. */
+    pub fn addDirectory(name: str, modified: int = 0)
+        let full = if name.endsWith("/") then name else name + "/"
+        keep(ZipEntry(full, 0, 0, modified, 0, STORED, 0, 0, Bytes(), -1))
+
+    /** Take a file or directory out. False if there was none of the name. */
+    pub fn remove(name: str) → bool
+        example zipOf("a.txt", "hello").remove("a.txt") ∧ ¬zipOf("a.txt", "hello").remove("b.txt")
+        let place = places[name] ?? → false
+        _ = held.removeAt(place)
+        places = [e.name: i for (i, e) in held.enumerate()]
+        → true
+
+    /**
+     * The archive as bytes. Files that were read from another archive are carried over as they
+     * were, without being expanded.
+     *
+     * panics: a file that was read from an archive is no longer where that archive's directory said.
+     * aka: write, serialize
+     */
+    pub fn toBytes() → Bytes
+        example (Zip.read(zipOf("a.txt", "hello").toBytes()).value() ?▷ _.names) == ["a.txt"]
+        let out = Bytes()
+        let directory = Bytes()
+        for e in held
+            let packed = e.packed() ?? → panic("zip: {e.name} cannot be carried over")
+            let name = Bytes.ofStr(e.name)
+            let (time, date) = toDos(e.modified)
+            let place = out.length
+            let localWide = wideExtra([e.size, packed.length])
+            let exact = timeExtra(e.modified)
+            let stamp = Bytes()                                     // what the two headers share
+            stamp.appendU16(0x0800, LE)                             // the name is UTF-8
+            stamp.appendU16(e.method, LE)
+            stamp.appendU16(time, LE)
+            stamp.appendU16(date, LE)
+            stamp.appendU32(e.crc, LE)
+            stamp.appendU32(narrow(packed.length), LE)
+            stamp.appendU32(narrow(e.size), LE)
+            stamp.appendU16(name.length, LE)
+            out.appendU32(LOCAL, LE)
+            out.appendU16(if localWide.isEmpty() then 20 else 45, LE)
+            out.appendBytes(stamp)
+            out.appendU16(localWide.length + exact.length, LE)
+            out.appendBytes(name)
+            out.appendBytes(localWide)
+            out.appendBytes(exact)
+            out.appendBytes(packed)
+            let wide = wideExtra([e.size, packed.length, place])
+            directory.appendU32(CENTRAL, LE)
+            directory.appendU16(0x0300 | 45, LE)                    // made as on Unix, so the rights are read
+            directory.appendU16(if wide.isEmpty() then 20 else 45, LE)
+            directory.appendBytes(stamp)
+            directory.appendU16(wide.length + exact.length, LE)
+            directory.appendU16(0, LE)                              // no comment
+            directory.appendU16(0, LE)                              // one file, not a set of disks
+            directory.appendU16(0, LE)
+            let rights = if e.mode ≠ 0 then e.mode else if e.isDirectory() then 493 else 420
+            let kind = if e.isDirectory() then DIR_KIND else FILE_KIND
+            directory.appendU32(((kind | rights) << 16) | (if e.isDirectory() then 16 else 0), LE)
+            directory.appendU32(narrow(place), LE)
+            directory.appendBytes(name)
+            directory.appendBytes(wide)
+            directory.appendBytes(exact)
+        let start = out.length
+        out.appendBytes(directory)
+        if held.length ≥ 0xFFFF ∨ start ≥ WIDE
+            let wideEnd = out.length
+            out.appendU32(END_64, LE)
+            out.appendU64(44, LE)
+            out.appendU16(45, LE)
+            out.appendU16(45, LE)
+            out.appendU32(0, LE)
+            out.appendU32(0, LE)
+            out.appendU64(held.length, LE)
+            out.appendU64(held.length, LE)
+            out.appendU64(directory.length, LE)
+            out.appendU64(start, LE)
+            out.appendU32(LOCATOR_64, LE)
+            out.appendU32(0, LE)
+            out.appendU64(wideEnd, LE)
+            out.appendU32(1, LE)
+        out.appendU32(END, LE)
+        out.appendU32(0, LE)
+        out.appendU16(min(held.length, 0xFFFF), LE)
+        out.appendU16(min(held.length, 0xFFFF), LE)
+        out.appendU32(narrow(directory.length), LE)
+        out.appendU32(narrow(start), LE)
+        out.appendU16(0, LE)
+        → out
+
+    /** Write the archive to a file. False if it cannot be written. */
+    pub fn save(path: str) → bool
+        → writeBytes(path, toBytes())
+
+    /**
+     * Write every file under a directory, making the directories they lie in. Gives how many
+     * files were written. The rights of a file are not set.
+     *
+     * Err: a name would leave the directory (`../x`), and then nothing is written; or a file is
+     *   damaged or cannot be written, or all together they are more than `limit` bytes, and then
+     *   what was written before it stays.
+     * aka: extractAll, unzip, unpack
+     */
+    pub fn extractTo(dir: str, limit: int? = nil) → Result<int>
+        if let bad = held.find(e → safeName(e.name) == nil)
+            → Err("the zip holds {bad.name}, which would be written outside {dir}")
+        var written = 0
+        var room = limit
+        for e in held
+            let name = safeName(e.name) ?? continue
+            if e.isDirectory()
+                _ = makeDirs(joinPath(dir, name))
+                continue
+            let data = e.bytes(room)?
+            room = room ?▷ _ - data.length
+            written += unpack(dir, name, data)?
+        → Ok(written)
+
+/** A zip of one file of text, for the examples. */
+fn zipOf(name: str, text: str) → Zip
+    let zip = Zip()
+    zip.addText(name, text)
+    → zip
+
+// ── tar ──────────────────────────────────────────────────────────────────────────
+
+/** What an entry of a tar is. */
+@since("0.2.0")
+pub enum TarKind
+    /** A file with bytes. */
+    File,
+    /** A directory. */
+    Directory,
+    /** A name that stands for another path (a symbolic link): `link` is that path. */
+    Link,
+    /** A second name of a file that is earlier in the archive (a hard link): `link` is its name. */
+    HardLink,
+    /** Anything else a tar can hold: a device, a pipe. */
+    Other
+
+/**
+ * One file, directory or link of a tar.
+ */
+@since("0.2.0")
+pub class TarEntry(
+    /** The name, with `/` between directories. */
+    pub name: str,
+    /** The bytes of a file; empty for anything else. */
+    pub data: Bytes,
+    pub kind: TarKind = TarKind.File,
+    /** The rights as Unix has them: 0o644 is 420. */
+    pub mode: int = 420,
+    /** When it was last changed, in seconds since 1970. */
+    pub modified: int = 0,
+    /** What a link points to; empty for anything else. */
+    pub link: str = "")
+    /** How many bytes the file is. */
+    pub fn size → int
+        → data.length
+
+    /** True for a directory. */
+    pub fn isDirectory() → bool
+        → kind == TarKind.Directory
+
+/** The text in a field of a header: up to its first zero byte, or all of it. */
+fn tarText(block: Bytes, at: int, width: int) → str
+    let end = min(block.indexOf([0], at) ?? at + width, at + width)
+    → named(block.slice(at, end))
+
+/** The number in a field of a header: octal digits, or, with the top bit of the first byte set, the bytes themselves. */
+fn tarNumber(block: Bytes, at: int, width: int) → int?
+    if block[at] & 0x80 ≠ 0
+        → block.unsigned(at + width - 8, 8) & 0x7FFFFFFFFFFFFFFF
+    let digits = tarText(block, at, width).trim()
+    if digits == ""
+        → 0
+    → if ∀ c ∈ digits.chars(): c ≥ '0' ∧ c ≤ '7' then digits.chars().reduce(0, (n, c) → n * 8 + c.code - 48) else nil
+
+/** A number as a field of a header: octal digits to the width, the last place a zero byte. */
+fn tarField(n: int, width: int) → str
+    example tarField(420, 8) == "0000644\0" ∧ tarField(0, 4) == "000\0"
+    var digits = ""
+    var left = n
+    while left > 0
+        digits = "{left % 8}" + digits
+        left = left ÷ 8
+    → "0" * (width - 1 - digits.length) + digits + "\0"
+
+/** The sum of the bytes of a header, with the field that holds the sum itself read as spaces. */
+fn tarSum(block: Bytes) → int
+    → (∑ i ∈ [0, 512[: block[i]) - (∑ i ∈ [148, 156[: block[i]) + 8 * 32
+
+/** The letter a header says its kind with. */
+fn kindOf(flag: int) → TarKind
+    match flag
+        0 | 48 | 55: → TarKind.File
+        53: → TarKind.Directory
+        50: → TarKind.Link
+        49: → TarKind.HardLink
+        _: → TarKind.Other
+
+fn flagOf(kind: TarKind) → int
+    match kind
+        TarKind.File: → 48
+        TarKind.HardLink: → 49
+        TarKind.Link: → 50
+        TarKind.Directory: → 53
+        TarKind.Other: → 48
+
+/** The records of an extended header, `<length> <key>=<value>\n` each, as a map. */
+fn paxRecords(data: Bytes) → [str: str]
+    var records: [str: str] = [:]
+    var at = 0
+    while at < data.length
+        let space = data.indexOf([32], at) ?? → records
+        let length = named(data.slice(at, space)).toInt() ?? → records
+        if length ≤ space - at ∨ at + length > data.length
+            → records
+        let line = named(data.slice(space + 1, at + length - 1))
+        let cut = line.indexOf("=")
+        if cut > 0
+            records[line.substring(0, cut)] = line.substring(cut + 1)
+        at += length
+    → records
+
+/** A record of an extended header. Its length counts its own digits. */
+fn paxRecord(key: str, value: str) → str
+    example paxRecord("path", "a") == "9 path=a\n" ∧ paxRecord("path", "ab") == "11 path=ab\n"
+    let body = " {key}={value}\n"
+    let size = Bytes.ofStr(body).length
+    var length = size + 1
+    while "{length}".length + size ≠ length
+        length = "{length}".length + size
+    → "{length}{body}"
+
+/** A header of 512 bytes. A name that does not fit its field is cut there: the extended header in front has it whole. */
+fn tarHeader(name: str, size: int, flag: int, mode: int, modified: int, link: str) → Bytes
+    let block = Bytes.zeros(512)
+    let fields = [(0, 100, name), (100, 8, tarField(mode & 4095, 8)), (108, 8, tarField(0, 8)), (116, 8, tarField(0, 8)),
+        (124, 12, tarField(size, 12)), (136, 12, tarField(max(0, modified), 12)), (157, 100, link), (257, 8, "ustar\00000")]
+    for (at, width, text) in fields
+        let raw = Bytes.ofStr(text)
+        for i in [0, min(width, raw.length)[
+            block[at + i] = raw[i]
+    block[156] = flag
+    let sum = Bytes.ofStr(tarField(tarSum(block), 7) + " ")
+    for i in [0, 8[
+        block[148 + i] = sum[i]
+    → block
+
+/** Bytes with zeros after them to a whole number of blocks. */
+fn padded(data: Bytes) → Bytes
+    let out = Bytes()
+    out.appendBytes(data)
+    out.appendBytes(Bytes.zeros((512 - data.length % 512) % 512))
+    → out
+
+/**
+ * A tar archive: files, directories and links one after another, not compressed. A `.tar.gz` or
+ * `.tgz` is one inside gzip, which `open` and `save` see to by themselves.
+ *
+ * Read are the old format, ustar, the long names of GNU tar, and the extended headers of pax;
+ * written is ustar, with an extended header for a name too long for it.
+ *
+ * aka: TarFile, tarball, untar
+ */
+@since("0.2.0")
+pub class Tar
+    var held: [TarEntry] = []
+
+    /**
+     * The archive that bytes are. It is not expanded first: for a `.tar.gz`, `Tar.read(Gzip.expand(data)?)`.
+     *
+     * Err: the bytes are not a tar, or it is cut short.
+     * aka: parse, load, fromBytes
+     */
+    pub static fn read(data: Bytes) → Result<Tar>
+        example Tar.read(Bytes.ofStr("not a tar" * 100)).isErr()
+        let tar = Tar()
+        var at = 0
+        var ahead: [str: str] = [:]                             // what headers in front say of the entry to come
+        while at + 512 ≤ data.length ∧ (∃ i ∈ [at, at + 512[: data[i] ≠ 0)
+            let block = data.slice(at, at + 512)
+            let size = tarNumber(block, 124, 12) ?? → Err("the data is not a tar")
+            if tarNumber(block, 148, 8) ≠ tarSum(block)
+                → Err("the data is not a tar, or is damaged: the checksum of a header does not match")
+            let length = ahead["size"] ?▷ _.toInt() ?? size
+            let end = at + 512 + length
+            if end > data.length
+                → Err("the tar is cut short")
+            let body = data.slice(at + 512, end)
+            at = end + (512 - length % 512) % 512
+            match block[156]
+                76: ahead["path"] = tarText(body, 0, body.length)       // L: the name of the next, by GNU tar
+                75: ahead["linkpath"] = tarText(body, 0, body.length)   // K: what the next links to
+                120: ahead.setAll(paxRecords(body))                     // x: an extended header for the next
+                103: continue                                           // g: one for all that follow, which says nothing kept here
+                _:
+                    tar.held.push(tarEntry(block, body, ahead))
+                    ahead = [:]
+        → if tar.held.isEmpty() ∧ data.length > 0 ∧ at == 0 then Err("the data is not a tar") else Ok(tar)
+
+    /**
+     * The archive in a file, expanded first where the file is gzip.
+     *
+     * Err: the file cannot be read, or is not a tar.
+     */
+    pub static fn open(path: str) → Result<Tar>
+        let data = readBytes(path) ?? → Err("{path} could not be read")
+        → Tar.read(if Gzip.marked(data) then Gzip.expand(data)? else data)
+
+    /** The files, directories and links, in the order the archive has them. */
+    pub fn entries → [TarEntry]
+        → held.copy()
+
+    /** The names, in the order the archive has them. */
+    pub fn names → [str]
+        → held.map(e → e.name)
+
+    /**
+     * The entry of a name: the last of them, where a name comes more than once, as unpacking would leave it.
+     *
+     * nil: there is none of the name.
+     */
+    pub fn entry(name: str) → TarEntry?
+        → held.filter(e → e.name == name).last()
+
+    /** True if there is an entry of the name. */
+    pub fn has(name: str) → bool
+        → ∃ e ∈ held: e.name == name
+
+    /**
+     * The bytes of a file.
+     *
+     * nil: there is no file of the name.
+     * aka: read, extract, get
+     */
+    pub fn bytes(name: str) → Bytes?
+        let found = entry(name) ?? → nil
+        → if found.kind == TarKind.File then found.data else nil
+
+    /**
+     * A file as text.
+     *
+     * nil: there is no file of the name, or it is not UTF-8.
+     */
+    pub fn text(name: str) → str?
+        example tarOf("a.txt", "hello").text("a.txt") == "hello"
+        → bytes(name) ?▷ _.toStr().value()
+
+    /**
+     * Add a file at the end. `modified` is in seconds since 1970, and `mode` the rights as Unix
+     * has them: 0o644 is 420, and 0o755, for a program, 493.
+     *
+     * aka: put, write, addfile
+     */
+    pub fn add(name: str, data: Bytes, mode: int = 420, modified: int = 0)
+        held.push(TarEntry(name, data, TarKind.File, mode, modified))
+
+    /** Add a file of text, as UTF-8. */
+    pub fn addText(name: str, text: str, mode: int = 420, modified: int = 0)
+        add(name, Bytes.ofStr(text), mode, modified)
+
+    /** Add a directory. One that holds files needs no entry of its own, and has one where its rights or its time matter. */
+    pub fn addDirectory(name: str, mode: int = 493, modified: int = 0)
+        let full = if name.endsWith("/") then name else name + "/"
+        held.push(TarEntry(full, Bytes(), TarKind.Directory, mode, modified))
+
+    /** Add a symbolic link: a name that stands for the path `target`. */
+    pub fn addLink(name: str, target: str, modified: int = 0)
+        held.push(TarEntry(name, Bytes(), TarKind.Link, 511, modified, target))
+
+    /** Take every entry of a name out. False if there was none. */
+    pub fn remove(name: str) → bool
+        let before = held.length
+        held = held.filter(e → e.name ≠ name)
+        → held.length < before
+
+    /**
+     * The archive as bytes, not compressed: for a `.tar.gz`, `Gzip.compress(tar.toBytes())`.
+     *
+     * aka: write, serialize
+     */
+    pub fn toBytes() → Bytes
+        example (Tar.read(tarOf("a.txt", "hello").toBytes()).value() ?▷ _.names) == ["a.txt"]
+        example tarOf("a.txt", "hello").toBytes().length == 2048
+        let out = Bytes()
+        for e in held
+            let long = [paxRecord(key, value) for (key, value) in [("path", e.name), ("linkpath", e.link)] if Bytes.ofStr(value).length > 100].join("")
+            if long ≠ ""
+                out.appendBytes(tarHeader("PaxHeader", Bytes.ofStr(long).length, 120, 420, e.modified, ""))
+                out.appendBytes(padded(Bytes.ofStr(long)))
+            out.appendBytes(tarHeader(e.name, e.data.length, flagOf(e.kind), e.mode, e.modified, e.link))
+            out.appendBytes(padded(e.data))
+        out.appendBytes(Bytes.zeros(1024))
+        → out
+
+    /** Write the archive to a file, inside gzip where the name ends with `.gz` or `.tgz`. False if it cannot be written. */
+    pub fn save(path: str) → bool
+        let zipped = path.endsWith(".gz") ∨ path.endsWith(".tgz")
+        → writeBytes(path, if zipped then Gzip.compress(toBytes()) else toBytes())
+
+    /**
+     * Write every file under a directory, making the directories they lie in and those the
+     * archive names. Gives how many files were written. Links are not made, and the rights of
+     * a file are not set.
+     *
+     * Err: a name would leave the directory (`../x`), and then nothing is written; or a file
+     *   cannot be written, and then what was written before it stays.
+     * aka: extractAll, untar, unpack
+     */
+    pub fn extractTo(dir: str) → Result<int>
+        let kept = held.filter(e → e.kind == TarKind.File ∨ e.kind == TarKind.Directory)
+        if let bad = kept.find(e → safeName(e.name) == nil)
+            → Err("the tar holds {bad.name}, which would be written outside {dir}")
+        var written = 0
+        for e in kept
+            let name = safeName(e.name) ?? continue
+            if e.isDirectory()
+                _ = makeDirs(joinPath(dir, name))
+                continue
+            written += unpack(dir, name, e.data)?
+        → Ok(written)
+
+/** The entry that a header and the bytes after it are, with what headers in front of it said. */
+fn tarEntry(block: Bytes, body: Bytes, ahead: [str: str]) → TarEntry
+    let prefix = if tarText(block, 257, 5) == "ustar" then tarText(block, 345, 155) else ""
+    let short = tarText(block, 0, 100)
+    let name = ahead["path"] ?? (if prefix == "" then short else "{prefix}/{short}")
+    let link = ahead["linkpath"] ?? tarText(block, 157, 100)
+    let kind = if (block[156] == 0 ∨ block[156] == 48) ∧ name.endsWith("/") then TarKind.Directory else kindOf(block[156])
+    let modified = ahead["mtime"] ?▷ _.toFloat() ?▷ _.toInt() ?? tarNumber(block, 136, 12) ?? 0
+    let data = if kind == TarKind.File then body else Bytes()
+    → TarEntry(name, data, kind, (tarNumber(block, 100, 8) ?? 420) & 4095, modified, link)
+
+/** A tar of one file of text, for the examples. */
+fn tarOf(name: str, text: str) → Tar
+    let tar = Tar()
+    tar.addText(name, text)
+    → tar

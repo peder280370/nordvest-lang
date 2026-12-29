@@ -598,7 +598,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     // ── Operator name helper ───────────────────────────────────────────────
 
     /**
-     * If the current token is a binary operator symbol (+, -, *, /, %, ^, ==, !=, <, >, <=, >=, &, |),
+     * If the current token is a binary operator symbol (+, -, *, /, ÷, %, ^, ==, !=, <, >, <=, >=, &, |),
      * consume it and return the symbol string.  Otherwise return null.
      * Used to allow operator overloading declarations: fn +(other: T) → T
      */
@@ -608,6 +608,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             at(MINUS) -> "-"
             at(STAR)  -> "*"
             at(SLASH) -> "/"
+            at(INT_DIV) -> "÷"
             at(MOD)   -> "%"
             at(POWER) -> "^"
             at(EQ)    -> "=="
@@ -3246,7 +3247,13 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             at(LPAREN) -> parseTuplePattern()
             at(LBRACKET) -> parseRangePatternClosed(start)
             at(RBRACKET) -> parseRangePatternOpen(start)
-            at(MINUS) || at(INT_LIT) || at(FLOAT_LIT) || at(TRUE) || at(FALSE) || at(STR_START) || at(CHAR_LIT) -> {
+            // A number below zero: the sign and then the number, since a primary expression has no sign.
+            at(MINUS) -> {
+                advance()
+                val number = parsePrimary()
+                LiteralPattern(spanFrom(start), UnaryExpr(spanFrom(start), UnaryOp.NEGATE, number))
+            }
+            at(INT_LIT) || at(FLOAT_LIT) || at(TRUE) || at(FALSE) || at(STR_START) || at(CHAR_LIT) -> {
                 LiteralPattern(spanFrom(start), parsePrimary())
             }
             at(IDENT) -> parseIdentOrTypePattern(start)

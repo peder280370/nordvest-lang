@@ -1,0 +1,65 @@
+// std.archive: a zip written, read back, changed, and unpacked; and what a reader must not trust.
+
+import std.archive
+import std.bytes
+import std.fs
+
+fn outcome(what: str, r: Result<Bytes>)
+    match r
+        Ok(b): println("{what}: {b.length} bytes")
+        Err(e): println("{what}: {e}")
+
+fn main()
+    let zip = Zip()
+    zip.addText("readme.txt", "A zip made by Nordvest.\n", modified: 1700000000)
+    zip.addText("src/main.nv", "fn main()\n    print(\"hello\")\n" * 50)
+    zip.add("bin/run.sh", Bytes.ofStr("#!/bin/sh\nexec ./main\n"), mode: 493)
+    zip.add("data/zeros.bin", Bytes.zeros(20000), level: 9)
+    zip.addText("blåbær/søt.txt", "æøå")
+    zip.addDirectory("empty")
+    println(zip.names)
+
+    let data = zip.toBytes()
+    println("{data.toArray().take(4)} {data.length < 2500} {zip.toBytes().equals(data)}")
+    let read = Zip.read(data)!
+    for e in read.entries
+        println("{e.name}: {e.size} bytes, {if e.packedSize < e.size then "compressed" else "as it is"}, mode {e.mode}, {e.modified}, directory {e.isDirectory()}")
+    println(read.text("readme.txt"))
+    println(read.text("blåbær/søt.txt"))
+    println("{read.has("src/main.nv")} {read.has("src")} {read.entry("nope") == nil} {read.entry("bin/run.sh") ?▷ _.mode}")
+    outcome("zeros", read.bytes("data/zeros.bin"))
+    outcome("missing", read.bytes("nope"))
+    outcome("over the limit", read.bytes("data/zeros.bin", limit: 1000))
+
+    // An archive that was read is changed and written again; what was not touched is carried over as it was.
+    println("{read.remove("data/zeros.bin")} {read.remove("data/zeros.bin")}")
+    read.addText("readme.txt", "Changed.\n")
+    read.addText("new.txt", "new")
+    let again = Zip.read(read.toBytes())!
+    println(again.names)
+    println("{again.text("readme.txt")} {again.text("src/main.nv") ?▷ _.length} {again.entry("bin/run.sh") ?▷ _.mode}")
+
+    // Unpacked under a directory, and never outside it.
+    println(again.extractTo("unpacked"))
+    println("{readText("unpacked/readme.txt") ?? "?"}{isDir("unpacked/empty")} {readText("unpacked/blåbær/søt.txt") ?? "?"}")
+    let evil = Zip()
+    evil.addText("ok.txt", "fine")
+    evil.addText("../../outside.txt", "not fine")
+    println(evil.extractTo("unpacked"))
+    println("{exists("unpacked/ok.txt")} {exists("../outside.txt")} {exists("../../outside.txt")}")
+    println([safeName(n) ?? "refused" for n in ["a/b.txt", "./a//b.txt", "/abs/x", "..", "a/../b", "C:\\x", "dir/"]])
+
+    // What is not a zip, and one whose bytes were changed.
+    println(Zip.read(Bytes.ofStr("PK but not really")).error() ?? "read")
+    println(Zip.read(Bytes()).error() ?? "read")
+    let broken = data.slice(0, data.length)
+    broken[55] = broken[55] ⊕ 0xFF
+    outcome("a changed byte", Zip.read(broken) ?▷ _.bytes("readme.txt"))
+    println(Zip.read(data.slice(0, data.length - 30)).error() ?? "read")
+
+    // More files than the old format counts.
+    let many = Zip()
+    for i in [0, 70000[
+        many.add("f{i}", Bytes(), level: 0)
+    let counted = Zip.read(many.toBytes())!
+    println("{counted.names.length} {counted.has("f69999")}")

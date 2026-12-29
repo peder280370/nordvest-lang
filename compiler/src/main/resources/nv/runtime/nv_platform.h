@@ -93,6 +93,23 @@ int     nv_plat_net_port(int64_t s);                    /* the port on this side
 char   *nv_plat_net_address(int64_t s, bool remote);    /* malloc'd "127.0.0.1:8080" or "[::1]:8080", or NULL */
 const char *nv_plat_net_reason(void);                   /* the system's words for the last failure on this thread */
 
+/* Signals: what the system, the terminal or another process tells this one. A signal is one of the
+ * NV_SIG_… below, whatever number the system gives it. SIGUSR1 and SIGUSR2 are not among them: the
+ * collector stops and starts the threads with those (nv_plat_world_stop). */
+enum { NV_SIG_INTERRUPT, NV_SIG_TERMINATE, NV_SIG_HANGUP, NV_SIG_QUIT, NV_SIG_PIPE, NV_SIG_CHILD,
+       NV_SIG_WINDOW, NV_SIG_CONTINUE, NV_SIG_KILL, NV_SIG_STOP, NV_SIG_COUNT };
+enum { NV_SIG_KEEP, NV_SIG_DEFAULT, NV_SIG_IGNORE };
+/* What the process does with a signal from now on: keeps it (each arrival is counted and does nothing
+ * else), what the system does by itself, or nothing. False where it cannot be: for the two that no
+ * process is asked about, and for a signal the system does not have. */
+bool    nv_plat_signal_set(int sig, int what);
+int64_t nv_plat_signal_count(int sig);                  /* how many times a kept signal has arrived */
+/* seen[NV_SIG_COUNT] is, for each signal, how many of its arrivals the caller has had, or below 0 for
+ * a signal it does not ask for. Waits until one has arrived more often than that, counts one more of
+ * it as had, and gives the signal; -1 when the time is up (timeout_ms below 0: it never is). */
+int     nv_plat_signal_wait(int64_t *seen, int64_t timeout_ms);
+bool    nv_plat_signal_send(int64_t pid, int sig);      /* false if there is no such process, or it may not be told */
+
 /* randomness */
 uint64_t nv_plat_entropy(void);
 bool     nv_plat_random(void *buffer, int64_t count);   /* bytes fit for secrets, from the system; false if it gave none */

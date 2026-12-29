@@ -1,0 +1,48 @@
+// std.signal: listening for what the process is told, and telling it.
+
+import std.signal
+import std.process
+import std.time
+import std.concurrent
+
+fn main()
+    // From here on a hangup or a request to end no longer ends the program: each is kept.
+    let told = Signals.listen([Signal.Hangup, Signal.Terminate])
+    println(told.poll() == nil)
+    println(Signals.raise(Signal.Hangup))
+    println(told.wait())
+    println(told.poll(10) == nil)
+
+    // Every arrival is kept, and every listener is told of it.
+    let other = Signals.listen([Signal.Hangup])
+    _ = Signals.send(pid(), Signal.Terminate)
+    _ = Signals.raise(Signal.Hangup)
+    println("{told.wait()} {told.wait()} {told.poll() == nil}")
+    println("{other.wait()} {other.poll() == nil}")
+
+    // A function for each arrival, in a task of its own.
+    let seen = Channel<Signal>(4)
+    Signals.onEach([Signal.WindowChange, Signal.Continue], s → seen.send(s))
+    _ = Signals.raise(Signal.WindowChange)
+    println(seen.receive())
+    _ = Signals.raise(Signal.Continue)
+    println(seen.receive())
+
+    // Waiting in a task while the program does something else.
+    let waiting = spawn told.wait()
+    sleepMs(20)
+    _ = Signals.raise(Signal.Terminate)
+    println(waiting.wait())
+
+    // Ignored, a signal that would end the program does nothing.
+    Signals.ignore([Signal.Interrupt, Signal.Pipe])
+    println(Signals.raise(Signal.Interrupt))
+    sleepMs(20)
+    println("still running")
+
+    // Given back to the system, a signal is no longer told to a listener.
+    Signals.restore([Signal.Hangup])
+    Signals.ignore([Signal.Hangup])
+    _ = Signals.raise(Signal.Hangup)
+    println(told.poll(20) == nil)
+    println(Signals.send(2147483646, Signal.Terminate))

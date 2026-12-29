@@ -28,6 +28,7 @@
  */
 module std.sql.sqlite
 
+import std.bignum
 import std.bytes
 import std.sql
 import std.time
@@ -91,6 +92,7 @@ class SqliteStatement(handle: str, sql: str) : SqlStatement
             SqlFloat(x): → _bindFloat(handle, place, x)
             SqlText(s): → _bindText(handle, place, s)
             SqlBlob(bytes): → _bindBlob(handle, place, bytes.kept())
+            SqlDecimal(d): → _bindText(handle, place, d.toString())
 
     fn bind(values: [SqlValue]) → Result<bool, SqlError>
         _reset(handle)

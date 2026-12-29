@@ -24,6 +24,7 @@ internal object Runtime {
         concurrent(name) -> "uses tasks or channels"
         name.startsWith("nv_config_") -> "reads the environment"
         name.startsWith("nv_net_") || name.startsWith("nv_tls_") -> "uses the network"
+        name.startsWith("nv_signal_") -> "waits for, sends or changes a signal"
         name.startsWith("nv_crypto_random_") -> "takes random bytes from the system"
         name == "nv_exit" -> "exits the program"
         name == "nv_arbitrary" || name == "nv_claim" -> "generates test values"

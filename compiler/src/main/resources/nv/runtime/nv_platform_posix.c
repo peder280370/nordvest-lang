@@ -490,4 +490,87 @@ void *nv_plat_pages_alloc(int64_t bytes) {
 }
 void nv_plat_pages_free(void *p, int64_t bytes) { if (p) munmap(p, (size_t)bytes); }
 
+/* ── signals ────────────────────────────────────────────────────────────────
+ * A handler may do next to nothing: it counts the arrival and writes a byte to a pipe. A thread of
+ * its own reads the pipe and wakes those who wait, which a handler could not do itself. That
+ * thread is no thread of the program's: it is not in g_threads, every signal is kept from it, and
+ * it touches no memory of the heap, so the collector neither stops it nor needs to. */
+static const int SIG_NUMBER[NV_SIG_COUNT] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGPIPE, SIGCHLD, SIGWINCH, SIGCONT, SIGKILL, SIGSTOP };
+static _Atomic int64_t g_sig_arrived[NV_SIG_COUNT];
+static int g_sig_news[2] = { -1, -1 };
+static pthread_mutex_t g_sig_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_sig_came = PTHREAD_COND_INITIALIZER;
+
+static void on_signal(int number) {
+    int saved = errno; char b = 0;
+    for (int i = 0; i < NV_SIG_COUNT; i++) if (SIG_NUMBER[i] == number) atomic_fetch_add(&g_sig_arrived[i], 1);
+    if (write(g_sig_news[1], &b, 1) < 0) { }            /* a pipe that is full holds news enough */
+    errno = saved;
+}
+static void *signal_news(void *arg) {
+    (void)arg;
+    for (;;) {
+        char buf[64];
+        if (read(g_sig_news[0], buf, sizeof buf) < 0 && errno != EINTR) return NULL;
+        pthread_mutex_lock(&g_sig_lock);
+        pthread_cond_broadcast(&g_sig_came);
+        pthread_mutex_unlock(&g_sig_lock);
+    }
+}
+/* The pipe and the thread that reads it, made when the first signal is kept. */
+static bool signal_ready(void) {
+    pthread_mutex_lock(&g_sig_lock);
+    bool ready = g_sig_news[0] >= 0;
+    if (!ready && pipe(g_sig_news) == 0) {
+        for (int i = 0; i < 2; i++) fcntl(g_sig_news[i], F_SETFD, FD_CLOEXEC);
+        fcntl(g_sig_news[1], F_SETFL, fcntl(g_sig_news[1], F_GETFL) | O_NONBLOCK);
+        sigset_t all, before; pthread_t made; pthread_attr_t detached;
+        pthread_attr_init(&detached);
+        pthread_attr_setdetachstate(&detached, PTHREAD_CREATE_DETACHED);
+        sigfillset(&all);
+        pthread_sigmask(SIG_SETMASK, &all, &before);    /* the new thread starts with what its maker has: every signal kept out */
+        ready = pthread_create(&made, &detached, signal_news, NULL) == 0;
+        pthread_sigmask(SIG_SETMASK, &before, NULL);
+        pthread_attr_destroy(&detached);
+        if (!ready) { close(g_sig_news[0]); close(g_sig_news[1]); g_sig_news[0] = g_sig_news[1] = -1; }
+    }
+    pthread_mutex_unlock(&g_sig_lock);
+    return ready;
+}
+bool nv_plat_signal_set(int sig, int what) {
+    if (sig < 0 || sig >= NV_SIG_KILL) return false;
+    if (what == NV_SIG_KEEP && !signal_ready()) return false;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = what == NV_SIG_KEEP ? on_signal : what == NV_SIG_IGNORE ? SIG_IGN : SIG_DFL;
+    sa.sa_flags = SA_RESTART;
+    sigfillset(&sa.sa_mask);
+    return sigaction(SIG_NUMBER[sig], &sa, NULL) == 0;
+}
+int64_t nv_plat_signal_count(int sig) { return sig < 0 || sig >= NV_SIG_COUNT ? 0 : atomic_load(&g_sig_arrived[sig]); }
+int nv_plat_signal_wait(int64_t *seen, int64_t timeout_ms) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    if (timeout_ms > 0) {
+        until.tv_sec += timeout_ms / 1000; until.tv_nsec += (timeout_ms % 1000) * 1000000;
+        if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+    }
+    pthread_mutex_lock(&g_sig_lock);
+    for (;;) {
+        for (int i = 0; i < NV_SIG_COUNT; i++) {
+            if (seen[i] < 0 || atomic_load(&g_sig_arrived[i]) <= seen[i]) continue;
+            seen[i]++;
+            pthread_mutex_unlock(&g_sig_lock);
+            return i;
+        }
+        if (timeout_ms < 0) pthread_cond_wait(&g_sig_came, &g_sig_lock);
+        else if (timeout_ms == 0 || pthread_cond_timedwait(&g_sig_came, &g_sig_lock, &until) == ETIMEDOUT) break;
+    }
+    pthread_mutex_unlock(&g_sig_lock);
+    return -1;
+}
+bool nv_plat_signal_send(int64_t pid, int sig) {
+    return sig >= 0 && sig < NV_SIG_COUNT && pid > 0 && kill((pid_t)pid, SIG_NUMBER[sig]) == 0;
+}
+
 #endif
