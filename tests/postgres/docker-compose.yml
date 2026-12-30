@@ -18,7 +18,9 @@ services:
       - ./.certs:/certs:ro
       - ./pg_hba.conf:/setup/pg_hba.conf:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nordvest -d nordvest"]
+      # By its address: while the image sets the database up, a server answers on the socket alone and is
+      # stopped again, and what is asked of it between the two is lost.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U nordvest -d nordvest"]
       interval: 1s
       timeout: 3s
       retries: 30
