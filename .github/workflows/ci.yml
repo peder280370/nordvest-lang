@@ -39,11 +39,9 @@ jobs:
         run: java -jar tools/build/libs/nv.jar version && clang --version
 
       # What a user installs: the archive unpacked elsewhere, reached through a symbolic link.
-      - name: Release archive, installed and run outside the checkout
+      # It runs tests/packages/run.sh too (packages that depend on each other), with the installed nv.
+      - name: Release archive, installed and run outside the checkout, and the packages
         run: ./gradlew :tools:release && tests/install/run.sh
-
-      - name: Packages that depend on each other by path
-        run: tests/packages/run.sh
 
       # The measure of what the compiler can run: every program must print its expected output.
       - name: Conformance programs
