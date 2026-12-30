@@ -10,7 +10,7 @@
  *     many rows             db.each("select …", row → …)?                            one at a time, none kept
  *     all or nothing        db.transaction(tx → move(tx, 5))?                        commits on Ok, undoes on Err
  *     the tables            db.migrate(["create table docs (…)", "alter table docs add …"])?
- *     objects               let docs = Table<Doc>(db, Mapped<Doc>("docs", d → d.toValue(), v → Doc.fromValue(v)))
+ *     objects               let docs = Table<Doc>(db, Mapped<Doc>("docs", Doc.fromValue))
  *                           docs.insert(d)?, docs.get(7)?, docs.find("owner = {who}")?, docs.save(d)?, docs.delete(7)?
  *     and what they hold    Mapped<Doc>(…).owns("pages", pages(), "doc_id")     also many, one, through
  *     changed, then written db.session(s → …)?     s.table(docs()).get(7)? gives an object; what changes in it is written
@@ -187,12 +187,13 @@ extend SqlError
  * aka: Query, Statement, PreparedStatement, SqlFragment
  */
 @since("0.2.0")
+@literal("In a query each value is bound to its place; `Sql.trusted` makes one of text the program itself vouches for")
 pub class Sql
     /** The text between the places: one more than there are values. */
     var pieces: [str] = [""]
     var bound: [SqlValue] = []
 
-    // What the compiler calls for the parts of a literal, in order (sqlLiteral in ElabExpr.kt).
+    // What the compiler calls for the parts of a literal, in order (literalOf in ElabExpr.kt): the class is `@literal`.
     static fn literal() → Sql
         → Sql()
 
@@ -204,6 +205,9 @@ pub class Sql
         bound.push(v)
         pieces.push("")
         → self
+
+    fn literalNil() → Sql
+        → literalSqlValue(boundStr(nil))
 
     fn literalInt(v: int?) → Sql
         → literalSqlValue(boundInt(v))
@@ -1416,7 +1420,7 @@ fn renamed(v: Value, relations: [Relation], rename: fn(str) → str) → Value
  *         var id: int? = nil
  *
  *     fn docs() → Mapped<Doc>
- *         → Mapped<Doc>("docs", d → d.toValue(), v → Doc.fromValue(v))
+ *         → Mapped<Doc>("docs", Doc.fromValue)
  *     let kept = Table<Doc>(db, docs()).insert(d)?            kept.id is the key the database gave
  *
  *     docs().owns("pages", pages(), "doc_id", "number")       var pages: [Page]: its rows of `pages`, kept with it
@@ -1441,7 +1445,7 @@ fn renamed(v: Value, relations: [Relation], rename: fn(str) → str) → Value
  * read back from a column that the table declares with the type `json`.
  */
 @since("0.2.0")
-pub class Mapped<T>(name: str, toValue: fn(T) → Value, fromValue: fn(Value) → Result<T, str>) : Mapping<T>
+pub class Mapped<T: Valued>(name: str, fromValue: fn(Value) → Result<T, str>) : Mapping<T>
     var keyColumns: [str] = ["id"]
     var held: [Relation] = []
 
@@ -1544,7 +1548,7 @@ pub class Mapped<T>(name: str, toValue: fn(T) → Value, fromValue: fn(Value) �
     /** The fields of the object, each under the name of its column. */
     @since("0.2.0")
     pub fn write(item: T) → Value
-        → renamed(toValue(item), held, k → snake(k))
+        → renamed(item.toValue(), held, k → snake(k))
 
     /**
      * The object whose fields are the columns of the row.
@@ -1568,7 +1572,7 @@ pub class Mapped<T>(name: str, toValue: fn(T) → Value, fromValue: fn(Value) �
         let object: any = item
         if (object as? Fielded ?▷ _.setField(field, id)) ?? false
             → item
-        let v = toValue(item)
+        let v = item.toValue()
         _ = v.put(field, Int(id))
         for relation in held if relation.kind == OWNS
             for child in v.listAt(camel(relation.field)) ?? []

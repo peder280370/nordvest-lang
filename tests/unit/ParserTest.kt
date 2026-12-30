@@ -285,12 +285,12 @@ class ParserTest {
         }
 
         @Test fun `annotation with string arg`() {
-            val file = parseOk("@config(\"server\")\nstruct Cfg(port: int = 8080)\n")
+            val file = parseOk("@since(\"0.1.0\")\nstruct Cfg(port: int = 8080)\n")
             val s = file.declarations[0] as StructDecl
             assertEquals(1, s.annotations.size)
             val arg = s.annotations[0].args[0]
             assertTrue(arg.value is AnnotationStrValue)
-            assertEquals("server", (arg.value as AnnotationStrValue).value)
+            assertEquals("0.1.0", (arg.value as AnnotationStrValue).value)
         }
     }
 
@@ -398,8 +398,10 @@ class ParserTest {
         }
 
         @Test fun `euler constant e`() {
-            val e = parseExpr("e")
-            assertTrue(e is ConstEExpr)
+            assertTrue(parseExpr("ℯ") is ConstEExpr)
+            assertTrue(parseExpr("math.e") is ConstEExpr)
+            assertTrue(parseExpr("math.pi") is ConstPiExpr)
+            assertTrue(parseExpr("e") is IdentExpr)
         }
     }
 

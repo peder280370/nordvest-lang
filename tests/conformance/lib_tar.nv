@@ -31,7 +31,7 @@ fn main()
     println("{tar.save("out.tar.gz")} {tar.save("out.tar")}")
     let packed = readBytes("out.tar.gz")!
     println("{Gzip.marked(packed)} {packed.length < data.length ÷ 5} {sizeOf("out.tar") == data.length}")
-    println("{Tar.open("out.tar.gz") ?▷ _.names.length} {Tar.open("out.tar") ?▷ _.names.length} {Tar.open("nowhere.tar").isErr()}")
+    println("{(Tar.open("out.tar.gz") ?▷ _.names.length).toString()} {(Tar.open("out.tar") ?▷ _.names.length).toString()} {Tar.open("nowhere.tar").isErr()}")
 
     println(tar.extractTo("unpacked"))
     println("{readText("unpacked/readme.txt") ?? "?"}{isDir("unpacked/logs")} {readText(joinPath("unpacked", long)) ?? "?"}")
@@ -42,7 +42,7 @@ fn main()
     let evil = Tar()
     evil.addText("fine.txt", "fine")
     evil.addText("../outside.txt", "not fine")
-    println("{evil.extractTo("unpacked")} {exists("unpacked/fine.txt")} {exists("outside.txt")}")
+    println("{evil.extractTo("unpacked").toString()} {exists("unpacked/fine.txt")} {exists("outside.txt")}")
     // A link may name nothing outside the directory, and no file is written through a link.
     let leading = Tar()
     leading.addLink("docs/out", "../../elsewhere")

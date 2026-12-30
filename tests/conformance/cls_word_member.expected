@@ -1,0 +1,4 @@
+select * from users where age > 30 order by name
+21
+true
+-1

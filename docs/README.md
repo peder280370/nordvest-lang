@@ -10,7 +10,7 @@ How the language is implemented, and why it is the way it is. For an introductio
 | [The toolchain](toolchain.md) | Every `nv` command, the language server, the IntelliJ plugin and the Visual Studio Code extension. |
 | [Building and testing](building.md) | Building from source, and the kinds of test and what each is for. |
 | [Status](status.md) | What runs today, feature by feature, each row backed by a program that was run; the platforms; the known limits. |
-| [Roadmap](roadmap.md) | What is still to be built and decided: the planned library modules, tooling, proofs, open questions. |
+| [Roadmap](roadmap.md) | What is still to be built: the planned library modules, tooling, proofs. Its open findings and open questions are kept empty. |
 | [Influences](influences.md) | Where the ideas come from, and where Nordvest goes its own way. |
 
 ## Goals

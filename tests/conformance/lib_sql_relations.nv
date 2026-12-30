@@ -29,17 +29,17 @@ class Book(var title: str, var year: int)
     var tags: [Tag] = []
 
 fn authors() → Mapped<Author>
-    → Mapped<Author>("authors", a → a.toValue(), v → Author.fromValue(v)).without(["books"])
+    → Mapped<Author>("authors", Author.fromValue).without(["books"])
 
 fn tags() → Mapped<Tag>
-    → Mapped<Tag>("tags", t → t.toValue(), v → Tag.fromValue(v))
+    → Mapped<Tag>("tags", Tag.fromValue)
 
 fn chapters() → Mapped<Chapter>
-    → Mapped<Chapter>("chapters", c → c.toValue(), v → Chapter.fromValue(v)).keyedBy(["book_id", "number"])
+    → Mapped<Chapter>("chapters", Chapter.fromValue).keyedBy(["book_id", "number"])
 
 /** A book alone: its row, and nothing of what it holds of other tables. */
 fn plain() → Mapped<Book>
-    → Mapped<Book>("books", b → b.toValue(), v → Book.fromValue(v)).without(["author", "chapters", "tags"])
+    → Mapped<Book>("books", Book.fromValue).without(["author", "chapters", "tags"])
 
 /** A book with all it holds: its author, the chapters it owns, the tags it is tied to. */
 fn books() → Mapped<Book>

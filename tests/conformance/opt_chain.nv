@@ -1,0 +1,32 @@
+// What follows a `?.` is passed by with it: `a?.b().c()` is nil when a is, and `.c()` is of the value.
+// On a Result, `f()?.name` passes the error on and takes the member.
+class Street(name: str)
+    fn upper() → str
+        → name.upper()
+class Address(street: Street, lines: [str])
+    fn first() → Street
+        → street
+    fn maybe() → Street?
+        → if lines.length > 1 then street else nil
+class Person(name: str, address: Address?)
+
+fn find(id: int) → Result<Person>
+    → if id > 0 then Ok(Person("p{id}", Address(Street("Storgata"), ["a", "b"]))) else Err("none")
+
+fn street(id: int) → Result<str>
+    → Ok(find(id)?.address?.first().upper() ?? "nowhere")
+
+fn main()
+    let home = Person("Ada", Address(Street("Bryggen"), ["x"]))
+    let away = Person("Bo", nil)
+    println(home.address?.first().upper() ?? "-")
+    println(away.address?.first().upper() ?? "-")
+    println(home.address?.first().name.length ?? 0)
+    println(away.address?.lines[0].upper() ?? "-")
+    println(home.address?.lines[0].upper() ?? "-")
+    println(home.address?.maybe()?.upper() ?? "none")
+    println(street(1))
+    println(street(0))
+    away.address?.lines.push("never")
+    home.address?.lines.push("y")
+    println(home.address?.lines.length ?? 0)

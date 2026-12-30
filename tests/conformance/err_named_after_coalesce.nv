@@ -1,0 +1,33 @@
+// `r ?? e → …`: the error of a Result by name, for the value or the way out that stands in its place.
+record Page(status: int, text: str)
+
+fn read(name: str) → Result<str>
+    if name == ""
+        → Err("no name")
+    if name.startsWith("x")
+        → Err("{name} is not here")
+    → Ok("the text of {name}")
+
+fn page(name: str) → Page
+    let text = read(name) ?? e → return Page(404, e.message())
+    → Page(200, text)
+
+fn lengthOf(name: str) → int
+    → (read(name) ?? e → e.message()).length
+
+fn first(names: [str]) → Result<str, str>
+    for name in names
+        let text = read(name) ?? e → continue
+        → Ok(text)
+    let last = read("") ?? e → throw "nothing read: {e.message()}"
+    → Ok(last)
+
+fn main()
+    println(page("a.txt"))
+    println(page("x.txt"))
+    println(lengthOf("a"))
+    println(lengthOf(""))
+    println(first(["x1", "b", "c"]))
+    println(first(["x1", "x2"]))
+    // Without a name it is as it was.
+    println(read("") ?? "nothing")

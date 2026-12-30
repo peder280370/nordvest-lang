@@ -190,7 +190,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                 is TVec -> when (e.op) { BinaryOp.PLUS -> plain("+"); BinaryOp.MINUS -> plain("-"); BinaryOp.STAR -> plain("*"); BinaryOp.SLASH -> plain("/"); else -> no("uses ${e.op} on a vector") }
                 TFloat -> compare() ?: when (e.op) {
                     BinaryOp.PLUS -> plain("+"); BinaryOp.MINUS -> plain("-"); BinaryOp.STAR -> plain("*"); BinaryOp.SLASH -> plain("/")
-                    BinaryOp.MOD -> "nv_fmod($a, $b)"; BinaryOp.INT_DIV -> "nv_floor($a / $b)"; BinaryOp.POWER -> "nv_pow($a, $b)"
+                    BinaryOp.MOD -> "nv_frem($a, $b)"; BinaryOp.INT_DIV -> "nv_floor($a / $b)"; BinaryOp.POWER -> "nv_pow($a, $b)"
                     else -> no("uses ${e.op} on a float")
                 }
                 TBool -> when (e.op) {
@@ -653,7 +653,12 @@ static inline nv_int nv_idiv(nv_int a, nv_int b, NV_ERR e) {
 static inline nv_int nv_imod(nv_int a, nv_int b, NV_ERR e) {
     if (b == 0) { *e |= 2; return 0; }
     if (b == -1) return 0;
-    return a % b;
+    nv_int r = a % b;
+    return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;
+}
+static inline float nv_frem(float a, float b) {
+    float r = nv_fmod(a, b);
+    return ((r != 0 && ((r < 0) != (b < 0))) ? r + b : r) + 0.0f;
 }
 static inline nv_int nv_ipow(nv_int b, nv_int x, NV_ERR e) {
     if (x < 0) { *e |= 16; return 0; }

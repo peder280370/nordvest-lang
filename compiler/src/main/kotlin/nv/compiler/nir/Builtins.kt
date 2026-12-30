@@ -319,6 +319,8 @@ internal class Builtins(private val e: Elaborator) {
         m("toHex", "hex") { rt("nv_format", TStr, recv, XSym("nv_desc_int"), XStr("x")) }
         m("toBinary") { rt("nv_format", TStr, recv, XSym("nv_desc_int"), XStr("b")) }
         m("inRadix", "toRadix") { rt("nv_int_in_radix", TStr, recv, arg(0, TInt)) }
+        // What `%` gives in C and Java: left of the division that rounds towards zero, with the sign of this number.
+        m("remainder", "rem", "truncatedRem") { rt("nv_int_remainder", TInt, recv, arg(0, TInt)) }
     } }
 
     private val float: Members = with(e) { Members {

@@ -122,8 +122,10 @@ Identifiers begin with a Unicode `XID_Start` character (letter, underscore, or `
 as break by catch class continue defer else enum extend false finally fn
 for guard if import in init interface is let match module nil pkg pub
 record return sealed select self spawn struct super then throw throws true
-try type unowned unsafe var weak where while xor yield
+try type unsafe var weak where while xor yield
 ```
+
+A reserved word may still be the name of a member: after a `.` or `?.` only a name can stand, so `q.where(…)`, `a.then(b)` and `x.in` are a method or a field of that name, and `fn where(…)` in the body of a type declares one. A variable, a parameter and a top-level function cannot have such a name. `true`, `false`, `nil`, `self` and `super` are never members.
 
 **Contextual words** are words only where the grammar needs them and ordinary names anywhere else: `pure`, `static`, `override`; `requires`, `ensures`, `example`, `invariant`, `decreases`, `assert`, `model`; `get`, `set`; `par`, `parallel`, `gpu`, `copy`; `from`, `after`, `default` in the arms of a `select`; and the ASCII spellings `forall`, `exists`, `sum`, `product`, `div`. `try`, `catch` and `finally` are reserved and mean nothing (§5.8).
 
@@ -157,15 +159,15 @@ words only in front of a binding and `in` (`sum x in xs: x * x`), and `div`
 only after an operand; anywhere else they are ordinary names. With a binding
 in parentheses, `sum (a, b) in ps: a * b`, the colon tells the quantifier from
 a call. The short form `∑ xs` has no ASCII spelling: write `sum x in xs: x`.
-`and`, `or` and `not` are not words of the language. The constants `π` and
-`∞` are `math.pi` and `math.inf` in ASCII.
+`and`, `or` and `not` are not words of the language. The constants `π`, `ℯ`
+and `∞` are `math.pi`, `math.e` and `math.inf` in ASCII.
 
 Built-in mathematical constants:
 
 | Constant | Value |
 |----------|-------|
 | `π` | 3.141592653589793… |
-| `e` | 2.718281828459045… |
+| `ℯ` | 2.718281828459045… (U+212F; a bare `e` is an ordinary name) |
 | `∞` | Positive infinity (`float`) |
 
 **Disambiguation rules:**
@@ -239,7 +241,7 @@ comments in front of each declaration.
 | `byte` | 8-bit unsigned | Raw byte |
 | `char` | Unicode scalar | Single Unicode code point |
 
-`+ - * ^` on `int` wrap, unless the program is built with `--checked` (§6.6). Integer widening (e.g., `int32` to `int`) is implicit. Narrowing requires an explicit cast.
+A `+ - * ^` on `int` whose result does not fit panics, and wraps in a release build (§6.6). Integer widening (e.g., `int32` to `int`) is implicit. Narrowing requires an explicit cast.
 
 Float literals widen to `float64` unless the target type is `float32`. In arithmetic between an `int` and a `float` the `int` is widened; `x.toFloat()` says so explicitly.
 
@@ -374,11 +376,15 @@ Unary minus binds looser than `^`, as in mathematics: `-x^2` is `-(x^2)`, and a 
 
 Standard arithmetic operators: `+`, `-`, `*`, `/` (float division), `%` (modulo), `^` (exponentiation), `÷` (integer division — the only integer division operator; `//` is a comment).
 
+`÷` rounds down, and `%` is what that division leaves: `a == (a ÷ b) * b + a % b` for every `a` and every `b` but zero. The remainder has the sign of the divisor, so for a divisor above zero it is in `[0, b[`: `-7 ÷ 2` is -4 and `-7 % 2` is 1, and `(i - 1) % n` is an index. Floats do the same. The remainder of the division that rounds towards zero, which is what `%` gives in C and Java, is `a.remainder(b)` on an int and `fmod(a, b)` on floats.
+
 Comparison operators return `bool`: `==`, `!=`/`≠`, `<`, `>`, `<=`/`≤`, `>=`/`≥`.
+
+Comparisons chain as in mathematics: `0 ≤ i < n` is `0 ≤ i ∧ i < n`, with `i` evaluated once. A chain keeps one direction, `<` and `≤` or `>` and `≥`, and `==` may stand among either; one that turns (`a < b > c`) or holds `≠` is the error `chained-comparison`.
 
 Logical operators: `∧` (`&&`), `∨` (`||`), `¬` (`!`). Evaluation short-circuits: `∧` does not evaluate its right operand if the left is `false`, and `∨` does not if the left is `true`. `and`, `or` and `not` are not words of the language.
 
-The built-in constants `π`, `e`, `∞` are of type `float`.
+The built-in constants `π`, `ℯ`, `∞` are of type `float`.
 
 ```
 fn circleArea(r: float) → float
@@ -491,6 +497,8 @@ Imperative block form — `∀` and `∃` can open a statement block using `→`
 The one exception keeps a quantifier usable as a result: as the last line of a function declared to return `bool`, `∀` is the value returned. `∃` as a statement is not a claim.
 
 `arbitrary<T>()` gives an array of 100 values of `T`, small and simple ones first, and `arbitrary<T>(count: n)` gives `n`. `T` may be `int`, `float`, `bool`, `char`, `str`, an enum, or an array, tuple or nullable of those. The values are the same on every run; in a test file every `@test` function starts from the same point. A claim written directly over `arbitrary<T>()` is a property test: when it finds a counterexample it looks for a simpler one that also fails (a number nearer zero, a shorter array or string) and reports that. A condition that panics counts as false, and the panic is part of the report.
+
+`arbitrary<T>(edges: true)` puts the ends of `int` and their neighbours, and for a float the largest and the smallest magnitudes, among the values. `∃ x ∈ xs: p` on a line of its own is a claim as well and fails saying that `p` holds for no `x`; over `arbitrary` it is the error `claim-not-testable`. An object is made in the claim, from a tuple that is drawn.
 
 ```
 @test fn sortingTwiceChangesNothing()
@@ -610,11 +618,32 @@ Inside a double-quoted string, `{expr}` embeds the string representation of `exp
 
 Nested braces inside the interpolated expression are matched by the lexer's interpolation mode stack, so `{"key": value}` works correctly.
 
+A `Result` in a string is the error `result-in-text`: its text would be `Ok(…)` or `Err(…)`, never the value. Write `{r?}`, `{r ?? other}` or a `match`; `r.toString()` and `print(r)` alone show the `Result` itself.
+
+**A literal of a class.** A class marked `@literal("advice")` may be written as a string literal wherever a value of it is wanted (a parameter, a variable declared with the type, a returned value, the other side of `+`). The literal is not a `str`: it is `C.literal()`, then for each piece in order `literalText(text)` for the text between the places and, for each `{expr}`, the method named for the type of the value, `literalInt`, `literalStr`, `literal<Class>` for an object of a class or of one of its parents, and `literalNil()` for a bare `nil`; each gives the value the next is called on. A value whose type has no such method is the error `literal-value`, and a place takes no format. A `str` where the class is wanted is the error `literal-text`, with the annotation's advice: text that was put together elsewhere has its values already in it.
+
+```
+@literal("`Html.raw` makes one of markup the program itself made")
+class Html
+    var text: str = ""
+    static fn literal() → Html
+        → Html()
+    fn literalText(markup: str) → Html
+        text += markup
+        → self
+    fn literalStr(v: str) → Html
+        text += escaped(v)
+        → self
+
+fn page(title: str) → Html
+    → "<h1>{title}</h1>"              // the title is escaped, the markup is not
+```
+
 ---
 
 ## 5. Statements
 
-**A literal as a query.** Where the type `Sql` of `std.sql` is wanted (a parameter, a variable declared with it, a returned value), a string literal is not a `str`: its text is SQL, each `{expr}` is a place in it, and the value is bound to the place and never written into the text. A raw string is a query without places. A value is an `int`, `float`, `bool`, `str`, `Bytes`, `Value` or nil (anything else is the error `sql-value`, and a place takes no format); an `Sql` in a place is put in as a part of the query. A `str` where an `Sql` is wanted is the error `sql-text`, so text that was put together elsewhere cannot be a query ([ADR-014](decisions/ADR-014-sql.md)).
+**A literal as a query.** `Sql` of `std.sql` is a class marked `@literal` (§4.12): where it is wanted, a string literal is not a `str`. Its text is SQL, each `{expr}` is a place in it, and the value is bound to the place and never written into the text. A raw string is a query without places. A value is an `int`, `float`, `bool`, `str`, `Bytes`, `Decimal`, `BigInt`, `Value` or nil (anything else is the error `literal-value`, and a place takes no format); an `Sql` in a place is put in as a part of the query. A `str` where an `Sql` is wanted is the error `literal-text`, so text that was put together elsewhere cannot be a query ([ADR-014](decisions/ADR-014-sql.md)).
 
 ```
 db.query("select * from docs where owner = {who} and pages > {n}")    // select * from docs where owner = ? and pages > ?
@@ -647,7 +676,7 @@ fn rate() → int
     → factor
 ```
 
-`weak var` and `unowned let` are accepted and are ordinary references (§7.4).
+A field of a type may be marked `weak` (§7.4); a variable takes no such word.
 
 ### 5.2 Assignment
 
@@ -992,7 +1021,7 @@ fn isqrt(n: int) → int
 - A condition that is false panics with the function, the clause as written and its line: `isqrt requires n ≥ 0 (line 2)`. For `ensures` the value of `result` follows.
 - `nv build --release` checks the types of the clauses and runs none of them. `nv run` and `nv test` always run them.
 
-`requires` and `ensures` are words only in this position; elsewhere they are ordinary identifiers. A function that yields cannot have contracts.
+`requires` and `ensures` are words only in this position; elsewhere they are ordinary identifiers. A function that yields takes `requires`, which is checked when it is called and not when its first element is asked for, and no `ensures`.
 
 The same holds for the other clauses, all checked while the program runs and left out of a release build:
 
@@ -1051,7 +1080,7 @@ A model may be read in `ensures`, `invariant`, `assert`, `example` and laws, in 
 
 #### Proofs
 
-`nv prove file.nv` translates the pure functions of a file to Lean 4, where their contracts are proved or reported with the goal that is left. A proved contract means: if the function returns, and no `int` operation overflowed, the contract holds. A panic, a loop that does not end and overflow are outside it; under `--checked` overflow is a panic, and the statement is "if it returns, the contract holds". A `while` loop needs `decreases`. A function is called in a proof through its contract, and a library class through its model. A class of the file that states a model is also proved from its body: each `pure` method must do to the fields what its contract says of the model, with the class's `invariant` lines assumed on entry to a `pub` method and proved when it returns. A method with no clause about the model leaves it alone if its body is plainly read-only: it assigns only to its own locals, only reads the arrays and maps it touches, calls no other method of the class and passes no array or object to a function; otherwise it must say `ensures model == …`. The translation is described in `tests/proofs/README.md` and the reasons in `docs/decisions/ADR-005-proofs-in-lean.md`.
+`nv prove file.nv` translates the pure functions of a file to Lean 4, where their contracts are proved or reported with the goal that is left. A proved contract means: if the function returns, the contract holds. A panic and a loop that does not end are outside it, and overflow is a panic; in a release build, where `int` wraps, the statement is "if it returns, and no `int` operation overflowed". A `while` loop needs `decreases`. A function is called in a proof through its contract, and a library class through its model. A class of the file that states a model is also proved from its body: each `pure` method must do to the fields what its contract says of the model, with the class's `invariant` lines assumed on entry to a `pub` method and proved when it returns. A method with no clause about the model leaves it alone if its body is plainly read-only: it assigns only to its own locals, only reads the arrays and maps it touches, calls no other method of the class and passes no array or object to a function; otherwise it must say `ensures model == …`. The translation is described in `tests/proofs/README.md` and the reasons in `docs/decisions/ADR-005-proofs-in-lean.md`.
 
 #### Which clauses run
 
@@ -1059,7 +1088,7 @@ A model may be read in `ensures`, `invariant`, `assert`, `example` and laws, in 
 
 #### Integer overflow
 
-`int` is 64 bits, and `+`, `-`, `*`, `^` and negation wrap. `a.wrappingAdd(b)`, `wrappingSub` and `wrappingMul` say that wrapping is meant; `a.checkedAdd(b)`, `checkedSub` and `checkedMul` give `int?`, nil when the result does not fit. `--checked` on `nv run`, `nv build` and `nv test` makes the plain operators panic with `integer overflow` instead of wrapping; the methods are the same in every build.
+`int` is 64 bits, and a `+`, `-`, `*`, `^` or negation whose result does not fit panics with `integer overflow`, as a contract that fails does. `nv build --release` leaves the check out with the contracts, and there the operators wrap; `--checked` keeps it in a release build. `a.wrappingAdd(b)`, `wrappingSub` and `wrappingMul` say that wrapping is meant, and `a.checkedAdd(b)`, `checkedSub` and `checkedMul` give `int?`, nil when the result does not fit; the methods are the same in every build ([ADR-012](decisions/ADR-012-language-choices.md)).
 
 ### 6.7 Functions and Concurrency
 
@@ -1131,15 +1160,17 @@ let b = a        // b and a refer to the same Point
 
 An object lives as long as something refers to it, and is reclaimed by the collector some time after that (§16.1). Nothing runs when an object is reclaimed: release a file, a lock or a connection with `defer`.
 
-### 7.4 Weak and Unowned References
+### 7.4 Weak Fields
 
-`weak var x: T?` and `unowned let x: T` are accepted on fields and are ordinary references. They come from an earlier design based on reference counting, where a cycle of references had to be broken by hand. The collector reclaims cycles, so neither is needed:
+Memory is collected, cycles and all (§16.1), so no word is needed to break one. `weak let` and `weak var` on a field in the body of a type say something else: the field is a reference to an object this one belongs to, and is no part of its value. It is left out of printing, `==`, comparison, hashing and `toValue()`, so two objects that refer to each other can be shown and compared:
 
 ```
 class TreeNode(value: int)
     var children: [TreeNode] = []
-    var parent: TreeNode? = nil        // a cycle with the parent's children: no leak
+    weak var parent: TreeNode? = nil   // the way back: print(node) shows the children and not the parent
 ```
+
+It is an ordinary reference in every other way, and keeps what it refers to alive. A variable or a parameter marked `weak` is the error `weak-field`. There is no `unowned`.
 
 ### 7.5 Static Functions
 
@@ -1350,6 +1381,25 @@ fn describe(a: Animal) → str
         Bird(species):      → "A {species} takes flight"
 ```
 
+**Methods.** Below the variants, the body holds the methods of the sealed class, which every variant has; `match self` tells the variants apart. An `extend` of a sealed class (or of any class that is not generic) may hold `static fn`, called on the type:
+
+```
+sealed class Shape
+    Circle(radius: float)
+    Rect(w: float, h: float)
+
+    fn area() → float
+        match self
+            Circle(r):  → π * r^2
+            Rect(w, h): → w * h
+
+extend Shape
+    static fn unit() → Shape
+        → Circle(1.0)
+```
+
+**Where variants meet** the type is the sealed class: the arms of an `if` or a `match`, the two sides of `??`, the elements of an array and the values of a map. `[Circle(1.0), Rect(2.0, 3.0)]` is a `[Shape]`.
+
 **Recursive sealed types** — variants may reference the sealed class itself, enabling linked lists, trees, and expression trees:
 
 ```
@@ -1423,12 +1473,16 @@ let city = user?.address?.city    // str? — nil if user or address is nil
 let name = user?.name ?? "Guest"   // str — never nil
 ```
 
-The right side may instead leave: `→ value`, `return`, `break`, `continue` or `throw e`. The expression then has the value's type, and what follows runs only with a value. The same holds for a `Result` on the left, whose error is dropped.
+The right side may instead leave: `→ value`, `return`, `break`, `continue` or `throw e`. The expression then has the value's type, and what follows runs only with a value. The same holds for a `Result` on the left, whose error is dropped unless it is named: `?? e → expr` gives the error the name `e` for the expression, or for the `return`, `break`, `continue` or `throw` that stands there. On a value that may only be nil there is no error, and the form is the error `no-error-to-name`.
 
 ```
 let user = find(id) ?? → Err("no user {id}")
 let n = field.toInt() ?? continue
+let page = render(doc) ?? e → errorPage(e)
+let rows = db.query("select …") ?? e → throw Failed("the list: {e}")
 ```
+
+**A chain.** What follows a `?.` in the same chain is passed by with it: in `a?.b.c()` neither `.b` nor `.c()` is reached when `a` is nil, and the whole is a `T?`. Only a step whose own receiver may be nil needs another `?.`.
 
 In a `match`, a binding arm after a `nil:` arm has the value, not a nullable; and when the arms of a match used as a value are values of type `T` and `nil`, the match is a `T?`.
 
@@ -1503,7 +1557,7 @@ lists each one with the type it must have.
 
 ### 12.2 The ? Propagation Operator
 
-`expr?` inside a function returning `Result<_, E>` unwraps `Ok` or immediately returns `Err` to the caller:
+`expr?` inside a function returning `Result<_, E>` unwraps `Ok` or immediately returns `Err` to the caller. In a function that returns anything else it is the error `nowhere-to-pass`, except in `main` and in a test, which end with the error's message. `f()?.name` is `?` and then the member.
 
 ```
 fn compute(a: str, b: str) → Result<float>
@@ -1567,29 +1621,26 @@ let top = s.pop()   // T inferred as int
 
 ### 13.2 Type Constraints
 
-**Single constraint** — inline after `:`:
+A bound, written after `:`, says that the type parameter is an interface or a class. Inside, a value of the parameter has the members of the bound; a type given for the parameter that is not one is the error `bound-not-met`:
 
 ```
-fn max<T: Comparable<T>>(a: T, b: T) → T
-    → if a.compareTo(b) ≥ 0 then a else b
+interface Named
+    fn name() → str
+
+fn longest<T: Named>(a: T, b: T) → T
+    → if a.name().length ≥ b.name().length then a else b
 ```
 
-**Multiple constraints** — `where` clause:
+A type takes its bounds the same way, or in a `where` clause, which may give one parameter several:
 
 ```
-fn printAndCompare<T>(a: T, b: T) where T: Comparable<T>, T: Printable
-    print("{a} vs {b}")
-```
-
-`where` can also appear on a class declaration:
-
-```
-class SortedList<T> where T: Comparable<T>
+class Shelf<T> where T: Named, T: Priced
     var items: [T] = []
-    fn insert(item: T)
-        self.items.push(item)
-        self.items.sort()
+    fn worth() → int
+        → ∑ i ∈ items: i.price()
 ```
+
+`Any`, `Printable`, `Equatable`, `Hashable`, `Comparable` and `Copyable` as a bound ask for nothing: every value is shown, compared and hashed. A bound says nothing of how a `T` is made, and a type parameter has no static members. A static function named without its brackets is a value, so the function that makes one is passed: `Mapped<Doc>("docs", Doc.fromValue)`. A `where` clause on a function, and one over an associated type, are not built.
 
 ### 13.3 Associated Types
 
@@ -1993,36 +2044,9 @@ class Parser(source: str)
 
 `@lazy` is valid on body fields only, not constructor parameters.
 
-### 17.5 @config and @env
+### 17.5 Configuration
 
-`@config("prefix")` on a struct generates `T.configLoad() → Result<T, str>`, which reads each field from an environment variable. Fields with defaults are optional; a field without one that is not nullable is required, and its absence is the `Err`:
-
-```
-@config("server")
-struct ServerConfig(
-    host: str = "0.0.0.0",
-    port: int = 8080,
-    tls:  bool = false
-)
-
-@config("database")
-struct DatabaseConfig(
-    @env("DATABASE_URL")
-    url: str,                               // required
-
-    @env("DB_PASSWORD", sensitive: true)
-    password: str? = nil                    // optional; masked when shown
-)
-
-fn main()
-    match ServerConfig.configLoad()
-        Ok(server): print("Listening on {server.host}:{server.port}")
-        Err(e):     print("configuration: {e}")
-```
-
-`@env("VAR_NAME")` binds a specific environment variable to a field. `sensitive: true` masks the value in `Show` output. Without `@env` the name is `UPPER_SNAKE(prefix)_UPPER_SNAKE(field)`: `port` of `"server"` is `SERVER_PORT`.
-
-Both annotations are to move from the compiler into a library module. Configuration files, profiles, overrides on the command line and reloading are designed and not built ([roadmap](roadmap.md#designed-and-not-built)).
+There is no annotation for configuration. `Settings` of `std.toml` lays a file, the environment and the command line over defaults written as TOML, which are the schema: `Settings.of(defaults)?`, `s.file("app.toml")?`, `s.env("APP")?`, `s.args(args())?`, then `s.int("server.port")`, `s.text("server.host")`, `s.flag("verbose")`. `@config` and `@env` are the error `unknown-annotation`, which says so.
 
 ### 17.6 @extern, @c, @cpp, @asm, gpu
 
@@ -2058,7 +2082,7 @@ fn nopSled()
 
 `gpu` is not an annotation but a word after a collection, where `par` may stand: `[e for i ∈ [a, b[ gpu]`, `[e for y ∈ … for x ∈ … gpu]` and `∑ ∏ ∀ ∃ i ∈ [a, b[ gpu: e`. The expression becomes a kernel that runs for every index at once, on the graphics processor where the system has a back end (Metal on macOS) and on all cores elsewhere, with the same result ([ADR-007](decisions/ADR-007-gpu-expressions.md)).
 
-- Inside the expression `float` has 32 bits; `int` has 64 and wraps.
+- Inside the expression `float` has 32 bits; `int` has 64 and wraps in every build, since a kernel cannot panic.
 - A comprehension gives a `Buffer<f32>`, `Buffer<i32>` or `Buffer<f32x4>` for elements of type `float`, `int` and `f64x4`. A `Buffer` is memory the device shares: `Buffer<T>(n)`, `Buffer.from(array)`, `b[i]`, `b[i] = v`, `b.length`, `b.toArray()`.
 - A kernel may contain numbers, bools, vectors, structs whose fields are numbers or bools, `if`, loops, quantifiers over intervals, calls of functions that hold to the same rules, and reads of Buffers, enclosing variables and numeric globals. Anything else is the error `gpu`.
 - What would panic sets a flag, and the panic is raised when the kernel has finished.

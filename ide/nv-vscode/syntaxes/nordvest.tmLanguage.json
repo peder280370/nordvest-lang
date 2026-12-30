@@ -196,11 +196,11 @@
         },
         {
           "name": "keyword.other.nordvest",
-          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:interface|unowned|extend|import|module|record|sealed|struct|throws|unsafe|class|where|enum|init|type|weak|let|pkg|pub|var|xor|as|by|fn|in|is)(?![\\p{L}\\p{N}\\p{M}_])"
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:interface|extend|import|module|record|sealed|struct|throws|unsafe|class|where|enum|init|type|weak|let|pkg|pub|var|xor|as|by|fn|in|is)(?![\\p{L}\\p{N}\\p{M}_])"
         },
         {
           "name": "constant.numeric.nordvest",
-          "match": "π|∞"
+          "match": "π|ℯ|∞"
         },
         {
           "name": "keyword.other.nordvest",

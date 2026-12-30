@@ -29,8 +29,10 @@ collector in the C runtime (`nv_gc.c`).
 - **Stop-the-world.** A collection runs inside an allocation, with the other threads
   suspended by the platform layer (a signal on POSIX, `SuspendThread` on Windows).
 
-`weak var` and `unowned let` remain in the grammar and are ordinary references: a
-cycle is collected like anything else.
+A cycle is collected like anything else, so no word is needed to break one. `unowned`
+has left the language, and `weak` on a field says only that the field is a way back
+and no part of the object's value
+([ADR-012](ADR-012-language-choices.md)); it is an ordinary reference.
 
 ## Consequences
 

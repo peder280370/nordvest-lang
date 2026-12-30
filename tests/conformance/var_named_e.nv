@@ -1,13 +1,19 @@
-// A variable named e hides the constant, and can be assigned.
-// So does a field named e, in the methods of its type.
+// The constant is ℯ (math.e), so the letter e is a name like any other: a variable, a field, an error.
 struct Shift(d: float, e: float)
     fn total() → float
         → d + e
 
+fn half(n: int) → Result<int>
+    → if n % 2 == 0 then Ok(n ÷ 2) else Err("{n} is odd")
+
 fn main()
     println(Shift(1.0, 2.0).total())
-    println(e > 2.7)
+    println(ℯ > 2.7 ∧ math.e == ℯ)
     var e = 1.0
     e += 0.5
     e = e * 2.0
     println(e)
+    println(ℯ^e > 20.0)
+    match half(3)
+        Ok(n): println(n)
+        Err(e): println(e.message())

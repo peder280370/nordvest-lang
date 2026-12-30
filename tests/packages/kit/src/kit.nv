@@ -192,3 +192,63 @@ pub fn attempt(ok: bool) → Result<int>
     if ok
         → Ok(1)
     → Err("kit: no")
+
+/** A length as it was read: its methods are in the body, under the variants. */
+pub sealed class Reading
+    Metres(n: float)
+    Feet(n: float)
+
+    /** The length in metres. */
+    pub fn metres() → float
+        match self
+            Metres(n): → n
+            Feet(n):   → n * 0.5
+
+extend Reading
+    /** A reading from a text such as `3m` or `4ft`. */
+    pub static fn of(text: str) → Reading
+        let n = text.replace("ft", "").replace("m", "").toFloat() ?? 0.0
+        → if text.endsWith("ft") then Feet(n) else Metres(n)
+
+/** What every one of `all` says: a bound gives a `T` the methods of `Spoken`. */
+pub fn chorus<T: Spoken>(all: [T]) → str
+    → all.map(x → x.say()).join(" ")
+
+/** Words for a command line: a literal where one is wanted, with each value in quotes. */
+@literal("`Words.raw` makes one of text the program itself vouches for")
+pub class Words
+    pub var text: str = ""
+
+    pub static fn literal() → Words
+        → Words()
+
+    /** Words from text as it is. */
+    pub static fn raw(text: str) → Words
+        → Words().literalText(text)
+
+    pub fn literalText(part: str) → Words
+        text += part
+        → self
+
+    pub fn literalStr(value: str) → Words
+        text += "'" + value + "'"
+        → self
+
+    pub fn literalInt(value: int) → Words
+        text += "{value}"
+        → self
+
+/** What `words` would run. */
+pub fn shown(words: Words) → str
+    → "$ " + words.text
+
+/** A branch that knows what it hangs on: the way back is no part of its value. */
+pub class Branch(pub name: str)
+    pub weak var on: Branch? = nil
+    pub var twigs: [Branch] = []
+
+    /** Adds a twig, which is told where it hangs. */
+    pub fn grow(twig: Branch) → Branch
+        twig.on = self
+        twigs.push(twig)
+        → self

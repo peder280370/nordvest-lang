@@ -287,7 +287,9 @@ object Outline {
             is InterfaceDecl -> listOf(entry("interface", d.name, d, pub(d.visibility), members = d.members.flatMap(::decl).map { m -> if (m.pub) m else OutlineEntry(m.kind, m.name, m.line, m.signature, true, m.pure, m.doc, m.rawDoc, m.clauses, m.members, m.returns) }))
             is SealedClassDecl -> listOf(entry("sealed", d.name, d, pub(d.visibility), members = d.variants.map { v -> OutlineEntry("case", v.name, v.span.start.line, code(line(v.span.start.line)).trim(), true, false, null, null, emptyList(), emptyList()) }))
             is EnumDecl -> listOf(entry("enum", d.name, d, pub(d.visibility), members = d.cases.map { c -> OutlineEntry("case", c.name, c.span.start.line, code(line(c.span.start.line)).trim(), true, false, null, null, emptyList(), emptyList()) }))
-            is ExtendDecl -> listOf(entry("extend", d.target.name.text, d, true, members = d.members.flatMap(::decl)))
+            is ExtendDecl -> listOf(entry("extend", d.target.name.text, d, true, members = d.members.flatMap(::decl)).let { e ->
+                // Written in the body of a sealed class: the line it starts on is its first method's, and says nothing of it.
+                if (d.inBody) OutlineEntry(e.kind, e.name, e.line, "extend ${d.target.name.text}", e.pub, e.pure, null, null, emptyList(), e.members, null) else e })
             is TypeAliasDecl -> listOf(entry("type", d.name, d, pub(d.visibility)))
             is LetDecl -> listOf(entry("let", d.name, d, pub(d.visibility)))
             is VarDecl -> listOf(entry("var", d.name, d, pub(d.visibility)))

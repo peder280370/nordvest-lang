@@ -51,7 +51,7 @@ object VsCode {
         val format = mapOf("match" to """(:)([^}"]*)""", "captures" to mapOf("2" to named("string.unquoted.format")))
         // Unless it is a quantifier's: from `∈` or the word `in` to the next colon is the range of one (`rangesBefore` in the lexer).
         val range = mapOf("begin" to """∈|(?<= )in(?= )""", "end" to """:|(?=[}"]|$)""", "patterns" to nested)
-        val constants = Symbols.all.filter { it.kind == TokenKind.CONST_PI || it.kind == TokenKind.CONST_INF }
+        val constants = Symbols.all.filter { it.kind == TokenKind.CONST_PI || it.kind == TokenKind.CONST_INF || it.kind == TokenKind.CONST_E }
         val quantifiers = Symbols.all.filter { it.kind in setOf(TokenKind.FORALL, TokenKind.EXISTS, TokenKind.SUM, TokenKind.PRODUCT) }
         val operators = Symbols.all.filter { it !in constants && it !in quantifiers }.map { it.text } + Symbols.operators.keys
 
@@ -166,7 +166,7 @@ object VsCode {
             mapOf("open" to open, "close" to close) + (if (notIn.isEmpty()) emptyMap() else mapOf("notIn" to notIn.toList()))
         val round = listOf("(", ")"); val square = listOf("[", "]"); val curly = listOf("{", "}")
         // A symbol is not part of the name beside it: `x∈xs` is three words. π and ∞ are words of their own.
-        val symbols = Symbols.all.filter { it.kind != TokenKind.CONST_PI && it.kind != TokenKind.CONST_INF }.joinToString("") { it.text }
+        val symbols = Symbols.all.filter { it.kind != TokenKind.CONST_PI && it.kind != TokenKind.CONST_INF && it.kind != TokenKind.CONST_E }.joinToString("") { it.text }
         return json(mapOf(
             "comments" to mapOf("lineComment" to "//", "blockComment" to listOf("/*", "*/")),
             "brackets" to listOf(round, square, curly),

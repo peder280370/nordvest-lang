@@ -1,0 +1,22 @@
+// What a function that yields requires is checked when it is called, before any element is asked for.
+import std.test
+
+fn steps(from: int, step: int) → Sequence<int>
+    requires step > 0
+    var n = from
+    while true
+        yield n
+        n += step
+
+class Grid(width: int)
+    fn row(y: int) → Sequence<int>
+        requires 0 ≤ y ∧ y < 3
+        for x in [0, width[
+            yield y * width + x
+
+fn main()
+    println(steps(1, 3).take(4).toArray())
+    println(Grid(3).row(2).toArray())
+    // Made and never asked: the check has run all the same.
+    println(panicMessage(() → steps(0, 0)) ?? "no panic")
+    println(panicMessage(() → Grid(2).row(5)) ?? "no panic")

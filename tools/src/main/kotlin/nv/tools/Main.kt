@@ -58,7 +58,7 @@ private fun printUsage() {
           nv build <file.nv> [-o <output>] [--release] [-g] [--emit-llvm]  compile to a native binary
                    --contracts own|all|none (also run, test): which requires/ensures/invariant clauses run.
                    own, the default: all in your files, only `requires` in the library and packages
-                   --checked (also run, test): + - * ^ and negation on int panic on overflow instead of wrapping
+                   --checked: keep in a --release build the check that + - * ^ and negation on int fit (there they wrap)
                    --released (also run, test, debug, check): build with the packages that nv.pkg names, and not
                    with the checkouts that nv.local puts in their place
           nv debug <file.nv> [args]       build with debug information and open it in lldb

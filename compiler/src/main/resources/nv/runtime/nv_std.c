@@ -377,6 +377,12 @@ NvBox *nv_str_to_int_radix(NvStr *s, int64_t radix) {
     return whole_number(s, radix);
 }
 /* A whole number in a radix, in lower case, with `-` in front of a negative one. */
+/* n.remainder(d): what is left of the division that rounds towards zero, where `%` goes with the one that rounds down. */
+int64_t nv_int_remainder(int64_t n, int64_t d) {
+    if (d == 0) nv_panic_c("integer division by zero");
+    return d == -1 ? 0 : n % d;
+}
+
 NvStr *nv_int_in_radix(int64_t n, int64_t radix) {
     if (radix < 2 || radix > 36) nv_panic_c("inRadix: a radix is from 2 to 36");
     char buf[66]; int at = 66;
@@ -682,7 +688,12 @@ NvStr *nv_panic_message(void *body) {
 enum { G_INT = 0, G_FLOAT = 1, G_BOOL = 2, G_CHAR = 3, G_STR = 4, G_ENUM = 5, G_ARRAY = 6, G_NULLABLE = 7, G_TUPLE = 8 };
 typedef struct NvGen { int64_t kind; const NvDesc *desc; int64_t n; struct NvGen **parts; const NvDesc **descs; } NvGen;
 
-NvGen *nv_gen(int64_t kind, const NvDesc *desc) { NvGen *g = nv_alloc(sizeof(NvGen)); g->kind = kind; g->desc = desc; return g; }
+/* Kinds 9 and 10 are int and float with the edges among them (`edges: true`): [n] says so. */
+NvGen *nv_gen(int64_t kind, const NvDesc *desc) {
+    NvGen *g = nv_alloc(sizeof(NvGen));
+    g->kind = kind == 9 ? G_INT : kind == 10 ? G_FLOAT : kind; g->desc = desc; g->n = kind == 9 || kind == 10;
+    return g;
+}
 NvGen *nv_gen_of(int64_t kind, int64_t n) {
     NvGen *g = nv_gen(kind, kind == G_NULLABLE ? &nv_desc_opt : &nv_desc_ref);
     g->n = n;
@@ -730,11 +741,26 @@ static int64_t *chars_of_str(NvStr *s, int64_t *n) {
     return cs;
 }
 
+/* Where arithmetic goes wrong: the ends of int, and the widths a value is often cut to. Where they are
+ * asked for, one case in sixteen is one of these once the small values have had their turn. */
+static const int64_t GEN_EDGES[] = {
+    INT64_MAX, INT64_MIN, INT64_MAX - 1, INT64_MIN + 1, 2147483647LL, -2147483648LL, 2147483648LL, 4294967296LL,
+    9007199254740992LL, 255, 256, 65535, 65536,
+};
+/* The far ends of float: large, small, and where a whole number no longer has a neighbour. No NaN and no
+ * infinity: nothing a program computes with equals them, and a claim would have to except them every time. */
+static const double GEN_FAR[] = { 1e300, -1e300, 1e-300, -1e-300, 9007199254740992.0, 0.1, -0.0 };
+enum { GEN_SMALL_FIRST = 24 };
+
 /* Values grow with [size]: the first cases are zero, empty and nil, later ones larger. */
 static nv_word gen_value(const NvGen *g, int64_t size) {
     switch (g->kind) {
-        case G_INT:   return gen_range(-size, size);
-        case G_FLOAT: return nv_from_f((double)gen_range(-size * 8, size * 8) / 8.0);   /* eighths: exact, and short to print */
+        case G_INT:
+            if (g->n && size >= GEN_SMALL_FIRST && gen_range(0, 15) == 0) return GEN_EDGES[gen_range(0, (int64_t)(sizeof GEN_EDGES / sizeof GEN_EDGES[0]) - 1)];
+            return gen_range(-size, size);
+        case G_FLOAT:
+            if (g->n && size >= GEN_SMALL_FIRST && gen_range(0, 15) == 0) return nv_from_f(GEN_FAR[gen_range(0, (int64_t)(sizeof GEN_FAR / sizeof GEN_FAR[0]) - 1)]);
+            return nv_from_f((double)gen_range(-size * 8, size * 8) / 8.0);   /* eighths: exact, and short to print */
         case G_BOOL:  return (nv_word)(gen_next() & 1);
         case G_CHAR:  return GEN_CHARS[gen_range(0, size < GEN_NCHARS ? size : GEN_NCHARS - 1)];
         case G_ENUM:  return gen_range(0, (g->desc->count < size + 1 ? g->desc->count : size + 1) - 1);

@@ -19,7 +19,7 @@ fn first(words: [str]?) → int
     → words ?▷ (_.first() ?? → -1) ?▷ _.length ?? 0
 
 fn main()
-    println("{width("12")} {width(nil)} {width("x")}")
-    println("{padded("4")} {padded(nil)} {padded("y")}")
-    println("{left(10, "3")} {left(nil, "3")} {left(nil, "z")}")
+    println("{width("12").toString()} {width(nil).toString()} {width("x").toString()}")
+    println("{padded("4").toString()} {padded(nil).toString()} {padded("y").toString()}")
+    println("{left(10, "3").toString()} {left(nil, "3").toString()} {left(nil, "z").toString()}")
     println("{first(["abc"])} {first([])} {first(nil)}")

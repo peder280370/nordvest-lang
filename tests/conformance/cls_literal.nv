@@ -1,0 +1,48 @@
+// A class marked @literal is written as a string literal where it is wanted: the class is given the text
+// between the places and each {value} apart, by the type of the value, so a value is never read as text.
+
+/** A piece of HTML: what is written is markup, and what is put in is escaped. */
+@literal("`Html.raw` makes one of markup the program itself made")
+class Html
+    var text: str = ""
+
+    static fn literal() → Html
+        → Html()
+
+    static fn raw(markup: str) → Html
+        → Html().literalText(markup)
+
+    fn literalText(markup: str) → Html
+        text += markup
+        → self
+
+    fn literalStr(v: str?) → Html
+        text += (v ?? "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        → self
+
+    fn literalInt(v: int) → Html
+        text += "{v}"
+        → self
+
+    fn literalNil() → Html
+        → self
+
+    fn literalHtml(part: Html) → Html
+        text += part.text
+        → self
+
+fn page(title: str, body: Html) → Html
+    → "<h1>{title}</h1>{body}"
+
+fn item(name: str, count: int) → Html
+    → "<li>{name}: {count}</li>"
+
+fn main()
+    let stranger = "<script>alert(1)</script>"
+    println(page(stranger, item("a & b", 3)).text)
+    let none: str? = nil
+    let part: Html = "<p>{none}{nil}</p>"
+    println(part.text)
+    let plain: Html = r"<b>{not a place}</b>"
+    println(plain.text)
+    println(page("x", Html.raw("<hr>")).text)

@@ -1,0 +1,5 @@
+∃ n ∈ [1, 50]: n * n == 50 holds for no n
+∀ n ∈ arbitrary<int>(count: 2000, edges: true): magnitude(n) ≥ 0 fails for n = -9223372036854775808: integer overflow
+true
+true
+true

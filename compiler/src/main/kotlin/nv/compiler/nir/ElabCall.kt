@@ -105,6 +105,7 @@ internal fun Elaborator.callFn(
         }
         adapt(copyIfStruct(fitted), p.ty)
     }
+    if (map.isNotEmpty()) checkBounds(f, map, span)
     return invoke(f, self, xs, map, retTy, dyn)
 }
 
@@ -118,6 +119,63 @@ internal fun Elaborator.signature(f: FnInfo): String {
 }
 
 /** Method call whose arguments are already elaborated (operators). */
+/** The names every type answers to: as a bound they ask for nothing and give no method. */
+private val MARKERS = setOf("Any", "Printable", "Equatable", "Hashable", "Comparable", "Copyable")
+
+/**
+ * What a declaration says a type parameter of its own is: `<T: I>`, and `where T: I` on a type. A value of
+ * the parameter then has the members of `I` (bounded quantification, as in Java, Swift and Kotlin), and a
+ * type given for it must be one.
+ */
+private fun Elaborator.boundsIn(decl: Any?, name: String, owner: ClassInfo?): List<TClass> {
+    val (tps, wh) = when (decl) {
+        is FunctionDecl -> decl.typeParams to emptyList()
+        is FunctionSignatureDecl -> decl.typeParams to emptyList()
+        is ClassDecl -> decl.typeParams to decl.whereClause
+        is StructDecl -> decl.typeParams to decl.whereClause
+        is RecordDecl -> decl.typeParams to decl.whereClause
+        is InterfaceDecl -> decl.typeParams to decl.whereClause
+        else -> return emptyList()
+    }
+    val nodes = tps.filter { it.name == name }.mapNotNull { it.bound } + wh.filter { it.typeName.text == name }.map { it.bound }
+    if (nodes.isEmpty()) return emptyList()
+    val scope = tps.map { it.name }.toSet() + (owner?.typeParams ?: emptyList())
+    return nodes.filter { !(it is NamedTypeNode && it.name.text in MARKERS) }.map {
+        val t = resolveType(it, scope).head()
+        (t as? TClass)?.also { c -> fillClass(c.info) } ?: throw ElabError("a type parameter is bounded by an interface or a class, and '${t.show()}' is neither", it.span, code = "bound-not-met")
+    }
+}
+
+private fun Elaborator.boundsOf(f: FnInfo, name: String): List<TClass> {
+    val ci = f.owner ?: (f.decl as? Elaborator.Ctor)?.cls
+    if (f.decl !is FunctionDecl && f.decl !is FunctionSignatureDecl && ci == null) return emptyList()
+    return inFile(fileOf[f] ?: ci?.let { fileOf[it] } ?: currentFile) { boundsIn(f.decl, name, ci) + (ci?.let { boundsIn(it.decl, name, it) } ?: emptyList()) }
+}
+
+/** The bounds of a type parameter that is in scope where the elaborator is. */
+internal fun Elaborator.boundsHere(name: String): List<TClass> {
+    var c: FnCtx? = cur
+    while (c != null) {
+        boundsOf(c.info, name).ifEmpty { null }?.let { return it }
+        c = c.parent
+    }
+    return emptyList()
+}
+
+/** Holds the types a call settled for [f]'s type parameters to their bounds. */
+private fun Elaborator.checkBounds(f: FnInfo, map: Map<String, Ty>, span: SourceSpan?) {
+    for (tp in f.typeParams) for (b in boundsOf(f, tp)) {
+        val given = map[tp]?.zonk()?.head() ?: continue
+        val met = when (given) {
+            is TMeta -> true
+            is TClass -> given.info.isSubclassOf(b.info)
+            is TParam -> boundsHere(given.name).any { it.info.isSubclassOf(b.info) }
+            else -> false
+        }
+        if (!met) throw ElabError("'${given.show()}' is not a '${b.info.name}', which ${signature(f)} asks of its type parameter '$tp'", span, code = "bound-not-met")
+    }
+}
+
 internal fun Elaborator.callMethodX(recv: X, name: String, args: List<X>, span: SourceSpan?): X {
     val t = recv.ty.head() as? TClass ?: err("'${recv.ty.zonk().show()}' has no method '$name'", span)
     val f = t.info.findMethods(name).firstOrNull() ?: err("'${t.info.name}' has no method '$name'" + memberHint(name, t.info), span)
@@ -240,6 +298,11 @@ internal fun Elaborator.call(e: CallExpr, expected: Ty?): X {
 
 internal fun Elaborator.callMethod(recv: X, name: String, args: List<CallArg>, expected: Ty?, span: SourceSpan?, typeArgs: List<Ty>?): X {
     if (recv.ty.head() == TUnit) noValue(null, "called `$name` on", span)
+    // A value of a bounded type parameter is one of its bound.
+    (recv.ty.head() as? TParam)?.let { p ->
+        boundsHere(p.name).firstOrNull { it.info.findMethods(name).isNotEmpty() || it.info.fieldIndex(name) >= 0 || it.info.findProperty(name) != null }
+            ?.let { return callMethod(retype(recv, it), name, args, expected, span, typeArgs) }
+    }
     when (val t = recv.ty.head()) {
         is TClass -> {
             t.info.findMethods(name).firstOrNull()?.let { m ->
@@ -289,6 +352,10 @@ private fun step(name: String, missing: String): String =
 
 internal fun Elaborator.member(obj: X, name: String, span: SourceSpan?): X {
     if (obj.ty.head() == TUnit) noValue(null, "asked for `$name`", span)
+    (obj.ty.head() as? TParam)?.let { p ->
+        boundsHere(p.name).firstOrNull { it.info.findMethods(name).isNotEmpty() || it.info.fieldIndex(name) >= 0 || it.info.findProperty(name) != null }
+            ?.let { return member(retype(obj, it), name, span) }
+    }
     when (val t = obj.ty.head()) {
         is TClass -> {
             val m = classSubst(t)
@@ -372,7 +439,11 @@ internal fun Elaborator.memberAccess(e: MemberAccessExpr, expected: Ty?): X {
         }
         is ClassInfo -> {
             classes[e.member]?.takeIf { it.parent === target }?.let { return construct(it, emptyList(), expected, e.span, emptyList()) }
-            target.statics[e.member]?.firstOrNull()?.takeIf { it.params.isEmpty() }?.let { return callFn(it, null, emptyList(), expected, e.span) }
+            // A static function named without its brackets is the function, as a value: `rows.map(Doc.fromValue)`.
+            // One that takes nothing is called, as a property is, unless a function is what the place wants.
+            target.statics[e.member]?.firstOrNull()?.let { f ->
+                return if (f.params.isNotEmpty() || expected?.head() is TFn) fnRef(f, e.span) else callFn(f, null, emptyList(), expected, e.span)
+            }
             err("'${target.name}' has no static member '${e.member}'" + staticHint(e.member, target), e.span)
         }
         is HashMap<*, *> -> when (val m = target[e.member]) {
@@ -392,7 +463,7 @@ internal fun Elaborator.memberAccess(e: MemberAccessExpr, expected: Ty?): X {
 }
 
 private fun builtinConst(name: String): X? = when (name) {
-    "PI", "pi" -> XFloat(Math.PI); "E" -> XFloat(Math.E); "TAU", "tau" -> XFloat(2 * Math.PI)
+    "PI", "pi" -> XFloat(Math.PI); "E", "e" -> XFloat(Math.E); "TAU", "tau" -> XFloat(2 * Math.PI)
     "INF", "inf", "infinity" -> XFloat(Double.POSITIVE_INFINITY); "NAN", "nan" -> XFloat(Double.NaN)
     "MAX_INT", "maxInt" -> XInt(Long.MAX_VALUE); "MIN_INT", "minInt" -> XInt(Long.MIN_VALUE)
     else -> null
@@ -434,7 +505,10 @@ private fun Elaborator.builtinCall(name: String, args: List<CallArg>, typeArgs: 
             val elem = typeArgs.firstOrNull() ?: (expected?.head() as? TArray)?.elem?.takeIf { !unresolved(it) }
                 ?: err("arbitrary needs to know what to make, as in arbitrary<int>()", span)
             val count = named("count", 0)?.let { coerce(expr(it, TInt), TInt, it.span) } ?: XInt(100)
-            rt("nv_arbitrary", TArray(elem), generatorOf(elem, span), count)
+            // `edges: true`: among the ints the ends of int, among the floats the far ends. It is asked for, since
+            // a law that is true of the numbers a program meets is seldom true where `+` wraps.
+            val edges = named("edges", 1)?.let { (it as? BoolLitExpr)?.value ?: throw ElabError("`edges` is written `true` or `false`, so that the claim says which values it is tried on", it.span, code = "arbitrary") } ?: false
+            rt("nv_arbitrary", TArray(elem), generatorOf(elem, span, edges), count)
         }
         "str", "toString" -> if (args.size == 1) toStr(arg(0)) else null
         "len" -> if (args.size == 1) member(arg(0), "length", span) else null
@@ -673,29 +747,43 @@ internal fun Elaborator.matchExpr(m: MatchExpr, expected: Ty?): X {
     val ty: Ty = expected ?: if (m.arms.any { givesNil(it) }) TNullable(meta()) else meta()
     val res = Var(fresh("\$match"), ty, true)
     val out = mutableListOf<S>(SLet(res, null))
+    // Where nothing says the type, the arms decide it together, as the elements of an array do: variants of one
+    // sealed class meet at the class. So what each arm gives is stored once all of them have been read.
+    val late = ArrayList<Triple<MutableList<S>, X, SourceSpan?>>()
+    var hint: Ty? = null
     fun give(x: X, span: SourceSpan?): List<S> = when {
         x.ty.head() == TNever -> listOf(SExpr(x))
         ty.head() == TUnit -> listOf(SExpr(x))
         x is XNull && ty.head() is TNullable -> listOf(SAssign(res, XNull(ty)))
         unresolved(ty) && x is XNull -> err("cannot infer the type of nil in this match arm", span)
+        expected == null -> { val slot = mutableListOf<S>(); late += Triple(slot, x, span); if (hint == null) hint = x.ty; listOf(SBlock(slot)) }
         else -> listOf(SAssign(res, copyIfStruct(coerce(x, ty, span))))
     }
+    fun wanted(): Ty? = if (expected != null) ty else hint
     matchCore(m, out, listOf(SExpr(panicX(XStr("no match arm matched"))))) { arm ->
         when (val b = arm.body) {
-            is ExprMatchArmBody -> give(expr(b.expr, if (unresolved(ty)) null else ty), b.span)
+            is ExprMatchArmBody -> give(expr(b.expr, wanted()), b.span)
             is BlockMatchArmBody -> scoped {
                 val o = mutableListOf<S>()
                 val last = b.stmts.lastOrNull()
                 b.stmts.dropLast(1).forEach { stmt(it, o) }
                 when (last) {
-                    is ExprStmt -> o += give(expr(last.expr, if (unresolved(ty)) null else ty), last.span)
-                    is ReturnStmt -> if (last.value != null) o += give(expr(last.value, if (unresolved(ty)) null else ty), last.span) else stmt(last, o)
+                    is ExprStmt -> o += give(expr(last.expr, wanted()), last.span)
+                    is ReturnStmt -> if (last.value != null) o += give(expr(last.value, wanted()), last.span) else stmt(last, o)
                     null -> {}
                     else -> stmt(last, o)
                 }
                 o
             }
         }
+    }
+    if (late.isNotEmpty()) {
+        var common: X = late[0].second
+        for ((_, x, span) in late.drop(1)) common = XLocal(Var("\$join", join(common, x, span), false))
+        val target = (ty.head() as? TNullable)?.inner ?: ty
+        val met = common.ty.head().let { if (target !== ty && it is TNullable) it.inner else common.ty }
+        if (!unify(target, met)) mismatch(target, met, m.span)
+        for ((slot, x, span) in late) slot += if (ty.head() == TUnit) SExpr(x) else SAssign(res, copyIfStruct(coerce(x, ty, span)))
     }
     if (unresolved(ty)) unify(ty, TUnit)
     return XBlock(out, if (ty.head() == TUnit) XUnit else XLocal(res))

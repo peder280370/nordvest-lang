@@ -230,9 +230,9 @@ class ContractTest : NvCompilerTestBase() {
             f(1)
     """)
 
-    @Test fun `a contract on a generator`() = rejects("a generator cannot have requires or ensures clauses", """
+    @Test fun `a contract on a generator`() = rejects("a generator cannot have ensures clauses", """
         fn count(n: int) → Sequence<int>
-            requires n > 0
+            ensures n > 0
             for i ∈ [0, n[
                 yield i
 

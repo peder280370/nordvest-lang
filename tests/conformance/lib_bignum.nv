@@ -21,7 +21,7 @@ fn main()
     println("fib(200) = {fibonacci(200)}")
     println("2^127 - 1 = {(BigInt.of(2) ^ 127) - BigInt.of(1)}")
 
-    // Arithmetic rounds as it does for an int: ÷ down, % with the division towards zero.
+    // Arithmetic rounds as it does for an int: ÷ down, and % is what that division leaves.
     let a = BigInt.parse("-1000000000000000000000000000007")!
     let b = BigInt.of(1000000007)
     println("{a ÷ b} {a % b}")

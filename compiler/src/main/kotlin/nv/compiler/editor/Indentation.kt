@@ -14,7 +14,7 @@ object Indentation {
     )
     /** Names that open a block only as the words they are in a class: `model → T`, `get`, `set(v)`. */
     internal val CONTEXTUAL = setOf("model", "get", "set")
-    internal val MODIFIERS = setOf("pub", "pure", "static", "override", "weak", "unowned")
+    internal val MODIFIERS = setOf("pub", "pure", "static", "override", "weak")
     /** Words after which nothing in the block can follow. */
     internal val LEAVERS = setOf("return", "break", "continue")
     /** Words that open a block when they end the line: `guard let x = f() else`, `defer`, `x = spawn`. */

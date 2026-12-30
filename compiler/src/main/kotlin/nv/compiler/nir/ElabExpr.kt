@@ -64,26 +64,28 @@ private fun Elaborator.exprCore(e: Expr, expected: Ty?): X = when (e) {
         if (t.codePointCount(0, t.length) != 1) err("a char literal holds exactly one character", e.span)
         XInt(t.codePointAt(0).toLong(), TChar)
     }
-    is RawStringExpr -> if (sqlClass(expected) != null) sqlLiteral(InterpolatedStringExpr(e.span, listOf(StringTextPart(e.span, rawText(e)))), sqlClass(expected)!!, raw = true) else XStr(e.text.removePrefix("r").let { t -> if (t.startsWith("\"\"\"")) t.removeSurrounding("\"\"\"") else t.removeSurrounding("\"") })
+    is RawStringExpr -> if (literalClass(expected) != null) literalOf(InterpolatedStringExpr(e.span, listOf(StringTextPart(e.span, rawText(e)))), literalClass(expected)!!, raw = true) else XStr(e.text.removePrefix("r").let { t -> if (t.startsWith("\"\"\"")) t.removeSurrounding("\"\"\"") else t.removeSurrounding("\"") })
     is ConstPiExpr -> XFloat(Math.PI)
     is ConstInfExpr -> XFloat(Double.POSITIVE_INFINITY)
     // A local, parameter or pattern binding named `e` shadows Euler's number.
     // Anything the program itself calls `e` hides the constant: a variable, a field or property of the
     // type whose method this is, or a global. (A field once lost to the constant, without an error.)
-    is ConstEExpr -> if (lookupVar("e") != null || globals["e"] != null ||
-        cur.selfClass?.let { it.fieldIndex("e") >= 0 || it.findProperty("e") != null } == true) ident(IdentExpr(e.span, "e"), expected) else XFloat(Math.E)
-    is InterpolatedStringExpr -> sqlClass(expected)?.let { sqlLiteral(e, it, raw = false) } ?: interpolate(e)
+    is ConstEExpr -> XFloat(Math.E)
+    is InterpolatedStringExpr -> literalClass(expected)?.let { literalOf(e, it, raw = false) } ?: interpolate(e)
     is IdentExpr -> ident(e, expected)
     is WildcardExpr -> err("'_' is only meaningful in a pattern or on the right of |>", e.span)
     is ParenExpr -> expr(e.inner, expected)
     is JumpExpr -> { val o = mutableListOf<S>(); stmt(e.stmt, o); XBlock(o, panicX(XStr("unreachable"))) }
+    is NamedErrorExpr -> throw ElabError("`${e.name} →` after `??` names the error of a Result, and the left side here has none: nil says nothing of why. " +
+        "For a function as the other value, put the lambda in brackets", e.nameSpan, code = "no-error-to-name")
     is LambdaExpr -> lambda(e, expected)
     is BinaryExpr -> binaryExpr(e, expected)
+    is ChainedCompareExpr -> chain(e)
     is UnaryExpr -> unary(e, expected)
-    is MemberAccessExpr -> memberAccess(e, expected)
+    is MemberAccessExpr -> chained(e) ?: memberAccess(e, expected)
     is SafeNavExpr -> safeNav(e.receiver) { obj -> member(obj, e.member, e.span) }
-    is CallExpr -> call(e, expected)
-    is IndexExpr -> index(e)
+    is CallExpr -> chained(e) ?: call(e, expected)
+    is IndexExpr -> chained(e) ?: index(e)
     is ResultPropagateExpr -> propagate(expr(e.operand, null), e.span)
     is ForceUnwrapExpr -> forceUnwrap(expr(e.operand, null), e.span)
     is TypeTestExpr -> typeTest(expr(e.operand, null), resolveType(e.type, allTypeParams()), e.span)
@@ -141,42 +143,55 @@ internal fun Elaborator.shown(x: X, e: Expr): X {
 
 private fun rawText(e: RawStringExpr): String = e.text.removePrefix("r").let { t -> if (t.startsWith("\"\"\"")) t.removeSurrounding("\"\"\"") else t.removeSurrounding("\"") }
 
-/** `Sql` of std.sql, where that is the type a place asks for. */
-internal fun Elaborator.sqlClass(expected: Ty?): ClassInfo? =
-    (expected?.head()?.let { (it as? TNullable)?.inner?.head() ?: it } as? TClass)?.info?.takeIf { it.name == "Sql" && fileOf[it] in sqlHome }
+/**
+ * A class marked `@literal`, where that is the type a place asks for: `Sql` of std.sql is one, and a
+ * program or a package may mark its own (a piece of HTML, a shell command, a line of a log with its fields).
+ */
+internal fun Elaborator.literalClass(expected: Ty?): ClassInfo? =
+    (expected?.head()?.let { (it as? TNullable)?.inner?.head() ?: it } as? TClass)?.info?.takeIf { c -> c.annotations.any { it.name == "literal" } }
+
+/** What a `@literal` class says of itself, for the one who gave it a `str`: the argument of its annotation. */
+internal fun Elaborator.literalAdvice(c: ClassInfo): String = c.annotations.first { it.name == "literal" }.let { annStr(it, null) }?.let { ". " + it } ?: ""
+
+/** The name of a type in the methods a literal calls: `literalInt`, `literalStr`, and a class by its own name. */
+private fun literalName(t: Ty): List<String> = when (t) {
+    TInt -> listOf("Int"); TFloat -> listOf("Float"); TBool -> listOf("Bool"); TStr -> listOf("Str"); TChar -> listOf("Char")
+    is TClass -> generateSequence(t.info) { it.parent }.map { it.name }.toList()      // a variant is given as its sealed class where it has no method of its own
+    else -> emptyList()
+}
 
 /**
- * A string literal where a query is wanted (`Sql` of std.sql) is the query: its text is the SQL, and each
- * `{value}` is a place in it, with the value bound to the place and never written into the text. So what a
- * stranger typed cannot become SQL. A value that is itself an `Sql` is a part of the query and is put in as one.
- * The class says how: its methods `literalText`, `literalInt`, … are called for the parts in order.
+ * A string literal where a value of a `@literal` class is wanted is that value: the class is given the text
+ * between the places and each `{value}` apart, as a value and never as text. So what a stranger typed cannot
+ * become SQL, or markup, or a command. The class says how: `static fn literal()` makes the empty one, and its
+ * methods `literalText(str)` and `literalInt`, `literalStr`, … (`literal` and the name of the value's type)
+ * are called for the parts in order, each on what the one before gave. A bare `nil` is `literalNil()`.
  */
-private fun Elaborator.sqlLiteral(e: InterpolatedStringExpr, sql: ClassInfo, raw: Boolean): X {
-    fun method(name: String): FnInfo = sql.methods[name]?.firstOrNull() ?: err("internal: std.sql has no Sql.$name", e.span)
-    val start = sql.statics["literal"]?.firstOrNull() ?: err("internal: std.sql has no Sql.literal", e.span)
+private fun Elaborator.literalOf(e: InterpolatedStringExpr, cls: ClassInfo, raw: Boolean): X {
+    val made = cls.name
+    val start = cls.statics["literal"]?.firstOrNull() ?: throw ElabError("'" + made + "' is marked @literal and has no `static fn literal()`, which makes the one a literal begins as", e.span, code = "literal-value")
     var acc: X = invoke(start, null, emptyList(), emptyMap(), start.ret, false)
-    fun add(name: String, x: X, span: SourceSpan) {
-        val f = method(name)
-        acc = invoke(f, acc, listOf(coerce(x, f.params.last().ty, span)), emptyMap(), f.ret, false)
+    fun add(f: FnInfo, x: X?, span: SourceSpan) {
+        acc = invoke(f, acc, listOfNotNull(x?.let { coerce(it, f.params.last().ty, span) }), emptyMap(), f.ret, false)
     }
+    fun takes() = cls.methods.keys.filter { it.startsWith("literal") && it != "literalText" && it != "literalNil" }.mapNotNull { cls.methods[it]?.firstOrNull()?.params?.lastOrNull()?.ty }
+        .map { (it.head() as? TNullable)?.inner ?: it }.joinToString(", ") { it.zonk().show() }
     for (p in e.parts) when (p) {
-        is StringTextPart -> if (p.text.isNotEmpty()) add("literalText", XStr(if (raw) p.text else unescape(p.text)), p.span)
+        is StringTextPart -> if (p.text.isNotEmpty()) add(cls.methods["literalText"]?.firstOrNull() ?: throw ElabError("'" + made + "' is marked @literal and has no `fn literalText(text: str)`", e.span, code = "literal-value"),
+            XStr(if (raw) p.text else unescape(p.text)), p.span)
         is StringInterpolationPart -> {
-            if (!p.formatSpec.isNullOrEmpty()) throw ElabError("a value of a query is bound as it is, so it takes no format (`:${p.formatSpec}`): format it into a variable first", p.span, code = "sql-value")
-            // A bare `nil` has no type of its own to choose by: it is bound as nothing, which every column takes.
-            val x = if (p.expr is NilExpr) XNull(TNullable(TStr)) else expr(p.expr, null)
+            if (!p.formatSpec.isNullOrEmpty()) throw ElabError("a value in a literal of `" + made + "` is given to it as it is, so it takes no format (`:" + p.formatSpec + "`): format it into a variable first", p.span, code = "literal-value")
+            // A bare `nil` has no type of its own to choose by.
+            if (p.expr is NilExpr) {
+                add(cls.methods["literalNil"]?.firstOrNull() ?: throw ElabError("a " + made + " literal has no place for a bare nil: it takes " + takes(), p.expr.span, code = "literal-value"), null, p.expr.span)
+                continue
+            }
+            val x = expr(p.expr, null)
             val t = (x.ty.head() as? TNullable)?.inner?.head() ?: x.ty.head()
-            val name = when {
-                t == TInt -> "literalInt"; t == TFloat -> "literalFloat"; t == TBool -> "literalBool"; t == TStr -> "literalStr"
-                t is TClass && t.info === sql -> if (x.ty.head() is TNullable) null else "literalSql"
-                t is TClass && t.info.name == "Bytes" && fileOf[t.info] == "<std>/bytes.nv" -> "literalBytes"
-                t is TClass && t.info.name in setOf("Decimal", "BigInt") && fileOf[t.info] == "<std>/bignum.nv" -> "literal${t.info.name}"
-                t is TClass && (t.info.name == "Value" || t.info.parent?.name == "Value") && fileOf[t.info] == "<std>/value.nv" -> "literalValue"
-                t is TClass && (t.info.name == "SqlValue" || t.info.parent?.name == "SqlValue") && fileOf[t.info] in sqlHome -> "literalSqlValue"
-                else -> null
-            } ?: throw ElabError("a value of type ${x.ty.zonk().show()} cannot be bound in a query: the values are int, float, bool, str, Bytes, Decimal, BigInt, a Value, nil, or another Sql as a part of the query. " +
-                "Bind a field of it, or its text (`{x.toString()}` in a variable)", p.expr.span, code = "sql-value")
-            add(name, x, p.expr.span)
+            val f = literalName(t).firstNotNullOfOrNull { cls.methods["literal" + it]?.firstOrNull() }
+                ?: throw ElabError("a value of type " + x.ty.zonk().show() + " has no place in a literal of `" + made + "`, which takes " + takes() + ", or nil. " +
+                    "Give it a field of the value, or its text (`x.toString()` in a variable)", p.expr.span, code = "literal-value")
+            add(f, x, p.expr.span)
         }
     }
     return acc
@@ -189,6 +204,9 @@ private fun Elaborator.interpolate(e: InterpolatedStringExpr): X {
         is StringTextPart -> if (p.text.isNotEmpty()) add(XStr(unescape(p.text)))
         is StringInterpolationPart -> {
             val x = shown(expr(p.expr, null), p.expr)
+            // `"{row.text("name")}"` would say `Ok("Ada")`: the text of a Result is for the one who looks for a fault.
+            if (x.ty.head() is TResult) throw ElabError("this is a ${x.ty.zonk().show()}, and its text is `Ok(…)` or `Err(…)`, never the value: write `?` after it to pass an error on, " +
+                "`!` to stop on one, or `?? other` for a value in its place. To show the Result itself, give it to `print` alone or write `.toString()`", p.expr.span, code = "result-in-text")
             val spec = p.formatSpec
             if (spec.isNullOrEmpty()) add(toStr(x))
             else add(whenKnown(x.ty, TStr) { env -> rt("nv_format", TStr, word(x), descOf(x.ty, env), XStr(spec)) })
@@ -238,6 +256,9 @@ private fun Elaborator.ident(e: IdentExpr, expected: Ty?): X {
 
 /** "undefined name 'x'", with what the name is called here or the nearest name in scope, and the edit that puts it there. */
 internal fun Elaborator.undefined(what: String, name: String, span: SourceSpan?): Nothing {
+    // The base of the natural logarithm has a symbol of its own, so that the letter is free to be a name.
+    if (name == "e" && what != "type") throw ElabError("undefined name 'e': the constant 2.718… is `ℯ`, which is also written `math.e`", span,
+        code = "undefined-name", fix = span?.takeIf { it.end.offset - it.start.offset == 1 }?.let { nv.compiler.Suggestion("write `ℯ`", it, "ℯ") })
     val known = elsewhereName(name)
     val near = didYouMean(name)
     val replacement = known ?: Regex("'(.+)'").find(near)?.groupValues?.get(1)
@@ -415,6 +436,7 @@ private fun hasWildcard(e: Expr): Boolean = when (e) {
     is ParenExpr -> hasWildcard(e.inner)
     is ResultPropagateExpr -> hasWildcard(e.operand)
     is ForceUnwrapExpr -> hasWildcard(e.operand)
+    is ChainedCompareExpr -> e.operands.any { hasWildcard(it) }
     is SafeCastExpr -> hasWildcard(e.operand)
     is ForceCastExpr -> hasWildcard(e.operand)
     is TypeTestExpr -> hasWildcard(e.operand)
@@ -433,6 +455,7 @@ private fun fillWildcard(e: Expr, with: Expr): Expr = when (e) {
     is ParenExpr -> e.copy(inner = fillWildcard(e.inner, with))
     is ResultPropagateExpr -> e.copy(operand = fillWildcard(e.operand, with))
     is ForceUnwrapExpr -> e.copy(operand = fillWildcard(e.operand, with))
+    is ChainedCompareExpr -> e.copy(operands = e.operands.map { fillWildcard(it, with) })
     is SafeCastExpr -> e.copy(operand = fillWildcard(e.operand, with))
     is ForceCastExpr -> e.copy(operand = fillWildcard(e.operand, with))
     is TypeTestExpr -> e.copy(operand = fillWildcard(e.operand, with))
@@ -453,7 +476,7 @@ private fun Elaborator.passedBy(step: Expr): Expr? {
     var found: Expr? = null
     walk(step) { n ->
         if (found == null && n is ResultPropagateExpr && !reads(n.operand) && !reads(n)) found = n
-        if (found == null && n is BinaryExpr && n.op == BinaryOp.NULL_COALESCE && n.right is JumpExpr && !reads(n.left)) found = n
+        if (found == null && n is BinaryExpr && n.op == BinaryOp.NULL_COALESCE && (n.right is JumpExpr || (n.right as? NamedErrorExpr)?.body is JumpExpr) && !reads(n.left)) found = n
         found == null && n !is LambdaExpr
     }
     return found
@@ -528,9 +551,18 @@ private fun Elaborator.binaryExpr(e: BinaryExpr, expected: Ty?): X {
             // `(seed >> 40) / 2.0` must not make a float of the 40.
             val bits = e.op in setOf(BinaryOp.BIT_AND, BinaryOp.BIT_OR, BinaryOp.BIT_XOR, BinaryOp.LSHIFT, BinaryOp.RSHIFT)
             val hint = expected?.head()?.takeIf { it == TFloat && !bits }
-            val l = expr(e.left, hint)
+            // Of two arrays joined, one says the type for a literal on the other side: `steps + ["create index …"]`
+            // where `steps` is a `[Sql]`. So does a value of a `@literal` class for the text beside it.
+            val joined = expected?.takeIf { e.op == BinaryOp.PLUS && it.head() is TArray && !unresolved(it) }
+            val l = expr(e.left, hint ?: joined)
             val lh = l.ty.head()
-            val r = expr(e.right, if (lh == TFloat || lh == TInt && hint == TFloat) TFloat else if (lh is TEnum) lh else null)
+            val r = expr(e.right, when {
+                lh == TFloat || lh == TInt && hint == TFloat -> TFloat
+                lh is TEnum -> lh
+                e.op == BinaryOp.PLUS && lh is TArray && !unresolved(lh) -> lh
+                e.op == BinaryOp.PLUS && literalClass(lh) != null -> lh
+                else -> null
+            })
             return binary(e.op, l, r, e.span)
         }
     }
@@ -672,11 +704,22 @@ private fun Elaborator.coalesce(e: BinaryExpr, expected: Ty?): X {
             when {
                 r.ty.head() == TNever -> XBlock(listOf(let, SIf(XIsNull(t), listOf(SExpr(r)), emptyList())), unbox(t, lt.inner))
                 r.ty.head() is TNullable || r is XNull -> XBlock(listOf(let), XIf(XIsNull(t), coerce(r, l.ty, e.span), t, l.ty))
-                else -> XBlock(listOf(let), XIf(XIsNull(t), coerce(r, lt.inner, e.right.span), unbox(t, lt.inner), lt.inner))
+                else -> {
+                    // Two variants of one sealed class meet at the class, as they do in an `if`.
+                    val value = unbox(t, lt.inner)
+                    val (ta, tb) = lt.inner.head() to r.ty.head()
+                    val ty = if (ta is TClass && tb is TClass && ta.info !== tb.info && !tb.info.isSubclassOf(ta.info)) join(value, r, e.right.span) else lt.inner
+                    XBlock(listOf(let), XIf(XIsNull(t), coerce(r, ty, e.right.span), coerce(value, ty, e.left.span), ty))
+                }
             }
         }
         is TResult -> {
-            val r = expr(e.right, lt.ok)
+            // `r ?? e → …`: what stands in place of the value may read the error, by the name written.
+            val named = e.right as? NamedErrorExpr
+            val r = if (named == null) expr(e.right, lt.ok) else scoped {
+                val v = declare(named.name, lt.err, false)
+                XBlock(listOf(SLet(v, unword(XLoad(t, Layout.RESULT_VALUE), lt.err))), expr(named.body, lt.ok))
+            }
             if (r.ty.head() == TNever) XBlock(listOf(let, SIf(isErr(t), listOf(SExpr(r)), emptyList())), unword(XLoad(t, Layout.RESULT_VALUE), lt.ok))
             else XBlock(listOf(let), XIf(isErr(t), coerce(r, lt.ok, e.right.span), unword(XLoad(t, Layout.RESULT_VALUE), lt.ok), lt.ok))
         }
@@ -684,10 +727,50 @@ private fun Elaborator.coalesce(e: BinaryExpr, expected: Ty?): X {
     }
 }
 
+/**
+ * `a ≤ b < c`: the first two are taken, and if they compare as written the rest is asked of the second and
+ * what follows, so each operand is evaluated once, in order, and none after a comparison that failed.
+ */
+private fun Elaborator.chain(e: ChainedCompareExpr): X {
+    if (e.ops.size == 1) return expr(BinaryExpr(e.span, e.ops[0], e.operands[0], e.operands[1]), TBool)
+    val first = expr(e.operands[0], null)
+    val second = expr(e.operands[1], null)
+    return scoped {
+        val (a, b) = fresh("\$cmp") to fresh("\$cmp")
+        val lets = listOf(SLet(declare(a, first.ty, false), first), SLet(declare(b, second.ty, false), second))
+        val held = BinaryExpr(e.span, e.ops[0], IdentExpr(e.operands[0].span, a), IdentExpr(e.operands[1].span, b))
+        val rest = ChainedCompareExpr(e.span, listOf<Expr>(IdentExpr(e.operands[1].span, b)) + e.operands.drop(2), e.ops.drop(1))
+        XBlock(lets, expr(BinaryExpr(e.span, BinaryOp.AND, held, rest), TBool))
+    }
+}
+
+/** The `?.` nearest under [e] among its members, calls and indices, and [e] written over [hole] in place of what stands before that `?.`. */
+private fun overHole(e: Expr, hole: Expr): Pair<SafeNavExpr, Expr>? = when (e) {
+    is SafeNavExpr -> e to MemberAccessExpr(e.span, hole, e.member)
+    is MemberAccessExpr -> overHole(e.receiver, hole)?.let { (s, r) -> s to e.copy(receiver = r) }
+    is CallExpr -> overHole(e.callee, hole)?.let { (s, r) -> s to e.copy(callee = r) }
+    is IndexExpr -> overHole(e.receiver, hole)?.let { (s, r) -> s to e.copy(receiver = r) }
+    else -> null
+}
+
+/**
+ * `a?.b().c()`: what follows a `?.` is passed by with it when `a` is nil, as in Swift, C# and JavaScript, so
+ * the members and calls after it are written with `.` and are those of the value, not of a `T?`. Null where
+ * [e] has no `?.` under it, or is the call of one (`a?.b()`), which `call` reads itself.
+ */
+private fun Elaborator.chained(e: Expr): X? {
+    if (e is CallExpr && e.callee is SafeNavExpr) return null
+    val name = fresh("\$chain")
+    val (nav, rest) = overHole(e, IdentExpr(e.span, name)) ?: return null
+    val given = expr(nav.receiver, null)
+    val from = if (given.ty.head() is TResult) propagate(given, nav.receiver.span) else given
+    return safeNavOf(from) { obj -> scoped { val v = declare(name, obj.ty, false); XBlock(listOf(SLet(v, obj)), expr(rest, null)) } }
+}
+
 internal fun Elaborator.safeNav(recv: Expr, access: (X) -> X): X {
     val r = expr(recv, null)
-    // `f()?.name` reads as `?.`, never as `?` and then a member: say what to write for the second.
-    if (r.ty.head() is TResult) err("`?.` needs a nullable value, and this is a ${r.ty.zonk().show()}: to pass its error on to the caller and use the value, put the `?` inside brackets, as in `(f()?).name`", recv.span)
+    // `f()?.name` on a Result is `?` and then the member: the error goes to the caller, as it does in `(f()?).name`.
+    if (r.ty.head() is TResult) return access(propagate(r, recv.span))
     return safeNavOf(r, access)
 }
 
@@ -721,6 +804,10 @@ internal fun Elaborator.propagate(x: X, span: SourceSpan?): X {
     return when (val ty = x.ty.head()) {
         is TResult -> {
             val rt = cur.retTy.head()
+            // Only the program's `main` and a test have no caller to pass an error to: there it ends the run.
+            if (rt !is TResult && !(rt is TMeta && cur.parent != null) && !(cur.parent == null && (cur.info.name == "main" || cur.info.isTest)))
+                throw ElabError("`?` passes an error on to the caller, and this function returns no Result: declare it `throws` (or `→ Result<…>`), " +
+                    "or write `!` to stop the program with the error's message, or `?? value` to carry on with another value", span, code = "nowhere-to-pass")
             val fail: List<S> = if (rt is TResult) listOf(SReturn(retype(t, cur.retTy)))
             else raise(unword(XLoad(t, Layout.RESULT_VALUE), TAny))
             XBlock(listOf(let, SIf(isErr(t), fail, emptyList())), unword(XLoad(t, Layout.RESULT_VALUE), ty.ok))
@@ -829,11 +916,18 @@ private fun Elaborator.mapLiteral(entries: List<MapEntry>, expected: Ty?): X {
     val ty = TMap(k, v)
     val m = Var(fresh("\$map"), ty, false)
     val stmts = mutableListOf<S>()
-    val pairs = entries.map { en ->
+    // With no type for the values from the place, they decide it together, as the elements of an array do.
+    val together = unresolved(v)
+    val raw = entries.map { en ->
         val kx = expr(en.key, if (unresolved(k)) null else k).let { if (unresolved(k)) { unify(k, it.ty); it } else coerce(it, k, en.key.span) }
-        val vx = expr(en.value, if (unresolved(v)) null else v).let { if (unresolved(v) && it !is XNull) { unify(v, it.ty); it } else coerce(it, v, en.value.span) }
-        kx to vx
+        kx to expr(en.value, if (together) null else v)
     }
+    if (together) {
+        var common: X? = null
+        raw.forEachIndexed { i, (_, x) -> val c = common; common = if (c == null) x else XLocal(Var("\$join", join(c, x, entries[i].value.span), false)) }
+        common?.let { if (it !is XNull) unify(v, it.ty) }
+    }
+    val pairs = raw.mapIndexed { i, (kx, vx) -> kx to coerce(vx, v, entries[i].value.span) }
     stmts += SLet(m, rt("nv_map_make", ty, descOf(k), descOf(v)))
     for ((kx, vx) in pairs) stmts += SExpr(rt("nv_map_set", TUnit, XLocal(m), word(kx), word(copyIfStruct(vx))))
     return XBlock(stmts, XLocal(m))

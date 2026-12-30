@@ -1,0 +1,18 @@
+// A weak field is a way back to what the object belongs to, and no part of its value:
+// it is not shown, compared or hashed with it, so a cycle through it is no trouble.
+@derive(Show, Eq)
+class Page(number: int)
+    weak var doc: Doc? = nil
+
+@derive(Show, Eq)
+class Doc(title: str)
+    var pages: [Page] = []
+
+fn main()
+    let d = Doc("a")
+    let p = Page(1)
+    p.doc = d
+    d.pages.push(p)
+    println(p)
+    println(d == d)
+    println(p == Page(1))

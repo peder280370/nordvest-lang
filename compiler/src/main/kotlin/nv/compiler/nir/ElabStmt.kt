@@ -50,7 +50,6 @@ internal fun Elaborator.elabFn(f: FnInfo) {
         } else ctorBody(inner.cls, f, params)
         is Elaborator.LazyGetter -> lazyGetterBody(owner!!, inner)
         is Elaborator.Forwarder -> forwarderBody(owner!!, inner, f, params)
-        is Elaborator.ConfigLoader -> configLoaderBody(inner, f)
         is FunctionDecl -> if (f.unchecked != null && compiledFile(fileOf[f])) {
             // Of a compiled package built without checks: what it requires, then the function itself.
             val theirs = f.unchecked!!
@@ -58,8 +57,12 @@ internal fun Elaborator.elabFn(f: FnInfo) {
             val call = invoke(theirs, self, f.params.map { p -> XLocal(lookupVar(p.name)!!) }, f.typeParams.associateWith { TParam(it) }, f.ret, false)
             requiresChecks(inner.requires).also { entry = it.size } + if (f.ret.head() == TUnit) listOf(SExpr(call)) else listOf(SReturn(call))
         } else if (f.isSequence && containsYield(inner.body)) {
-            (inner.requires + inner.ensures).firstOrNull()?.let { err("a generator cannot have requires or ensures clauses", it.span) }
-            generatorBody(f, inner.body)
+            // What it requires is checked at the call, before the first element is asked for; its elements are
+            // made later, one at a time, so there is no result to state an `ensures` of.
+            val late = "a generator cannot have ensures clauses: its elements are made later, one at a time, as they are asked for. " +
+                "State what it needs with `requires`, which is checked when it is called"
+            inner.ensures.firstOrNull()?.let { throw ElabError(late, it.span, code = "generator-contract") }
+            requiresChecks(inherited(f).first + inner.requires).also { entry = it.size } + generatorBody(f, inner.body)
         } else requiresChecks(inherited(f).first + inner.requires).also { entry = it.size } + fnBody(inner.body, inner.span)
         is FunctionSignatureDecl -> checkedExternBody(f, inner, params).also { entry = it.size - 1 }
         is Checked -> checkedBody(inner)
@@ -110,6 +113,18 @@ internal fun Elaborator.claim(written: QuantifierExpr): List<S> {
     val shown = fmt.binding(binding)
     val condition = (e.body as InlineQuantifierBody).expr
     val source = e.iterable!!
+    // `∃ x ∈ xs: p` on a line of its own claims that there is one, and panics when none of them is.
+    if (e.op == QuantifierOp.EXISTS) {
+        if (source is CallExpr && (source.callee as? IdentExpr)?.name == "arbitrary")
+            throw ElabError("`∃` over arbitrary values claims nothing that a run can settle: that none of the values drawn has the property does not say that none has. " +
+                "Claim it of the values themselves (`∃ x ∈ [1, 100]: …`), or state what every value satisfies with `∀`", source.span, code = "claim-not-testable")
+        val found = Var(fresh("\$found"), TBool, true)
+        val label = fresh("\$q")
+        val search = forLoop(binding, source, label, e.span) {
+            scoped { listOf(SIf(coerce(expr(condition, TBool), TBool, condition.span), listOf(SAssign(found, XBool(true)), SBreak(label)), emptyList())) }
+        }
+        return listOf<S>(SLet(found, XBool(false))) + search + SIf(XNot(XLocal(found)), listOf(SExpr(panicX(XStr("$text holds for no $shown")))), emptyList())
+    }
     if (source is CallExpr && (source.callee as? IdentExpr)?.name == "arbitrary") {
         val values = expr(source, null)
         if (values is XRt && values.name == "nv_arbitrary") {
@@ -137,15 +152,15 @@ internal fun Elaborator.claim(written: QuantifierExpr): List<S> {
 }
 
 /** How the runtime makes and shrinks values of [ty]: a tree of `NvGen`. */
-internal fun Elaborator.generatorOf(ty: Ty, span: SourceSpan?): X {
+internal fun Elaborator.generatorOf(ty: Ty, span: SourceSpan?, edges: Boolean = false): X {
     fun simple(kind: Long, desc: X) = rt("nv_gen", TRaw, XInt(kind), desc)
     fun compound(kind: Long, parts: List<Ty>): X =
         parts.foldIndexed(rt("nv_gen_of", TRaw, XInt(kind), XInt(parts.size.toLong())) as X) { i, g, p ->
-            rt("nv_gen_part", TRaw, g, XInt(i.toLong()), generatorOf(p, span))
+            rt("nv_gen_part", TRaw, g, XInt(i.toLong()), generatorOf(p, span, edges))
         }
     return when (val h = ty.head()) {
-        TInt -> simple(0, XSym("nv_desc_int"))
-        TFloat -> simple(1, XSym("nv_desc_float"))
+        TInt -> simple(if (edges) 9 else 0, XSym("nv_desc_int"))
+        TFloat -> simple(if (edges) 10 else 1, XSym("nv_desc_float"))
         TBool -> simple(2, XSym("nv_desc_bool"))
         TChar -> simple(3, XSym("nv_desc_char"))
         TStr -> simple(4, XSym("nv_desc_ref"))
@@ -153,6 +168,12 @@ internal fun Elaborator.generatorOf(ty: Ty, span: SourceSpan?): X {
         is TArray -> compound(6, listOf(h.elem))
         is TNullable -> compound(7, listOf(h.inner))
         is TTuple -> compound(8, h.items)
+        // An object is made by its constructor, which may ask things of its arguments, and a map from its pairs:
+        // the claim says how, so that what is tried and what a counterexample is shrunk to are values the program could make.
+        is TClass -> err("there are no arbitrary values of type '${ty.zonk().show()}': draw what it is made of and make it in the claim, " +
+            "`∀ (x, y) ∈ arbitrary<(float, float)>(): p(${h.info.name}(x, y))`. arbitrary knows int, float, bool, char, str, enums, and arrays, tuples and nullables of those", span)
+        is TMap -> err("there are no arbitrary values of type '${ty.zonk().show()}': draw its pairs and make it in the claim, " +
+            "`∀ pairs ∈ arbitrary<[(${h.key.zonk().show()}, ${h.value.zonk().show()})]>(): p([k: v for (k, v) in pairs])`", span)
         else -> err("there are no arbitrary values of type '${ty.zonk().show()}': arbitrary knows int, float, bool, char, str, enums, " +
             "and arrays, tuples and nullables of those", span)
     }
@@ -358,54 +379,6 @@ private fun Elaborator.lazyGetterBody(ci: ClassInfo, g: Elaborator.LazyGetter): 
     )
 }
 
-/** `UPPER_SNAKE` form of a prefix or field name: `httpPort` → `HTTP_PORT`, `feature-flags` → `FEATURE_FLAGS`. */
-internal fun upperSnake(name: String): String {
-    val sb = StringBuilder()
-    name.forEachIndexed { i, c ->
-        when {
-            c == '-' || c == '.' || c == ' ' -> sb.append('_')
-            c.isUpperCase() && i > 0 && (name[i - 1].isLowerCase() || name[i - 1].isDigit()) -> sb.append('_').append(c)
-            else -> sb.append(c.uppercaseChar())
-        }
-    }
-    return sb.toString()
-}
-
-/**
- * Body of the generated `configLoad`: each constructor parameter is read from its environment variable
- * (`@env("NAME")`, or PREFIX_FIELD), falling back to its default, then nil for a nullable field; a field
- * with neither is required and its absence is the Err.
- */
-private fun Elaborator.configLoaderBody(c: Elaborator.ConfigLoader, f: FnInfo): List<S> {
-    val out = mutableListOf<S>()
-    val ctor = ctors[c.cls] ?: err("internal: no constructor for '${c.cls.name}'", null)
-    need(ctor)
-    val args = mutableListOf<X>()
-    c.params.forEachIndexed { i, p ->
-        val pty = ctor.params[i].ty
-        val inner = (pty.head() as? TNullable)?.inner ?: pty
-        val reader = when (inner.head()) {
-            TStr -> "nv_config_str"; TInt -> "nv_config_int"; TFloat -> "nv_config_float"; TBool -> "nv_config_bool"
-            else -> err("@config field '${p.name}' has type ${pty.show()}; only str, int, float and bool can be read from the environment", p.span)
-        }
-        val env = p.annotations.firstOrNull { it.name == "env" }?.let { annStr(it, null) } ?: (upperSnake(c.prefix) + "_" + upperSnake(p.name))
-        val found = Var(fresh("\$env"), TNullable(inner), false)
-        out += SLet(found, rt(reader, TNullable(inner), XStr(env)))
-        val value = Var(fresh("\$cfg"), pty, true)
-        out += SLet(value, null)
-        val absent: List<S> = when {
-            p.default != null -> listOf(SAssign(value, coerce(expr(p.default, pty), pty, p.span)))
-            pty.head() is TNullable -> listOf(SAssign(value, XNull(pty)))
-            else -> listOf(SReturn(errOf(XStr("ConfigError: missing required field '${p.name}' (environment variable $env)"), f.ret)))
-        }
-        val present = SAssign(value, if (pty.head() is TNullable) XLocal(found) else unbox(XLocal(found), inner))
-        out += SIf(XIsNull(XLocal(found)), absent, listOf(present))
-        args += XLocal(value)
-    }
-    out += SReturn(okOf(XCall(ctor, args, ctor.ret), f.ret as TResult))
-    return out
-}
-
 private fun Elaborator.forwarderBody(ci: ClassInfo, fw: Elaborator.Forwarder, f: FnInfo, params: List<Var>): List<S> {
     val self = XLocal(params[0])
     val target = unword(XLoad(self, Layout.FIELDS + ci.fields.indexOf(fw.field)), fw.field.ty)
@@ -531,7 +504,7 @@ private fun Elaborator.statement(s: Stmt, out: MutableList<S>, tail: Boolean) {
             val e = s.expr
             val wantsValue = tail && cur.retTy.head() != TUnit
             // ∀ on a line of its own is a claim, except as the last line of a function declared to return bool.
-            if (e is QuantifierExpr && e.op == QuantifierOp.FORALL && e.body is InlineQuantifierBody && e.binding != null &&
+            if (e is QuantifierExpr && (e.op == QuantifierOp.FORALL || e.op == QuantifierOp.EXISTS) && e.body is InlineQuantifierBody && e.binding != null &&
                 e.iterable != null && e.iterable !is ParExpr && !(tail && cur.retTy.head() == TBool)) { out += claim(e); return }
             if (wantsValue && e is MatchExpr) { out += returnValue(matchExpr(e, expectedRet()), e.span); return }
             if (wantsValue && e is InlineIfExpr) { out += returnValue(expr(e, expectedRet()), e.span); return }
@@ -644,7 +617,7 @@ private fun Elaborator.returnValue(x0: X, span: SourceSpan?): List<S> {
 
 /** True when [name] is assigned somewhere in [stmts], a lambda or a spawned block there included: what was known of it no longer holds. */
 internal fun assignedIn(stmts: List<Stmt>, name: String): Boolean =
-    anyNode(stmts) { s -> s is AssignStmt && ((s.target as? IdentExpr)?.name == name || (name == "e" && s.target is ConstEExpr)) }
+    anyNode(stmts) { s -> s is AssignStmt && (s.target as? IdentExpr)?.name == name }
 
 private fun Elaborator.bind(b: Binding, ann: TypeNode?, init: Expr?, mutable: Boolean, out: MutableList<S>, span: SourceSpan) {
     val ty = ann?.let { resolveType(it, cur.typeParams + allTypeParams()) }
@@ -815,7 +788,7 @@ private fun Elaborator.assign(s: AssignStmt, out: MutableList<S>) {
         return copyIfStruct(coerce(v, ty, s.value.span))
     }
     // `e` parses as Euler's number; as a target it can only be a variable of that name.
-    when (val t = s.target.let { if (it is ConstEExpr) IdentExpr(it.span, "e") else it }) {
+    when (val t = s.target) {
         is IdentExpr -> {
             val v = lookupVar(t.name)
             if (v != null) {

@@ -114,9 +114,9 @@ Only pure functions are translated. A `pure fn` has no effect outside what it is
 
 `int` is Lean's `Int`, which does not overflow. The theorem is:
 
-> If the function returns and no `int` operation overflowed, its contract holds.
+> If the function returns, its contract holds.
 
-The argument: wherever the mathematics and the machine could otherwise disagree, the program panics instead (an index out of bounds, `x!` on nil, a failed `as!`, division by zero). So a run that returns without overflow took the same path and computed the same values as the Lean definition. Built with `--checked`, overflow panics too, and the theorem becomes "if it returns, the contract holds".
+The argument: wherever the mathematics and the machine could otherwise disagree, the program panics instead (an index out of bounds, `x!` on nil, a failed `as!`, division by zero, an `int` that overflows). So a run that returns took the same path and computed the same values as the Lean definition. A release build leaves the overflow check out with the contracts and wraps, unless it is built with `--checked`; of such a build the theorem is "if it returns and no `int` operation overflowed".
 
 `float` stays outside: a model over the real numbers would prove what the program does not satisfy.
 

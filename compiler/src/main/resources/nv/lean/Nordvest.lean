@@ -163,14 +163,14 @@ theorem range_getElem? (a b : Int) (k : Nat) :
 /-- `a ÷ b`: division that rounds down. For a positive divisor it is Lean's `/`. -/
 def idiv (a b : Int) : Int := Int.fdiv a b
 
-/-- `a % b`: the remainder of division that truncates, so it has the sign of `a`. -/
-def imod (a b : Int) : Int := Int.tmod a b
+/-- `a % b`: what is left of the division that rounds down, so it has the sign of `b`, and `a = idiv a b * b + imod a b`. -/
+def imod (a b : Int) : Int := Int.fmod a b
 
 @[simp, grind =] theorem idiv_of_pos {a b : Int} (h : 0 < b) : idiv a b = a / b := by
   simp [idiv, Int.fdiv_eq_ediv_of_nonneg _ (Int.le_of_lt h)]
 
-@[simp, grind =] theorem imod_of_nonneg {a b : Int} (h : 0 ≤ a) : imod a b = a % b := by
-  simp [imod, Int.tmod_eq_emod_of_nonneg h]
+@[simp, grind =] theorem imod_of_pos {a b : Int} (h : 0 < b) : imod a b = a % b := by
+  simp [imod, Int.fmod_eq_emod_of_nonneg _ (Int.le_of_lt h)]
 
 /-- The position of the first `key` in `xs`, or -1. -/
 def firstIndexOf [BEq α] (xs : List α) (key : α) : Int :=

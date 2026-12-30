@@ -29,7 +29,7 @@ Options of `nv build` (the last two also apply to `run` and `test`):
 | `-g` | Adds debug information for lines, variables and types |
 | `--emit-llvm` | Writes the `.ll` file and stops |
 | `--contracts own\|all\|none` | Which contract clauses run. `own`, the default: all of them in your files, only `requires` in the library and packages |
-| `--checked` | `+ - * ^` and negation on `int` panic on overflow where they otherwise wrap |
+| `--checked` | With `--release`: keep the check that `+ - * ^` and negation on `int` fit, which a release build otherwise leaves out (it wraps) |
 
 ## Check
 

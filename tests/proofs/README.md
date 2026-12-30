@@ -90,7 +90,7 @@ on in `lakefile.toml`. Emitted Lean can therefore stay close to the source.
 6. `xs[i]` becomes `xs[i]!`, with no bounds obligation: an index out of
    bounds panics at run time, and the theorem is about runs that return
    (ADR-005, decision 3).
-7. `÷` is `idiv` (`Int.fdiv`) and `%` is `imod` (`Int.tmod`), as the runtime
+7. `÷` is `idiv` (`Int.fdiv`) and `%` is `imod` (`Int.fmod`), as the runtime
    rounds; by a positive literal `÷` is Lean's `/`. (The hand-written
    `opt_result_throws.lean` still has `Int.tdiv`.)
 8. A recursive function without loops is a plain `def` and a separate theorem.

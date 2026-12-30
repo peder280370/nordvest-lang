@@ -1,7 +1,7 @@
 # ADR-012 — Language choices, and what was declined
 
 **Status**: Accepted; each is implemented unless it says otherwise.
-**Date**: 2026-12-16 to 2026-12-27
+**Date**: 2026-12-16 to 2026-12-30
 
 ## Context
 
@@ -37,8 +37,11 @@ After `in`, a literal whose elements are written as strings, floats, tuples or a
 array, so `for s in ["a", "b"]` works; two names stay an interval, with an error that says so
 when they are not ints. Declined: `a..b`, which is inclusive in Kotlin and Ruby and exclusive in
 Rust and Python's `range`, so whichever is chosen is silently off by one for half of those who
-write it. It is an error that names both interval forms. `a..<b` and `a..=b` alone would be
-unambiguous, and whether `0..<n` would read better is open.
+write it. It is an error that names both interval forms. Declined too: `0..<n` and `a..=b`
+(Swift, Rust). They are unambiguous, and they would be a second way to write what `[0, n[` and
+`[a, b]` say: the bracket that faces away is how mathematics writes an end that is left out
+(ISO 80000-2, Bourbaki), it is the notation the contracts and the proofs already read, and a
+language with both forms has to say which one `nv fmt` keeps.
 
 ## `{` in a string always starts interpolation
 
@@ -54,11 +57,41 @@ carry a sign (`2^-1`). The grammar first had it the other way round, and `-x^2` 
 with no error: a program that looked like the formula computed something else. Unary minus still
 binds tighter than `*` and `+`.
 
-## Integer overflow wraps
+## Integer overflow stops the program, and a release build leaves the check out
 
-`+ - * ^` on `int` wrap. `--checked` makes them panic; `wrappingAdd` and `checkedAdd` and their
-kin say what is meant in every build. Declined for now: panicking by default outside release
-builds, as Rust does. It finds more bugs, and it changes how existing programs run.
+`+ - * ^` and negation on `int` whose result does not fit in 64 bits panic with `integer
+overflow`, as a contract that fails does, and as with contracts `nv build --release` leaves the
+check out: there they wrap. `--checked` keeps the check in a release build. `wrappingAdd`,
+`wrappingSub`, `wrappingMul` and `checkedAdd` and their kin say what is meant in every build,
+so a hash or a count of bits that wraps on purpose says so.
+
+This is Rust's rule (panic in a debug build, wrap in a release one) and Swift's and Zig's in
+their checked builds; Java, Go and C# wrap silently, and C leaves it undefined. An overflow is
+nearly always a mistake, a property test over the edges of `int` (`arbitrary<int>(edges: true)`)
+finds one only if it is seen, and a prover reasons about whole numbers, not about numbers
+modulo 2^64, so the build that checks contracts is the one where the two agree. It was declined
+before because it changes how programs run; when it was turned on, of the conformance programs,
+the examples and the library three places wrapped, each on purpose, and each now says so.
+Declined: a number that grows without limit as the `int` (Python): that is `BigInt` of
+std.bignum, asked for by name, since it costs an allocation where an `int` is a register.
+
+## `%` is what `÷` leaves
+
+`÷` rounds down, and `a % b` is what that division leaves: `a == (a ÷ b) * b + a % b` for every
+`a` and every `b` but zero, the remainder has the sign of the divisor, and for a divisor above
+zero it is in `[0, b[`. So `(i - 1) % n` is an index, and a time of day or an angle taken with
+`%` is never negative. Floats do the same, and so does `BigInt`. Before, `÷` rounded down and
+`%` went with the division that truncates, as in C: the two disagreed whenever the signs
+differed, and the identity held only by luck.
+
+This is the mathematical convention (the remainder of floored division is the one number
+theory means by mod) and that of Python, Ruby, Lua, Haskell's `div` and `mod` and Lean's
+`fdiv` and `fmod`, in which `nv prove` now states it. C, Java, Go, Rust and Swift truncate, a
+habit that comes from the instruction and not from any use. What they give is still there by
+name: `a.remainder(b)` on an int, `fmod(a, b)` on floats, `quotient` and `remainder` on a
+`BigInt`. Declined: Euclidean division, where the remainder is never negative whatever the
+divisor (`rem_euclid` of Rust, Lean's `/` and `%`). It agrees with flooring for every divisor
+above zero, which is every divisor in practice, and `÷` already rounds down.
 
 ## ASCII spellings, and contextual words
 
@@ -93,11 +126,30 @@ release build. They are written as conditions a prover can be given
   (which is already long) and over an `init` block (a second place for the same thing).
 - **A class invariant is checked after the members that change the object**: a `pub` method, a
   `pub` setter and a `pub` `[]=`. Not after a getter or `[]`, which an invariant may itself
-  call.
+  call. And not after a method that is not `pub`: an invariant is what a client of the class may
+  rely on, and a private method is a step of a public one, which may leave the object out of
+  order while it works and is held to the invariant when it returns. That is the rule of Eiffel,
+  of D and of the Java Modeling Language, where a helper is no boundary; checking every method
+  would refuse the helper that is called halfway through a change.
+- **A function that yields takes `requires`**, which is checked at the call, where the caller
+  can be told, and not when the first element is asked for. It takes no `ensures`: there is no
+  one moment at which a sequence has been given, and what would hold of its elements is a claim
+  where they are used.
 - **Claims are statements.** `∀ x ∈ xs: p` on a line of its own says that p holds and panics
   with a counterexample; property tests are claims over `arbitrary<T>()`, and a claim at the top
   level of a file is a law that `nv test` runs. There is no separate property-testing library
-  or syntax.
+  or syntax. `∃ x ∈ xs: p` is a claim too, and fails saying that p holds for no x; over
+  `arbitrary` it is the error `claim-not-testable`, since a sample that holds no witness says
+  nothing about whether there is one.
+- **The edges are asked for.** `arbitrary<int>(edges: true)` adds the ends of `int` and their
+  neighbours, and for a float the largest and smallest magnitudes. Not by default: a function
+  over the numbers a program meets is rightly claimed over those, and with the edges in every
+  sample each such claim fails on `-9223372036854775808` for a reason beside its point.
+- **A generator is of numbers, bools, chars, strings, arrays, tuples and optionals.** An object
+  is made in the claim from a tuple that is drawn (`∀ (w, h) ∈ arbitrary<(int, int)>(): …
+  Rect(w, h)`), a map from an array of pairs. Declined: generating a class from its fields. A
+  constructor has a `requires` and a class an invariant, and a generator that fills in fields
+  either breaks them or has to solve them; the program knows how its objects are made.
 
 ## Names by file
 
@@ -249,8 +301,122 @@ and `∃` the filter is `p ⇒ q` and `p ∧ q`, so a claim and a proof see an o
 
 - A match arm is `pattern: → expr`, or `pattern:` followed by an indented block.
 - A float always prints with a decimal point.
-- A local variable, parameter, pattern binding, field (in the methods of its type) or global
-  named `e` hides the constant `e`, so `Err(e)` works. Before fields did, `e` in a method of
-  `struct M(…, e: float)` was silently 2.718…
-- A comparison is not chained, `guard` takes only `let`, and reserved words cannot be member
-  names: one rule each, with an error that says what to write.
+- `guard` takes only `let`, with an error that says what to write.
+
+## The constant is `ℯ`, and `e` is a name
+
+Euler's number is `ℯ` (U+212F, the letter Unicode has for it), written `math.e` in ASCII as π
+is `math.pi`. A bare `e` is an ordinary name, so `Err(e)`, `e → …` and `for e in edges` need no
+rule. Before, `e` was the constant unless a variable, parameter, field or global hid it: a rule
+with five cases, and in a method of a struct with a field `e` it once gave 2.718… silently. An
+`e` that names nothing says where the constant is. Julia writes `ℯ` for the same reason.
+
+## Comparisons chain as in mathematics
+
+`0 ≤ i < n` is `0 ≤ i ∧ i < n` with `i` evaluated once, and so is any chain that keeps one
+direction (`<` and `≤` with `==`, or `>` and `≥` with `==`), as in Python and Julia and on
+every blackboard. A chain that turns (`a < b > c`) or holds `≠` is the error
+`chained-comparison`: mathematics does not write them, and `a ≠ b ≠ c` reads as all three
+differing, which it would not mean. `nv prove` is given the conjunction.
+
+## Where a value is missing or is an error
+
+- **`x?` needs somewhere to pass the error.** In a function that returns no `Result` it is the
+  error `nowhere-to-pass`; it panicked with the error's message before, so a program that
+  compiled could stop on a file that was not there. `main` and a test are the ends of a
+  program, and there `?` still ends it with the message, as Rust's `main` and Swift's top level
+  do.
+- **A `Result` in a string is the error `result-in-text`.** `"{row.text("name")}"` printed
+  `Ok("Ada")`: it compiled, and the program said the wrong thing. A `Result` that is dropped
+  was an error already, and one that is formatted is dropped the same way. `{r?}`, `{r ?? d}`
+  or a `match` say what is meant, and `r.toString()` or `print(r)` alone still show one while a
+  fault is looked for.
+- **`?.` on a `Result` is `?` and then the member**: `f()?.name` passes the error on and reads
+  the name. The two readings of the characters were `(f()?).name` and a `?.` that a `Result`
+  has no meaning for, so only one of them was ever a program.
+- **A chain stops at the first nil**: in `a?.b.c()` what follows the `?.` is passed by with it,
+  as in Swift, Kotlin, C# and JavaScript. Before, each step needed its own `?.` although only
+  the first could be nil.
+- **`??` may name the error**: `f() ?? e → page(e)`, and `?? e → return v`, `?? e → throw
+  Wrapped(e)`. It is the lambda the right-hand side already looks like, over the one thing a
+  `Result` has that a nil has not; on a value that may only be nil it is the error
+  `no-error-to-name`. Rust's `unwrap_or_else(|e| …)` and Swift's `catch let e` are the same
+  step. Declined: a `catch` clause, which would be a second error model.
+
+## Words
+
+A word of the language may be the name of a member: `q.where(…)`, `a.then(b)`, `x.in`, and
+`fn where(…)` in the body of a type. After a `.` nothing but a name can follow, so no program
+changes its meaning, and a library is free to use the word its subject uses (Kotlin, Swift,
+C# and JavaScript all allow it there). A variable, a parameter and a top-level function still
+cannot have such a name, since there the word would have to be told from the construct. `true`,
+`false`, `nil`, `self` and `super` are values and are never members.
+
+## Sealed classes
+
+The body of a sealed class holds its variants and, below them, its methods, which are the
+methods of every variant; an `extend` of a class that is not generic takes `static fn`, so
+`Shape.parse(text)` is written where the type is. Where two variants meet (the arms of an
+`if`, of a `match`, the sides of `??`, the elements of an array, the values of a map) the type
+is the sealed class, as in Kotlin, Scala and OCaml. Before, the methods went in an `extend`
+below, a function that makes a variant belonged to no type, and `if c then A() else B()` was a
+type mismatch that a `let v: Shape` had to settle.
+
+## Type parameters with a bound
+
+`<T: I>` on a function or a type, and `where T: I` on a type, says that `T` is an `I`: a value
+of `T` has the members of `I`, and a type given for `T` that is no `I` is the error
+`bound-not-met`. It parsed before and meant nothing. This is bounded quantification as Java,
+C#, Kotlin and Swift have it; the call goes through the object's table of methods, since
+generics are erased. A static function named without its brackets is a value
+(`rows.map(Doc.fromValue)`), which is how a generic type is told what a bound cannot say, how
+one of its objects is made: `Mapped<Doc>("docs", Doc.fromValue)` in std.sql, where `Mapped<T:
+Valued>` asks `toValue()` of the type itself. Declined: static members through a type
+parameter (`T.fromValue(v)`), which is what type classes, traits and Swift's protocols give.
+It needs a table of functions passed for each type argument beside its descriptor, a second
+kind of dispatch, for what a function passed by name already says in one word.
+
+## A literal of a library's type
+
+A class marked `@literal("…")` may be written as a string literal where it is wanted: the text
+between the values goes to its `literalText`, each `{value}` to the `literal…` method for its
+type, and a `str` given in that place is the error `literal-text` with the annotation's advice.
+`Sql` of std.sql is such a class and nothing in the compiler names it; a program's own type
+for a shell command or a piece of HTML asks the same way. It is the tagged template of
+JavaScript and the string interpolation handlers of C# and Swift, without a tag: the type that
+is wanted chooses. A literal also takes its type from the other side of `+`, so `steps +
+["create index …"]` is a `[Sql]`.
+
+## Compile-time evaluation is declined
+
+The candidate was evaluation at compile time as in Zig's `comptime`, to move `@derive`,
+`@builder`, `@lazy` and `@config` out of the compiler. Declined: it is a second language
+inside the first (an interpreter of NIR, types as values, a rule for what may run when), and
+the cost falls on every tool that reads a program, the editor and the prover first. What it
+was wanted for is done without it. A derivation writes Nordvest source from the syntax tree
+(`parser/DeriveValue.kt`), which is elaborated, reported, proved and exported as any other
+code, and a new one that needs no knowledge of types is written the same way. `@config` and
+`@env` left the language: `Settings` of std.toml reads defaults, files, the environment and
+the command line, as a library. `@builder` and `@lazy` stay as they are, each a few lines of
+desugaring.
+
+## `weak` marks a field, and `unowned` is gone
+
+Memory is collected, so neither word is needed to break a cycle. `weak let` and `weak var` stay
+with one meaning that is not about memory: the field is a reference to an object this one
+belongs to, and is no part of its value. It is left out of printing, `==`, comparison, hashing
+and `toValue()`, so two objects that point at each other can be printed and compared, which
+without it never ends. It is only for a field of a type. `unowned` said the same with a
+promise about lifetime that nothing checks any more, and is no longer a word.
+
+## Mathematical notation that was declined
+
+- **Set-builder comprehensions** (`{x² | x ∈ xs, x > 0}`): the comprehension in brackets says
+  it already, `{a, b}` after `∈` means exactly those values, and `|` is bitwise or. A set is
+  `Set.of([… for x in xs])`.
+- **A matrix type with shapes checked by the compiler**: the shapes are numbers known when the
+  program runs, so the check needs types that depend on values. A matrix is a class with a
+  `requires` on its operations, which `nv prove` can be given.
+- **Units of measure on `@newtype`** (F#): multiplying and dividing units needs arithmetic on
+  types. A `@newtype` for each quantity keeps metres from seconds, which is the mistake that
+  is made; a product of two is a function that says what it gives.

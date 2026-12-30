@@ -1,9 +1,13 @@
 3 -4 -4 3
-1 -1 1 -1
+1 1 -1 -1
 2 -2 0
+0.5 -0.5 0.0
+-1 1 -1.5
 3.5 -3.5
 3.5 -3.5 -4.0
 integer division by zero
+integer modulo by zero
+true false false [-4, -2, 0, 2, 4]
 integer modulo by zero
 no panic
 ∞ -∞

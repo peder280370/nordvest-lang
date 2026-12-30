@@ -364,6 +364,7 @@ internal class LeanEmitter(
             UnaryOp.BIT_NOT -> no("bit operations have no model in Lean yet", e.span)
         }
         is BinaryExpr -> binary(e)
+        is ChainedCompareExpr -> ex(e.plain())
         is InlineIfExpr -> {
             var text = "if ${prop(e.condition).text} then ${value(e.thenExpr).text}"
             for (c in e.elseIfClauses) text += " else if ${prop(c.condition).text} then ${value(c.thenExpr).text}"
@@ -388,7 +389,7 @@ internal class LeanEmitter(
         is RangeExpr -> no("an interval is only a value where something ranges over it", e.span)
         is FloatLitExpr -> no("float has no model in Lean yet", e.span)
         // A variable named `e` hides the constant, and reaches the tree as the constant.
-        is ConstEExpr -> if ("e" in locals) Out("e", ATOM) else no("float has no model in Lean yet", e.span)
+        is ConstEExpr -> no("float has no model in Lean yet", e.span)
         else -> no("this expression (${e::class.simpleName}) has no model in Lean yet", e.span)
     }
 
@@ -1805,6 +1806,7 @@ internal class LeanEmitter(
     private fun mentionsName(e: Expr, name: String): Boolean = when (e) {
         is IdentExpr -> e.name == name
         is BinaryExpr -> mentionsName(e.left, name) || mentionsName(e.right, name)
+        is ChainedCompareExpr -> e.operands.any { mentionsName(it, name) }
         is UnaryExpr -> mentionsName(e.operand, name)
         is ParenExpr -> mentionsName(e.inner, name)
         is CallExpr -> mentionsName(e.callee, name) || e.args.any { mentionsName(it.expr, name) }

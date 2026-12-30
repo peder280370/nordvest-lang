@@ -69,25 +69,25 @@
       }
     },
     {
-      "beforeText": "^\\s*(?:(?:@\\w+|(?:override|pub|pure|static|unowned|weak)\\b)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?\\s*)*(?:class|enum|extend|fn|for|init|interface|match|parallel|record|sealed|select|struct|unsafe|while)\\b",
+      "beforeText": "^\\s*(?:(?:@\\w+|(?:override|pub|pure|static|weak)\\b)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?\\s*)*(?:class|enum|extend|fn|for|init|interface|match|parallel|record|sealed|select|struct|unsafe|while)\\b",
       "action": {
         "indent": "indent"
       }
     },
     {
-      "beforeText": "^\\s*(?:(?:@\\w+|(?:override|pub|pure|static|unowned|weak)\\b)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?\\s*)*(?:get|model|set)\\s*(?:→|->|\\(|(?://.*)?$)",
+      "beforeText": "^\\s*(?:(?:@\\w+|(?:override|pub|pure|static|weak)\\b)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?\\s*)*(?:get|model|set)\\s*(?:→|->|\\(|(?://.*)?$)",
       "action": {
         "indent": "indent"
       }
     },
     {
-      "beforeText": "^\\s*(?:(?:@\\w+|(?:override|pub|pure|static|unowned|weak)\\b)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?\\s*)*(?:if|else)\\b(?!.*\\bthen\\b)",
+      "beforeText": "^\\s*(?:(?:@\\w+|(?:override|pub|pure|static|weak)\\b)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?\\s*)*(?:if|else)\\b(?!.*\\bthen\\b)",
       "action": {
         "indent": "indent"
       }
     },
     {
-      "beforeText": "^\\s*(?:(?:@\\w+|(?:override|pub|pure|static|unowned|weak)\\b)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?\\s*)*(?:→|->|(?:break|continue|return)\\b)",
+      "beforeText": "^\\s*(?:(?:@\\w+|(?:override|pub|pure|static|weak)\\b)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?\\s*)*(?:→|->|(?:break|continue|return)\\b)",
       "action": {
         "indent": "outdent"
       }

@@ -295,7 +295,7 @@ class DiagnosticsTest : NvCompilerTestBase() {
         "class Rect(w: float, h: float)\nclass Square(side: float) : Rect(side, side)\n" + body("print(Square(2.0).w)"))
     @Test fun `a field of a struct that a map gave`() = one("this struct is a copy",
         "struct P(x: float, y: float)\n" + body("let places = [\"home\": P(1.0, 2.0)]", "places[\"home\"]!.x = 5.0"))
-    @Test fun `a chained comparison`() = one("a comparison is not chained", body("let i = 3", "print(0 ≤ i < 5)"))
+    @Test fun `a chained comparison`() = one("a chain of comparisons runs one way", body("let i = 3", "print(0 ≤ i > 5)"))
 
     @Test fun `a reserved word as a field name is one error, and constructing the type is not a second`() =
         one("`by` is a word of the language", "struct Scale(by: float, k: float)\n" + body("print(Scale(1.0, 2.0).k)"))
@@ -305,11 +305,41 @@ class DiagnosticsTest : NvCompilerTestBase() {
         assertTrue(errors.first().contains("cannot stand inside brackets"), errors.toString())
     }
 
-    @Test fun `a method in the body of a sealed class`() =
-        one("a sealed class holds only its variants", "sealed class Shape\n    Circle(r: float)\n    fn area() → float\n        → 1.0\nfn main()\n    print(1)\n")
+    @Test fun `a static function in an extension of a built-in type`() =
+        one("`static fn` is added to a class, struct or record", "extend int\n    static fn zero() → int\n        → 0\nfn main()\n    print(1)\n")
 
-    @Test fun `a static function in an extension`() =
-        one("static", "class P(x: int)\nextend P\n    static fn origin() → P\n        → P(0)\nfn main()\n    print(P(1).x)\n")
+    @Test fun `a Result in a string`() =
+        one("its text is `Ok(…)` or `Err(…)`, never the value", "fn g() → Result<int, str>\n    → Ok(1)\n" + body("print(\"got {g()}\")"))
+
+    @Test fun `a question mark with nowhere to pass the error`() {
+        val errors = compileErrors("fn g() → Result<int, str>\n    → Ok(1)\nfn h() → int\n    → g()? + 1\n" + body("print(h())"))
+        assertEquals(1, errors.size, errors.toString())
+        assertTrue(errors[0].contains("Result"), errors.toString())
+    }
+
+    @Test fun `an error named where there is none`() =
+        one("names the error of a Result, and the left side here has none", body("let xs = [1]", "let n = xs.first() ?? e → 0", "print(n)"))
+
+    @Test fun `a type that does not meet a bound`() =
+        one("'int' is not a 'Named'", "interface Named\n    fn name() → str\nfn label<T: Named>(x: T) → str\n    → x.name()\n" + body("print(label(3))"))
+
+    @Test fun `a claim that something exists among arbitrary values`() {
+        val errors = compileErrors(body("∃ n ∈ arbitrary<int>(): n > 3", "print(1)"))
+        assertEquals(1, errors.size, errors.toString())
+    }
+
+    @Test fun `the constant e written as a name`() {
+        val errors = compileErrors(body("print(e ^ 2.0)"))
+        assertEquals(1, errors.size, errors.toString())
+        assertTrue(errors[0].contains("ℯ") && errors[0].contains("math.e"), errors.toString())
+    }
+
+    @Test fun `a variable marked weak`() = one("`weak` marks a field", body("weak var n = 1", "print(n)"))
+
+    @Test fun `the config annotation that left the language`() {
+        val errors = compileErrors("@config(\"db\")\nstruct C(url: str)\n" + body("print(1)"))
+        assertTrue(errors.any { it.contains("Settings") }, errors.toString())
+    }
 
     @Test fun `a method named str that is not the display method`() =
         one("str", "class Bag(items: [str: str])\n    fn str(key: str) → str\n        → items[key] ?? \"\"\nfn main()\n    print(Bag([:]).str(\"a\"))\n")
@@ -320,9 +350,6 @@ class DiagnosticsTest : NvCompilerTestBase() {
         val errors = compileErrors("fn half(n: int) → int\n    guard n > 0 else\n        → 0\n    → n\n" + body("print(half(2))"))
         assertTrue(errors.first().contains("`guard` takes a value that may be missing"), errors.toString())
     }
-
-    @Test fun `a member of a Result after its question mark`() =
-        one("put the `?` inside brackets", "fn g() → Result<str>\n    → Ok(\"a\")\nfn h() → Result<int>\n    → Ok(g()?.length)\n" + body("print(h().isOk())"))
 
     @Test fun `an element of a tuple by its number`() =
         one("take it apart by name", body("let pairs = [(1, 2)]", "print(pairs.map(p → p.0))"))

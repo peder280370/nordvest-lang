@@ -45,14 +45,14 @@ class Book(var title: str, var tags: [str])
     var lines: [Line] = []
 
 fn books(on: SqlRunner) → Table<Book>
-    let lines = Mapped<Line>("lines", l → l.toValue(), v → Line.fromValue(v)).keyedBy(["book_id", "number"])
-    → Table<Book>(on, Mapped<Book>("books", b → b.toValue(), v → Book.fromValue(v)).owns("lines", lines, "book_id", "number"))
+    let lines = Mapped<Line>("lines", Line.fromValue).keyedBy(["book_id", "number"])
+    → Table<Book>(on, Mapped<Book>("books", Book.fromValue).owns("lines", lines, "book_id", "number"))
 
 fn line(d: Doc) → str
     → "{d.id ?? 0} {d.name} ({d.owner}, {d.pageCount} pages) {d.title ?? "-"}"
 
 fn notes(on: SqlRunner) → Table<Note>
-    → Table<Note>(on, Mapped<Note>("notes", n → n.toValue(), v → Note.fromValue(v)))
+    → Table<Note>(on, Mapped<Note>("notes", Note.fromValue))
 
 fn both(tx: Transaction, d: Doc, text: str) → Result<Note, SqlError>
     let kept = Table<Doc>(tx, Docs()).insert(d)?
@@ -64,7 +64,7 @@ fn neither(tx: Transaction) → Result<Note, SqlError>
 
 /** A key of two columns: found by a condition, changed and taken out by the object. */
 fn marks(db: Database) → Result<bool, SqlError>
-    let marks = Table<Mark>(db, Mapped<Mark>("marks", m → m.toValue(), v → Mark.fromValue(v)).keyedBy(["doc_id", "reader"]))
+    let marks = Table<Mark>(db, Mapped<Mark>("marks", Mark.fromValue).keyedBy(["doc_id", "reader"]))
     let first = marks.insert(Mark(1, "ada", 3))?
     _ = marks.save(Mark(1, "bob", 5))?
     first.stars = 4

@@ -90,6 +90,8 @@ class FieldInfo(val name: String, var ty: Ty, val mutable: Boolean, val default:
     var visibility = nv.compiler.parser.Visibility.PUBLIC
     var lazyInit: Expr? = null
     var hidden = false
+    /** `weak`: a way back to what the object belongs to, and no part of its value: not shown, compared or hashed with it. */
+    var weak = false
 }
 
 class ClassInfo(val name: String, val kind: ClassKind, val typeParams: List<String>, val decl: Decl?) {

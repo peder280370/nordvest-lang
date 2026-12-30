@@ -23,7 +23,7 @@ import nv.compiler.lexer.SourceSpan
  * A class also gets `field(name) → any?` and `setField(name, to) → bool`, and is a `Fielded` of
  * std.value: every field read by its name, and the `var` fields of its body set by name, which is
  * how a library hands an object what it read for it. A field of the
- * body that is `weak` or `unowned` is a reference back to what the object belongs to: it is in
+ * body that is `weak` is a reference back to what the object belongs to: it is in
  * neither `toValue` nor `fromValue`, and can be set.
  */
 object DeriveValue {
@@ -98,10 +98,16 @@ object DeriveValue {
                     val more = made(d.name, d.typeParams, d.constructorParams, d.members, a, problems, settable = true)
                     val both = listOf("field", "setField").all { name -> more.any { it is FunctionDecl && it.name == name } }
                     val fielded = FIELDED.takeIf { both && d.superTypes.none { (it as? NamedTypeNode)?.name?.text == "Fielded" } }
-                    d.copy(members = d.members + more, superTypes = d.superTypes + listOfNotNull(fielded))
+                    d.copy(members = d.members + more, superTypes = d.superTypes + listOfNotNull(fielded, valued(d.superTypes, more)))
                 } ?: d
-                is StructDecl -> derives(d.annotations)?.let { a -> d.copy(members = d.members + made(d.name, d.typeParams, d.constructorParams, d.members, a, problems)) } ?: d
-                is RecordDecl -> derives(d.annotations)?.let { a -> d.copy(members = d.members + made(d.name, d.typeParams, d.constructorParams, d.members, a, problems)) } ?: d
+                is StructDecl -> derives(d.annotations)?.let { a ->
+                    val more = made(d.name, d.typeParams, d.constructorParams, d.members, a, problems)
+                    d.copy(members = d.members + more, superTypes = d.superTypes + listOfNotNull(valued(d.superTypes, more)))
+                } ?: d
+                is RecordDecl -> derives(d.annotations)?.let { a ->
+                    val more = made(d.name, d.typeParams, d.constructorParams, d.members, a, problems)
+                    d.copy(members = d.members + more, superTypes = d.superTypes + listOfNotNull(valued(d.superTypes, more)))
+                } ?: d
                 is ConditionalCompilationBlock -> d.copy(thenDecls = all(d.thenDecls), elseDecls = all(d.elseDecls))
                 else -> d
             }
@@ -111,15 +117,23 @@ object DeriveValue {
     }
 
     /** The type `Fielded`, which a class with a derived `field` and `setField` is. */
-    private val FIELDED: TypeNode by lazy {
-        val r = Parser(Lexer("class Derived__ : Fielded\n    fn nothing__()\n        return\n").tokenize(), "<derive>").parse() as ParseResult.Success
-        (r.file.declarations.single() as ClassDecl).superTypes.single()
+    private val FIELDED: TypeNode by lazy { superType("Fielded") }
+
+    /** The type `Valued`, which a type with a derived `toValue` is: what a generic type asks of its parameter (`Mapped<T: Valued>`). */
+    private val VALUED: TypeNode by lazy { superType("Valued") }
+
+    private fun superType(name: String): TypeNode {
+        val r = Parser(Lexer("class Derived__ : $name\n    fn nothing__()\n        return\n").tokenize(), "<derive>").parse() as ParseResult.Success
+        return (r.file.declarations.single() as ClassDecl).superTypes.single()
     }
+
+    private fun valued(supers: List<TypeNode>, made: List<Decl>): TypeNode? =
+        VALUED.takeIf { made.any { it is FunctionDecl && it.name == "toValue" } && supers.none { (it as? NamedTypeNode)?.name?.text == "Valued" } }
 
     private fun made(name: String, typeParams: List<TypeParam>, params: List<ConstructorParam>, members: List<Decl>, at: Annotation, problems: MutableList<Problem>, settable: Boolean = false): List<Decl> {
         if (typeParams.isNotEmpty()) { problems += Problem("@derive(Value) is not for a generic type: '$name' has type parameters, and what they stand for is not known where its fields are read", at.span); return emptyList() }
         val fields = params.map { Field(it.name, it.type, true, false, it.span) } +
-            members.filterIsInstance<FieldDecl>().filter { f -> f.annotations.none { it.name == "lazy" } }.map { Field(it.name, it.typeAnnotation, false, it.isMutable, it.span, it.isWeak || it.isUnowned) }
+            members.filterIsInstance<FieldDecl>().filter { f -> f.annotations.none { it.name == "lazy" } }.map { Field(it.name, it.typeAnnotation, false, it.isMutable, it.span, it.isWeak) }
         val own = members.filterIsInstance<FunctionDecl>().map { it.name }.toSet()
         val text = try {
             buildString {

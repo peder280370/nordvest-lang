@@ -170,7 +170,8 @@ CtorRequires  <- 'requires' <_> <Expr> <_> <Newline>
 
 InitBlock     <- 'init' <_> <Newline> <INDENT> <Stmt>+ <DEDENT>
 
-FieldDecl     <- <VisibilityMod>? ('weak' <_>)? ('unowned' <_>)?
+# `weak`: a way back to what the object belongs to, which is no part of its value.
+FieldDecl     <- <VisibilityMod>? ('weak' <_>)?
                  ('let' / 'var') <_> <Ident> <_> ':' <_> <Type>
                  (<_> '=' <_> <Expr>)?
                  <_> <Newline>
@@ -216,7 +217,7 @@ SealedClassDecl <- <VisibilityMod>? 'sealed' <_> 'class' <_> <Ident>
                    (<TypeParams>)?
                    (<_> ':' <_> <TypeList>)?
                    <_> <Newline>
-                   <INDENT> <SealedVariant>+ <DEDENT>
+                   <INDENT> <SealedVariant>+ <ClassMember>* <DEDENT>   # the methods of every variant, below them
 
 SealedVariant <- <Ident> ('(' <_> <ConstructorParamList>? <_> ')')? <_> <Newline>
 
@@ -325,7 +326,8 @@ PipelineExpr  <- <ImpliesExpr> (<_> ('▷' / '|>') <_> <ImpliesExpr>)*
 
 # Tighter than a comparison, looser than arithmetic: `a ?? b`, and `a ?▷ f(_)`, which is f(a) or nil
 # when a is nil. After `??` may stand a jump instead of a value.
-NilExpr       <- <BitOrExpr> (<_> '??' <_> (<Jump> / <BitOrExpr>) / <_> ('?▷' / '?|>') <_> <BitOrExpr>)*
+# After `??` the error of a Result may be named: `f() ?? e → page(e)`, `f() ?? e → return v`.
+NilExpr       <- <BitOrExpr> (<_> '??' <_> (<Ident> <_> ('→' / '->') <_>)? (<Jump> / <BitOrExpr>) / <_> ('?▷' / '?|>') <_> <BitOrExpr>)*
 Jump          <- ('→' / '->' / 'return') (<_> <Expr>)? / 'break' / 'continue' / 'throw' <_> <Expr>
 
 # Implication: right-associative, false only when the left holds and the right does not
@@ -342,7 +344,10 @@ NotExpr       <- ('¬' / '!') <_> <NotExpr>
                / <CompareExpr>
 
 # Comparison operators  — non-associative (a < b < c is a syntax error)
-CompareExpr   <- <NilExpr> (<_> ('==' / '≠' / '!=' / '<' / '>' / '≤' / '<=' / '≥' / '>=') <_> <NilExpr>)?
+# A chain that runs one way, `0 ≤ i < n`, says that each comparison holds; `≠` stands alone.
+CompareExpr   <- <NilExpr> (<_> ('≠' / '!=') <_> <NilExpr>
+                          / (<_> ('==' / '<' / '≤' / '<=') <_> <NilExpr>)+
+                          / (<_> ('==' / '>' / '≥' / '>=') <_> <NilExpr>)+)?
                / <NilExpr> <_> ('∈' / 'in' / '∉' / '!in') <_> (<TheseValues> / <NilExpr>)
 
 # `x ∈ {a, b}`: exactly these values, after `∈`, `∉` and `in` only (a condition, a `for`, a quantifier,
@@ -386,7 +391,7 @@ PostfixExpr   <- <Primary> <Postfix>*
 
 Postfix       <- <_> '?' <_>                                           # optional unwrap (propagate)
                / <_> '!' <_>                                           # force unwrap (panic on nil)
-               / <_> '.' <_> <Ident>                                   # member access
+               / <_> ('.' / '?.') <_> (<Ident> / <Keyword>)            # member access; a word of the language may name a member
                / <_> '[' <_> <IndexArgs> <_> ']'                      # subscript / slice
                / <_> '(' <_> <CallArgs>? <_> ')' <TrailingLambda>?   # call with optional trailing lambda
                / <TrailingLambda>                                       # trailing lambda only (no parens)
@@ -696,7 +701,8 @@ Literal       <- <NilLit>
                / <RawStrLit>
                / 'π'          # CONST_PI (lexer token, included here for expression grammar)
                / '∞'          # CONST_INF
-               / 'e'          # CONST_E (context-sensitive; see ADR-002)
+               / 'ℯ'          # CONST_E; a bare `e` is a name
+               / 'math' '.' ('pi' / 'e' / 'inf')      # their ASCII spellings
 
 NilLit        <- 'nil'
 BoolLit       <- 'true' / 'false'
@@ -750,7 +756,7 @@ Keyword <- 'module' / 'import' / 'pub' / 'fn' / 'let' / 'var' / 'return'
          / 'throws' / 'throw' / 'try' / 'catch' / 'finally'
          / 'defer' / 'spawn' / 'parallel' / 'par' / 'select'
          / 'yield'
-         / 'weak' / 'unowned' / 'unsafe'
+         / 'weak' / 'unsafe'
          / 'where' / 'get' / 'set'
          / 'xor'       # keyword alias for ⊕ (bitwise XOR)
          / 'guard'

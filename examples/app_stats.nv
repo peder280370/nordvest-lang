@@ -147,7 +147,7 @@ fn normalPDF(x: float, mu: float, sigma: float) → float
     let twoSigSq = 2.0 * sigma * sigma
     let expArg = -((x - mu) * (x - mu)) / twoSigSq
     let normConst = 1.0 / (sigma * (2.0 * π) ^ 0.5)
-    → normConst * e ^ expArg
+    → normConst * ℯ ^ expArg
 
 fn normalCDF(x: float, mu: float, sigma: float) → float
     // Abramowitz & Stegun approximation (max error < 7.5e-8)
@@ -155,7 +155,7 @@ fn normalCDF(x: float, mu: float, sigma: float) → float
     let absZ = absFloat(z)
     let t = 1.0 / (1.0 + 0.3275911 * absZ)
     let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))))
-    let erfApprox = 1.0 - poly * e ^ (-(absZ * absZ))
+    let erfApprox = 1.0 - poly * ℯ ^ (-(absZ * absZ))
     let signedErf = if z >= 0.0 then erfApprox else -erfApprox
     → 0.5 * (1.0 + signedErf)
 

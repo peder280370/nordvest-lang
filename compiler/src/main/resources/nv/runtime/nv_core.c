@@ -867,7 +867,9 @@ int64_t nv_idiv(int64_t a, int64_t b) {
 }
 int64_t nv_imod(int64_t a, int64_t b) {
     if (b == 0) nv_panic_c("integer modulo by zero");
-    return a % b;
+    if (b == -1) return 0;
+    int64_t r = a % b;                                  /* of the division that rounds down: the sign of b */
+    return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;
 }
 
 /* ── output ─────────────────────────────────────────────────────────────── */

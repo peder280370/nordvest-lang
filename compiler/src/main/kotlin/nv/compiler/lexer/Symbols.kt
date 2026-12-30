@@ -37,6 +37,7 @@ object Symbols {
         Symbol("÷", TokenKind.INT_DIV, "div", listOf("div"), "integer division, rounding down"),
         Symbol("⊕", TokenKind.XOR_OP, "xor", listOf("xor", "oplus"), "exclusive or"),
         Symbol("π", TokenKind.CONST_PI, "math.pi", listOf("pi"), "the constant π"),
+        Symbol("ℯ", TokenKind.CONST_E, "math.e", listOf("e", "euler"), "the constant ℯ, the base of the natural logarithm"),
         Symbol("∞", TokenKind.CONST_INF, "math.inf", listOf("inf", "infty"), "infinity"),
     )
 

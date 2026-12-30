@@ -37,7 +37,7 @@ fn main()
     read.addText("new.txt", "new")
     let again = Zip.read(read.toBytes())!
     println(again.names)
-    println("{again.text("readme.txt")} {again.text("src/main.nv") ?▷ _.length} {again.entry("bin/run.sh") ?▷ _.mode}")
+    println("{again.text("readme.txt").toString()} {(again.text("src/main.nv") ?▷ _.length).toString()} {again.entry("bin/run.sh") ?▷ _.mode}")
 
     // Unpacked under a directory, and never outside it.
     println(again.extractTo("unpacked"))

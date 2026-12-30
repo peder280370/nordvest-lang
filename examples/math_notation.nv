@@ -45,7 +45,7 @@ fn sphereVolume(r: float) → float
     → (4.0 / 3.0) * π * r^3
 
 fn growth(initial: float, rate: float, years: float) → float
-    → initial * e^(rate * years)
+    → initial * ℯ^(rate * years)
 
 // ─── Sums and products over intervals ────────────────────────────────────────
 
@@ -100,7 +100,7 @@ fn dot(a: [float], b: [float]) → float
 
 // 1/(σ√(2π)) · e^(−(x−μ)²/(2σ²))
 fn normalPdf(x: float, μ: float, σ: float) → float
-    → 1.0 / (σ * (2.0 * π)^0.5) * e^(-(x - μ)^2 / (2.0 * σ^2))
+    → 1.0 / (σ * (2.0 * π)^0.5) * ℯ^(-(x - μ)^2 / (2.0 * σ^2))
 
 fn main()
     println("isWeekend(Saturday) = {isWeekend("Saturday")}")
@@ -117,7 +117,7 @@ fn main()
 
     println("")
     println("π = {π}")
-    println("e = {e}")
+    println("e = {ℯ}")
     println("∞ > 10^300          = {∞ > 10.0^300}")
     println("circleArea(5)       = {circleArea(5.0)}")
     println("sphereVolume(3)     = {sphereVolume(3.0)}")

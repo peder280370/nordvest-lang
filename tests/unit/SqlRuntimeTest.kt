@@ -62,7 +62,7 @@ class SqlRuntimeTest : NvCompilerTestBase() {
             fn main()
                 print(1)
         """)
-        assertTrue(errors.any { it.startsWith("a query is an Sql, and this is a str") && it.contains("Sql.trusted") }, "$errors")
+        assertTrue(errors.any { it.startsWith("`Sql` is wanted here, and this is a str") && it.contains("Sql.trusted") }, "$errors")
         val joined = compileErrors("""
             import std.sql
             fn find(db: Database, name: str) → Result<[Row], SqlError>
@@ -70,7 +70,7 @@ class SqlRuntimeTest : NvCompilerTestBase() {
             fn main()
                 print(1)
         """)
-        assertTrue(joined.any { it.startsWith("a query is an Sql, and this is a str") }, "$joined")
+        assertTrue(joined.any { it.startsWith("`Sql` is wanted here, and this is a str") }, "$joined")
     }
 
     @Test fun `what cannot be bound is said where it stands`() {
@@ -82,7 +82,7 @@ class SqlRuntimeTest : NvCompilerTestBase() {
                 let r: Sql = "select {1.5:.2}"
                 print(1)
         """)
-        assertTrue(errors.any { it.startsWith("a value of type [int] cannot be bound in a query") }, "$errors")
+        assertTrue(errors.any { it.startsWith("a value of type [int] has no place in a literal of `Sql`") }, "$errors")
         assertTrue(errors.any { it.contains("takes no format") }, "$errors")
     }
 

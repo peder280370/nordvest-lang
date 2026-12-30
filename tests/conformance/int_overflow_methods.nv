@@ -1,6 +1,7 @@
-// `int` is 64 bits and `+ - *` wrap. The methods here say what happens at the edge whatever the
-// build: `wrapping…` keeps the low 64 bits, `checked…` gives nil when the result does not fit.
-// (`nv build --checked` makes the plain operators panic instead of wrapping.)
+// `int` is 64 bits. A `+ - *` whose result does not fit stops the program, as a contract that fails
+// does, and as with contracts `nv build --release` leaves the check out: there it wraps. The methods
+// here say what happens at the edge whatever the build: `wrapping…` keeps the low 64 bits, `checked…`
+// gives nil when the result does not fit.
 
 fn hash(s: str) → int
     var h = 1469598103934665603
@@ -31,5 +32,9 @@ fn main()
     print(sumAll([1, 2, 3]) ?? -1)
     print(sumAll([big, 1]) ?? -1)
     print(hash("nordvest") == hash("nordvest"), hash("a") ≠ hash("b"))
-    // The plain operators wrap in an ordinary build.
-    print(big + 1 == small)
+    // The plain operators stop the program where the result does not fit.
+    print(panicMessage(() → big + 1) ?? "wrapped")
+    print(panicMessage(() → small - 1) ?? "wrapped")
+    print(panicMessage(() → big * 2) ?? "wrapped")
+    print(panicMessage(() → -small) ?? "wrapped")
+    print(panicMessage(() → 3 ^ 50) ?? "wrapped")

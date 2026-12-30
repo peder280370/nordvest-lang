@@ -68,7 +68,7 @@ else
     check "nv pkg licenses" $'app 0.1.0       MIT\nshapes 0.1.0    none stated\nnumbers 0.1.0   none stated' "$("$NV" pkg licenses 2>&1 | head -3)"
     contains "nv pkg licenses, with what the compiler adds" "$("$NV" pkg licenses 2>&1)" "Apache-2.0 OR GPL-2.0-or-later (taken under Apache-2.0), in a program that encrypts"
     contains "nv pkg licenses, with SQLite" "$("$NV" pkg licenses 2>&1 | tail -1)" "Public domain, in a program that opens a database of std.sql.sqlite"
-    contains "nv pkg licenses --notices" "$("$NV" pkg licenses --notices 2>&1 | head -13)" "Apache License"
+    contains "nv pkg licenses --notices" "$("$NV" pkg licenses --notices 2>&1 | head -17)" "Apache License"
     passes "nv build, with a package from git" "$NV" build
     LISTED="$("$NV" pkg list --of ./app 2>&1)"
     contains "the program lists itself" "$LISTED" "app  0.1.0  (MIT)"
@@ -202,8 +202,8 @@ else
     check "nv pkg list, with compiled packages" $'kitapp 0.1.0  .  (program, entry main.nv)\n  kit 0.3.0  ../dist/kit-0.3.0\n  numbers 0.1.0  ../dist/numbers-0.1.0' "$("$NV" pkg list 2>&1)"
     contains "nv pkg licenses, with a compiled package" "$("$NV" pkg licenses 2>&1)" "kit 0.3.0       MIT"
     passes "nv build --release, against the compiled package" "$NV" build --release -o rel
-    check "the release build" "$(echo "$FROM_SOURCE" | head -13)" "$(./rel 2>&1 | head -13)"
-    check "under a collector that runs at every allocation" "$FROM_SOURCE" "$(NV_GC=stress ./rel 2>&1 | head -13; echo "$FROM_SOURCE" | tail -2)"
+    check "the release build" "$(echo "$FROM_SOURCE" | head -17)" "$(./rel 2>&1 | head -17)"
+    check "under a collector that runs at every allocation" "$FROM_SOURCE" "$(NV_GC=stress ./rel 2>&1 | head -17; echo "$FROM_SOURCE" | tail -2)"
 
     # A proof about the program reasons from the contract in the package's interface.
     if command -v lake >/dev/null 2>&1; then

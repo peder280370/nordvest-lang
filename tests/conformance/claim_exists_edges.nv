@@ -1,0 +1,26 @@
+// `∃ x ∈ xs: p` on a line of its own claims that there is one. With `edges: true` the ends of int, where
+// arithmetic goes wrong, are among the arbitrary ints, and the far ends among the floats.
+import std.test
+
+fn magnitude(n: int) → int
+    → if n < 0 then -n else n
+
+∃ n ∈ [1, 50]: n * n == 49
+
+fn main()
+    ∃ w ∈ ["fjord", "vik", "nes"]: w.length == 3
+    println(panicMessage(() → roots()) ?? "no panic")
+    // -n of the least int is itself: the claim fails there, and nowhere a small value would show.
+    println(panicMessage(() → magnitudes()) ?? "no panic")
+    let ints = arbitrary<int>(count: 400, edges: true)
+    println(ints.contains(9223372036854775807) ∧ ints.take(20).all(n → n.abs() < 100))
+    let floats = arbitrary<float>(count: 400, edges: true)
+    println(floats.any(x → x.abs() > 1e200) ∧ floats.all(x → ¬x.isNan() ∧ ¬x.isInfinite()))
+    // Without the word they are the small values they were.
+    println(arbitrary<int>(count: 400).all(n → n.abs() ≤ 100))
+
+fn roots()
+    ∃ n ∈ [1, 50]: n * n == 50
+
+fn magnitudes()
+    ∀ n ∈ arbitrary<int>(count: 2000, edges: true): magnitude(n) ≥ 0

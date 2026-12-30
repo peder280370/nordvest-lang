@@ -6,7 +6,7 @@
 // STATUS: Compiles and runs.
 //   Known constraints:
 //   - record codegen deferred — struct is used as substitute below.
-//   - weak/unowned references deferred.
+//   - a `weak` field is a way back that is no part of the object's value.
 //   nv run examples/value_types.nv
 
 module examples.value_types
@@ -53,17 +53,20 @@ class Box(label: str, capacity: int)
 class Person(name: str, age: int)
     // fn greet() → str  → "Hello, " + self.name  // Phase 2: self.field
 
-// ─── Weak/unowned references (Phase 2) ───────────────────────────────────────
-//
-// class TreeNode(value: int)
-//     weak var parent: TreeNode? = nil   // does not keep parent alive
-//     fn depth() → int
-//         if let p = self.parent
-//             → 1 + p.depth()
-//         → 0
-//
-// class Account(name: str)
-//     unowned let bank: Bank             // account cannot outlive the bank
+// ─── A way back ──────────────────────────────────────────────────────────────
+
+/** A node of a tree. `weak` says that the parent is no part of the node's value: it is not printed with it. */
+class TreeNode(value: int)
+    var children: [TreeNode] = []
+    weak var parent: TreeNode? = nil
+
+    fn add(child: TreeNode) → TreeNode
+        child.parent = self
+        children.push(child)
+        → self
+
+    fn depth() → int
+        → parent?.depth() ?▷ _ + 1 ?? 0
 
 // ─── Free functions (work today — use obj.field directly) ────────────────────
 
@@ -144,6 +147,12 @@ fn main()
     let p2 = Person("Bob", 25)
     println("{p1.name} (age {p1.age})")
     println("{p2.name} (age {p2.age})")
+
+    println("")
+    let root = TreeNode(1).add(TreeNode(2).add(TreeNode(3)))
+    let leaf = root.children[0].children[0]
+    println("{root}")                                   // the way back is not shown, so this ends
+    println("leaf {leaf.value} is at depth {leaf.depth()}, under {leaf.parent?.value ?? 0}")
 
     println("")
     println("Value types demo complete.")

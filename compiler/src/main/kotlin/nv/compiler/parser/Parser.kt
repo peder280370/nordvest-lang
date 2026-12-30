@@ -16,7 +16,7 @@ private val MEMBERSHIP = setOf(BinaryOp.ELEM_OF, BinaryOp.NOT_ELEM_OF)
  */
 val ANNOTATIONS: Map<String, Set<String>?> = linkedMapOf(
     "test" to setOf("description"), "derive" to null, "builder" to emptySet(), "newtype" to emptySet(), "lazy" to emptySet(),
-    "config" to null, "env" to null, "since" to emptySet(), "extern" to setOf("fn", "lib", "cxx"), "include" to setOf("define"),
+    "since" to emptySet(), "literal" to emptySet(), "extern" to setOf("fn", "lib", "cxx"), "include" to setOf("define"),
     "c" to emptySet(), "cpp" to emptySet(), "asm" to null, "bytes" to null, "if" to null, "else" to null,
     "gpu" to null, "CLayout" to null,
 )
@@ -62,9 +62,21 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     /** Takes the name being declared: of a type, or of a function. */
     private fun declared(kind: MarkKind): String { val t = expect(IDENT); mark(t.span, kind); return t.text }
+    /**
+     * After a `.` a reserved word is a name, as it is in Swift, Kotlin and JavaScript: `query.where(…)`,
+     * `task.then(…)`. So a method or a property of a type may be named by one; nothing else may.
+     */
+    /** Declarations that one piece of source makes beside the one it is: the methods in the body of a sealed class. */
+    private val after = mutableListOf<Decl>()
+    private fun wordNames(offset: Int = 0) = peek(offset).kind in MEMBER_WORDS
+    private fun memberName(): String = if (wordNames()) advance().also { mark(it.span, MarkKind.FUNCTION) }.text else expect(IDENT).text
     private val errors: MutableList<ParseError> = mutableListOf()
 
     companion object {
+        private val RISING = setOf(BinaryOp.LT, BinaryOp.LEQ, BinaryOp.EQ)
+        private val FALLING = setOf(BinaryOp.GT, BinaryOp.GEQ, BinaryOp.EQ)
+        private val CHAINED = RISING + FALLING
+        private val MEMBER_WORDS = nv.compiler.lexer.KEYWORDS.values.toSet() - setOf(TRUE, FALSE, NIL, SELF, SUPER)
         private val DECL_STARTERS = setOf(
             FN, CLASS, STRUCT, RECORD, INTERFACE, SEALED, ENUM, EXTEND,
             TYPE, LET, VAR, PUB, AT, WEAK, MODULE, IMPORT,
@@ -271,7 +283,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         val clauseWords = setOf("requires", "ensures", "example")
         return when {
             (u.expected == "ident" || (u.expected == "type" && tokens.getOrNull(i + 1)?.kind == COLON)) && t.kind != IDENT && t.text.isNotEmpty() && t.text.all { it.isLetter() } ->
-                ParseError.Idiom("reserved-word", "`${t.text}` is a word of the language and cannot be used as a name here; choose another name", e.span)
+                ParseError.Idiom("reserved-word", "`${t.text}` is a word of the language and cannot be used as a name here; choose another name (a method or a property of a type may have it, and is used after a `.`)", e.span)
             u.expected == "class member" && t.kind == IDENT && t.text in clauseWords ->
                 ParseError.Idiom("contract-misplaced", "the body of a class takes `requires` (what its constructor needs of its arguments) and `invariant` " +
                     "(what holds of its fields); `${t.text}` goes at the top of the body of a method, a property or a subscript", e.span)
@@ -311,6 +323,10 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         val inBrackets = arrow != null && (first until arrow).count { kind(it) == LPAREN } > (first until arrow).count { kind(it) == RPAREN } &&
             (first until arrow).none { kind(it) == LBRACE }
         return when {
+            // `weak` says of a field that it is a way back; memory is collected, so nothing else needs the word.
+            (kind(first) == WEAK || text(first) == "unowned") && kind(first + 1) in setOf(LET, VAR) ->
+                idiom("weak-field", "`weak` marks a field in the body of a class as a way back to what the object belongs to, which is no part of its value " +
+                    "(it is not shown, compared or hashed with it). A variable needs no such word, and there is no `unowned`: memory is collected, cycles and all")
             inBrackets && t.span.start.line > tokens[arrow!!].span.start.line ->
                 idiom("lambda-block", "a lambda inside the brackets of a call is one expression. One of several statements stands after the brackets, in braces, " +
                     "with its statements on the lines below: `xs.forEach { x →`, the lines indented, and `}` under them")
@@ -401,7 +417,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             while (at(NEWLINE) || at(DEDENT)) advance()
             if (at(EOF)) break
             val before = pos
-            if (at(FORALL) || quantifierWord() == QuantifierOp.FORALL) {
+            if (at(FORALL) || at(EXISTS) || quantifierWord() == QuantifierOp.FORALL || quantifierWord() == QuantifierOp.EXISTS) {
                 val from = peek().span
                 val claim = parseExpr()
                 if (!at(EOF)) expectNewline()
@@ -409,7 +425,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 continue
             }
             val decl = tryParseTopLevelDecl()
-            if (decl != null) decls += decl
+            if (decl != null) { decls += decl; decls += after; after.clear() }
             else {
                 errors += ParseError.UnexpectedToken(peek().kind, peek().text, "declaration", peek().span)
                 syncToDeclBoundary()
@@ -483,8 +499,8 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             at(ENUM) -> parseEnumDecl(docComment, annotations, vis)
             at(EXTEND) -> parseExtendDecl()
             at(TYPE) -> parseTypeAliasDecl(annotations, vis)
-            at(LET) || (at(WEAK) && at(LET, 1)) -> parseLetDecl(annotations, vis)
-            at(VAR) || (at(WEAK) && at(VAR, 1)) -> parseVarDecl(annotations, vis)
+            at(LET) -> parseLetDecl(annotations, vis)
+            at(VAR) -> parseVarDecl(annotations, vis)
             at(AT) -> {
                 val ann = parseAnnotation()
                 val moreAnnotations = annotations + ann
@@ -537,7 +553,10 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         }
         val span = spanFrom(start)
         // An annotation nothing knows would do nothing and say nothing: a misspelt @test is a test that never runs.
-        if (name !in ANNOTATIONS) {
+        if (name == "config" || name == "env") {
+            errors += ParseError.Idiom("unknown-annotation", "there is no @$name: the options of a program are a `Settings` of std.toml, whose defaults are a TOML text " +
+                "and which a file, the environment (`settings.env(\"APP_\")`) and the command line may each say otherwise; `nv api toml Settings` shows it", span)
+        } else if (name !in ANNOTATIONS) {
             val near = ANNOTATIONS.keys.filter { it != "gpu" && it != "CLayout" }.minByOrNull { distance(it.lowercase(), name.lowercase()) }
                 ?.takeIf { distance(it.lowercase(), name.lowercase()) <= minOf(2, name.length - 1) }
             errors += ParseError.Idiom("unknown-annotation", "there is no @$name" + (if (near != null) "; did you mean @$near?" else ".") +
@@ -643,6 +662,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         docComment: String?,
         annotations: List<Annotation>,
         vis: Visibility,
+        member: Boolean = false,
     ): Decl {
         val start = peek().span
         expect(FN)
@@ -653,7 +673,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         }
 
         // Operator overloading: fn +(other: T) → T  inside class/struct body
-        val name = tryParseOperatorName() ?: declared(MarkKind.FUNCTION)
+        val name = tryParseOperatorName() ?: if (member && wordNames() && peek(1).kind in setOf(LPAREN, ARROW, LT)) memberName() else declared(MarkKind.FUNCTION)
         val typeParams = if (at(LT)) parseTypeParams() else emptyList()
 
         return when {
@@ -931,11 +951,11 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         }
 
         return when {
-            at(FN) -> parseFunctionOrPropertyOrSubscriptDecl(doc, annotations, vis)
+            at(FN) -> parseFunctionOrPropertyOrSubscriptDecl(doc, annotations, vis, member = true)
             at(INIT) -> parseInitBlock()
             at(TYPE) -> parseAssocTypeDecl()
-            at(LET) || (at(WEAK) && at(LET, 1)) || (at(UNOWNED) && at(LET, 1)) -> parseFieldDecl(annotations, vis, isMutable = false)
-            at(VAR) || (at(WEAK) && at(VAR, 1)) || (at(UNOWNED) && at(VAR, 1)) -> parseFieldDecl(annotations, vis, isMutable = true)
+            at(LET) || (at(WEAK) && at(LET, 1)) -> parseFieldDecl(annotations, vis, isMutable = false)
+            at(VAR) || (at(WEAK) && at(VAR, 1)) -> parseFieldDecl(annotations, vis, isMutable = true)
             at(NEWLINE) -> { advance(); null }
             else -> null
         }
@@ -966,14 +986,13 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
     private fun parseFieldDecl(annotations: List<Annotation>, vis: Visibility, isMutable: Boolean): Decl {
         val start = peek().span
         val isWeak = match(WEAK) != null
-        val isUnowned = !isWeak && match(UNOWNED) != null
         advance() // let or var
         val name = expect(IDENT).text
         expect(COLON)
         val type = parseType()
         val init = if (match(ASSIGN) != null) parseExpr() else null
         expectNewline()
-        return FieldDecl(spanFrom(start), annotations, vis, isWeak, isUnowned, isMutable, name, type, init)
+        return FieldDecl(spanFrom(start), annotations, vis, isWeak, isMutable, name, type, init)
     }
 
     // ── Class/Struct/Record/Interface/Sealed/Enum declarations ────────────
@@ -1104,18 +1123,19 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         while (!at(DEDENT) && !at(EOF)) {
             while (at(NEWLINE)) advance()
             if (at(DEDENT) || at(EOF)) break
-            if (!at(IDENT)) {
-                // Anything but a variant: say so once, and leave the member and its body unread.
-                errors += ParseError.Idiom("sealed-member", "a sealed class holds only its variants, each a name with its fields: `Circle(r: float)`. " +
-                    "Write its methods in `extend $name` below it, or as functions that take a $name", peek().span)
-                advance()
-                skipDamage()
-                continue
+            // Under the variants, the methods that every one of them has: they are those of an `extend` of the class.
+            if (!at(IDENT) || (peek().text in FN_MODIFIERS && (at(FN, 1) || at(IDENT, 1)))) {
+                val from = peek().span
+                val members = parseClassMembers()
+                val target = NamedTypeNode(from, QualifiedName(from, listOf(name)), typeParams.map { NamedTypeNode(it.span, QualifiedName(it.span, listOf(it.name)), emptyList()) })
+                if (members.isNotEmpty()) after += ExtendDecl(spanFrom(from), target, emptyList(), emptyList(), members, inBody = true)
+                break
             }
             variants += parseSealedVariant()
         }
+        val whole = spanFrom(start)
         expectDedent()
-        return SealedClassDecl(spanFrom(start), docComment, annotations, vis, name, typeParams, superTypes, variants)
+        return SealedClassDecl(whole, docComment, annotations, vis, name, typeParams, superTypes, variants)
     }
 
     private fun parseSealedVariant(): SealedVariant {
@@ -1625,8 +1645,8 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
 
     private fun tryParseStmt(): Stmt? {
         return when {
-            at(LET) || (at(WEAK) && at(LET, 1)) -> parseLetStmt()
-            at(VAR) || (at(WEAK) && at(VAR, 1)) -> parseVarStmt()
+            at(LET) -> parseLetStmt()
+            at(VAR) -> parseVarStmt()
             at(ARROW) || at(RETURN) -> parseReturnStmt()
             at(IF) -> parseIfOrGuardStmt()
             at(GUARD) -> parseGuardLetStmt()
@@ -2449,7 +2469,13 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         var left = parseBitOrExpr()
         while (at(NULL_COALESCE) || at(NIL_PIPELINE)) {
             if (advance().kind == NIL_PIPELINE) { left = BinaryExpr(spanFrom(start), BinaryOp.NIL_PIPELINE, left, parseBitOrExpr()); continue }
-            val right = parseJump() ?: parseBitOrExpr()
+            // `r ?? e → …`: the error of a Result by name, for the value or the way out that stands in its place.
+            val right = if (at(IDENT) && peek(1).kind == ARROW) {
+                val from = peek().span
+                val name = advance(); advance()
+                val body = parseJump() ?: parseExpr()
+                NamedErrorExpr(spanFrom(from), name.text, name.span, body)
+            } else parseJump() ?: parseBitOrExpr()
             left = BinaryExpr(spanFrom(start), BinaryOp.NULL_COALESCE, left, right)
         }
         return left
@@ -2471,6 +2497,11 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         return JumpExpr(spanFrom(start), stmt)
     }
 
+    private fun chainOp(): BinaryOp? = when {
+        at(EQ) -> BinaryOp.EQ; at(LT) -> BinaryOp.LT; at(GT) -> BinaryOp.GT; at(LEQ) -> BinaryOp.LEQ; at(GEQ) -> BinaryOp.GEQ
+        else -> null
+    }
+
     private fun parseCompareExpr(): Expr {
         val start = peek().span
         val left = parseNullCoalesceExpr()
@@ -2487,11 +2518,20 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         }
         advance()
         val right = if (op in MEMBERSHIP && at(LBRACE)) parseTheseValues() else parseNullCoalesceExpr()
-        // `0 ≤ i < n`, as it is written on paper: say what to write, and read the rest so that one error is all there is.
-        if (op in ORDER && (at(LT) || at(GT) || at(LEQ) || at(GEQ))) {
-            val second = advance()
-            parseNullCoalesceExpr()
-            errors += ParseError.Idiom("chained-comparison", "a comparison is not chained: `a ≤ b < c` is written `a ≤ b ∧ b < c`, or `b ∈ [a, c[` when it says that b is in an interval", second.span)
+        // `0 ≤ i < n`, as it is written on paper: a chain, which runs one way.
+        if (op in CHAINED && chainOp() != null) {
+            val operands = mutableListOf(left, right)
+            val ops = mutableListOf(op)
+            while (true) {
+                val next = chainOp() ?: break
+                val at = advance()
+                ops += next
+                operands += parseNullCoalesceExpr()
+                if (!(ops.all { it in RISING } || ops.all { it in FALLING }))
+                    errors += ParseError.Idiom("chained-comparison", "a chain of comparisons runs one way, up (`a ≤ b < c`) or down (`a ≥ b > c`), with `==` anywhere in it: " +
+                        "this one turns, so write its parts with `∧` between them", at.span)
+            }
+            return ChainedCompareExpr(spanFrom(start), operands, ops)
         }
         return BinaryExpr(spanFrom(start), op, left, right)
     }
@@ -2626,9 +2666,9 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                     advance()
                     ForceUnwrapExpr(spanFrom(start), expr)
                 }
-                at(DOT) && at(IDENT, 1) -> {
+                at(DOT) && (at(IDENT, 1) || wordNames(1)) -> {
                     advance() // .
-                    val member = advance().text
+                    val member = memberName()
                     // @builder DSL: TypeName.build followed by an indented assignment block
                     if (member == "build" && expr is IdentExpr && at(NEWLINE) && at(INDENT, 1)) {
                         advance() // NEWLINE
@@ -2651,7 +2691,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
                 }
                 at(DOT_QUEST) -> {
                     advance() // ?.
-                    val member = expect(IDENT).text
+                    val member = memberName()
                     SafeNavExpr(spanFrom(start), expr, member)
                 }
                 at(LBRACKET) && !isRangeClosingBracket() -> {
@@ -2828,6 +2868,7 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             at(RAW_STRING_LIT) -> RawStringExpr(start, advance().text)
             at(CONST_PI) -> { advance(); ConstPiExpr(spanFrom(start)) }
             at(CONST_INF) -> { advance(); ConstInfExpr(spanFrom(start)) }
+            at(CONST_E) -> { advance(); ConstEExpr(spanFrom(start)) }
             at(STR_START) -> parseInterpolatedString()
 
             // Quantifiers
@@ -2858,12 +2899,17 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             // Wildcard / positional hole
             at(UNDERSCORE) -> { advance(); WildcardExpr(spanFrom(start)) }
 
-            // Identifier (possibly 'e' = Euler's number)
+            // The ASCII spellings of the three constants, which `nv fmt` writes as π, ℯ and ∞.
+            at(IDENT) && peek().text == "math" && peek(1).kind == DOT && peek(2).kind == IDENT && peek(2).text in setOf("pi", "e", "inf") &&
+                peek(3).kind != LPAREN -> {
+                advance(); advance()
+                when (advance().text) { "pi" -> ConstPiExpr(spanFrom(start)); "e" -> ConstEExpr(spanFrom(start)); else -> ConstInfExpr(spanFrom(start)) }
+            }
+
             at(IDENT) -> {
                 val text = peek().text
                 advance()
-                if (text == "e") ConstEExpr(spanFrom(start))
-                else IdentExpr(spanFrom(start), text)
+                IdentExpr(spanFrom(start), text)
             }
 
             at(SELF) -> { val t = advance(); IdentExpr(spanFrom(start), t.text) }

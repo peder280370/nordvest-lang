@@ -19,7 +19,7 @@ enum class TokenKind {
     YIELD,
     /** The raw text of an `@c` or `@cpp` block, indentation removed. */
     C_SOURCE,
-    WEAK, UNOWNED, UNSAFE,
+    WEAK, UNSAFE,
     WHERE, GET, SET, BY,
     XOR,    // keyword alias for ⊕
     GUARD,
@@ -28,6 +28,7 @@ enum class TokenKind {
 
     CONST_PI,   // π  (U+03C0)
     CONST_INF,  // ∞  (U+221E)
+    CONST_E,    // ℯ  (U+212F); the letter `e` is a name like any other
     // Note: 'e' (Euler's number) is context-sensitive; the lexer emits IDENT("e")
     //        and the parser promotes it to CONST_E in expression position per ADR-002.
 
@@ -204,7 +205,6 @@ val KEYWORDS: Map<String, TokenKind> = mapOf(
     "select"    to TokenKind.SELECT,
     "yield"     to TokenKind.YIELD,
     "weak"      to TokenKind.WEAK,
-    "unowned"   to TokenKind.UNOWNED,
     "unsafe"    to TokenKind.UNSAFE,
     "where"     to TokenKind.WHERE,
     "by"        to TokenKind.BY,

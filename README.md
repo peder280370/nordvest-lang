@@ -101,7 +101,7 @@ More: [`examples/`](examples/) holds programs from `hello.nv` to small applicati
 | | |
 |---|---|
 | `nv run file.nv` | Compile and run |
-| `nv build file.nv` | A native binary. `--release` drops contract checks, `-g` adds debug information, `--checked` makes integer overflow panic |
+| `nv build file.nv` | A native binary. `--release` drops contract checks and the check for integer overflow (`--checked` keeps that one), `-g` adds debug information |
 | `nv test [path]` | Run `@test` functions, `example` clauses and laws; `nv test --std` runs the library's examples |
 | `nv prove file.nv` | Prove the contracts of the pure functions with Lean 4 |
 | `nv check path…` | Report errors without building, each with a code that `nv explain` describes |

@@ -118,7 +118,7 @@ object AstPrinter {
             }
 
             is FieldDecl -> {
-                append("(FieldDecl name=${q(node.name)} ${if (node.isMutable) "var" else "let"}${if (node.isWeak) " weak" else ""}${if (node.isUnowned) " unowned" else ""}")
+                append("(FieldDecl name=${q(node.name)} ${if (node.isMutable) "var" else "let"}${if (node.isWeak) " weak" else ""}")
                 append(" type="); printNode(node.typeAnnotation, indent + 1)
                 node.initializer?.let { append(" init="); printNode(it, indent + 1) }
                 append(")")
@@ -174,10 +174,12 @@ object AstPrinter {
             is RawStringExpr -> append("(RawString ${q(node.text)})")
             is ConstPiExpr -> append("π")
             is ConstInfExpr -> append("∞")
-            is ConstEExpr -> append("e")
+            is ConstEExpr -> append("ℯ")
             is IdentExpr -> append("(Ident ${q(node.name)})")
             is WildcardExpr -> append("_")
             is ParenExpr -> { append("(Paren "); printNode(node.inner, indent); append(")") }
+            is ChainedCompareExpr -> { append("(Chain"); node.operands.forEachIndexed { i, o -> if (i > 0) append(" ${node.ops[i - 1]}"); append(" "); printNode(o, indent) }; append(")") }
+            is NamedErrorExpr -> { append("(NamedError ${node.name} "); printNode(node.body, indent); append(")") }
             is JumpExpr -> { append("(Jump "); printNode(node.stmt, indent); append(")") }
 
             is InterpolatedStringExpr -> {

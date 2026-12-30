@@ -363,6 +363,18 @@ fn jsonOf(v: Value, indent: int, line: str) → str
 fn _anyArray(given: any) → [any]?
 
 /**
+ * What has a `toValue()`: every class, struct and record that derives `Value` is one, so a generic
+ * type that needs the value of its objects asks it of its parameter, `class Mapped<T: Valued>`, and
+ * is given only how one is made: `Mapped<Doc>("docs", Doc.fromValue)`.
+ *
+ * aka: Serializable, Encodable, ToJson
+ */
+@since("0.2.0")
+pub interface Valued
+    /** The object as a `Value`: its fields by name. */
+    fn toValue() → Value
+
+/**
  * An object whose fields can be read and set by their names: what a class that says `@derive(Value)`
  * is. It is how a library reaches the objects that an object holds, and gives it what it read for
  * it elsewhere (the rows of another table, say) as objects of their own classes and not as a `Value`.
@@ -375,7 +387,7 @@ fn _anyArray(given: any) → [any]?
  *     page.setField("document", d)                true; false for a name that is no `var` of the body,
  *                                                 and for a value that is not of the field's type
  *
- * A field of the body that is `weak` or `unowned` is left out of `toValue` and `fromValue`: it is a
+ * A field of the body that is `weak` is left out of `toValue` and `fromValue`: it is a
  * reference to an object this one belongs to.
  *
  * aka: reflection, getter, setter, getattr, setattr, property, Settable

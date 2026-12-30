@@ -90,7 +90,7 @@ an expression over a few thousand cheap elements loses by a factor of fifty.
   pass on Linux x86_64 with their kernels on the CPU). A second back end (Vulkan,
   WebGPU) would be a new function behind `NvKernel.backend` and a second printer of the same
   translation, with no change to the language.
-- `--checked` does not reach into kernels: `+ - *` on `int` wrap there.
+- The overflow check does not reach into kernels: `+ - *` on `int` wrap there in every build.
 
 ## Not built
 

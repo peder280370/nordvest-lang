@@ -50,8 +50,9 @@ The constraint on the whole decision: **no Nordvest program may run worse for it
    machine could otherwise disagree, the program panics instead (an index out of
    bounds, `x!` on nil, a failed `as!`, division by zero), so a run that returns
    without overflow took the same path and computed the same values as the Lean
-   definition. Under `--checked` overflow panics too, and the theorem is "if it
-   returns, the contract holds". `while` loops need `decreases`; a `for` loop needs
+   definition. Since overflow became a panic in every build but a release one
+   (decision 7), the theorem of a checked build is "if it returns, the contract
+   holds". `while` loops need `decreases`; a `for` loop needs
    none.
 
 4. **`pure` is weak purity, declared.** No input or output, no global that can change,
@@ -76,15 +77,15 @@ The constraint on the whole decision: **no Nordvest program may run worse for it
    (`--contracts all`). This is Eiffel's rule, and it is what lets a library state a
    model at no cost to the programs that use it.
 
-7. **Overflow keeps wrapping.** `--checked` makes it panic, and `wrappingAdd` and
-   `checkedAdd` and their kin say what is meant in every build. Rust's default (panic
-   in debug builds) finds more bugs, and was declined because it changes how existing
-   programs run. It can be adopted later by making `--checked` the default outside
-   release builds.
+7. **Overflow panics, and a release build wraps.** This is Rust's default, declined
+   here at first because it changes how programs run and adopted on 2026-12-30
+   ([ADR-012](ADR-012-language-choices.md)): `--checked` became the default outside
+   release builds, and keeps the check in one. `wrappingAdd` and `checkedAdd` and
+   their kin say what is meant in every build.
 
-8. **`÷` and `%` follow the runtime**: `÷` rounds down (`Int.fdiv`), `%` truncates
-   (`Int.tmod`). They disagree for operands of different sign; making them agree is a
-   separate language decision.
+8. **`÷` and `%` follow the runtime**: `÷` rounds down (`Int.fdiv`) and `%` is what
+   that division leaves (`Int.fmod`), so `a = (a ÷ b) * b + a % b`. Until 2026-12-30
+   `%` truncated (`Int.tmod`) and the two disagreed for operands of different sign.
 
 No existing syntax changed. `←`, `:=` and `fun x =>` in Lean solve problems Nordvest
 does not have, and the emitter bridges them. Added for specifications: `⇒`, `∈` as an

@@ -1,0 +1,7 @@
+Page(status: 200, text: "the text of a.txt")
+Page(status: 404, text: "x.txt is not here")
+13
+7
+Ok("the text of b")
+Err("nothing read: no name")
+nothing

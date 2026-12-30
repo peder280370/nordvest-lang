@@ -219,6 +219,8 @@ data class ExtendDecl(
     val conformances: List<TypeNode>,
     val whereClause: List<WhereConstraint>,
     val members: List<Decl>,
+    /** Written in the body of the sealed class above it, under its variants, and not as an `extend` of its own. */
+    val inBody: Boolean = false,
 ) : Decl()
 
 data class TypeAliasDecl(
@@ -255,7 +257,6 @@ data class FieldDecl(
     val annotations: List<Annotation>,
     val visibility: Visibility,
     val isWeak: Boolean,
-    val isUnowned: Boolean,
     val isMutable: Boolean,
     val name: String,
     val typeAnnotation: TypeNode,
@@ -328,6 +329,8 @@ data class WildcardExpr(override val span: SourceSpan) : Expr()
 data class ParenExpr(override val span: SourceSpan, val inner: Expr) : Expr()
 /** Leaving instead of giving a value, on the right of `??`: `x ?? → nil`, `?? return`, `?? break`, `?? continue`, `?? throw e`. */
 data class JumpExpr(override val span: SourceSpan, val stmt: Stmt) : Expr()
+/** `e → …` on the right of `??`: what stands in place of the value of a Result, with its error by the name [name]. */
+data class NamedErrorExpr(override val span: SourceSpan, val name: String, val nameSpan: SourceSpan, val body: Expr) : Expr()
 
 // Lambda
 data class LambdaParam(val name: String, val type: TypeNode?, val span: SourceSpan)
@@ -357,6 +360,14 @@ enum class UnaryOp { NEGATE, NOT, BIT_NOT }
 
 data class BinaryExpr(override val span: SourceSpan, val op: BinaryOp, val left: Expr, val right: Expr) : Expr()
 data class UnaryExpr(override val span: SourceSpan, val op: UnaryOp, val operand: Expr) : Expr()
+/**
+ * `a ≤ b < c`, as it is written on paper: each comparison holds, and each operand is evaluated once and only
+ * if those before it held. [ops] has one fewer than [operands].
+ */
+data class ChainedCompareExpr(override val span: SourceSpan, val operands: List<Expr>, val ops: List<BinaryOp>) : Expr() {
+    /** The same claim with `∧`, each inner operand written twice: for a reader that has no effects to mind. */
+    fun plain(): Expr = ops.indices.map { i -> BinaryExpr(span, ops[i], operands[i], operands[i + 1]) as Expr }.reduce { a, b -> BinaryExpr(span, BinaryOp.AND, a, b) }
+}
 
 // Postfix
 data class MemberAccessExpr(override val span: SourceSpan, val receiver: Expr, val member: String) : Expr()

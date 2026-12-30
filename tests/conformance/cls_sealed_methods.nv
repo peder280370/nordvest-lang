@@ -1,0 +1,53 @@
+// A sealed class with methods under its variants, a static function added by an extension, and variants
+// that meet at the class where two values do: an if, a ??, an array, a map and the arms of a match.
+sealed class Shape
+    Circle(r: float)
+    Rect(w: float, h: float)
+    Dot
+
+    /** The area of the shape. */
+    fn area() → float
+        match self
+            Circle(r): → π * r ^ 2
+            Rect(w, h): → w * h
+            Dot: → 0.0
+
+    fn bigger(other: Shape) → bool
+        → area() > other.area()
+
+    static fn unit() → Shape
+        → Rect(1.0, 1.0)
+
+extend Shape
+    static fn square(side: float) → Shape
+        → Rect(side, side)
+
+fn pick(round: bool) → Shape
+    → if round then Circle(1.0) else Rect(2.0, 3.0)
+
+fn main()
+    println(Shape.unit().area())
+    println(Shape.square(3.0).bigger(Circle(1.0)))
+    println(pick(true).area() > 3.0)
+    let found: Shape? = nil
+    let shape = found ?? Dot()
+    println(shape.area())
+    let both = [Circle(2.0), Rect(1.0, 2.0), Dot()]
+    println(∑ s ∈ both: s.area())
+    meeting()
+
+fn meeting()
+    let round = true
+    let a = if round then Circle(1.0) else Rect(2.0, 3.0)
+    println(a.area())
+    let maybe: Circle? = nil
+    let b = maybe ?? Dot()
+    println(b.area())
+    let all = [Circle(2.0), Rect(1.0, 2.0), Dot()]
+    println(all.map(s → s.area()))
+    let byName = ["c": Circle(1.0), "d": Dot()]
+    println(byName["d"]?.area() ?? -1.0)
+    let m = match 2
+        1: Circle(1.0)
+        _: Dot()
+    println(m.area())

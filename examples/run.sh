@@ -13,7 +13,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK" || exit 1          # keep .nv-cache out of the repository
 
-run() { env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" perl -e 'alarm 60; exec @ARGV' "$NV" run "$1" 2>/dev/null </dev/null; }
+run() { env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" perl -e '$p = fork; if (!$p) { setpgrp(0, 0); exec @ARGV; exit 127 } $SIG{ALRM} = sub { kill "KILL", -$p }; alarm 60; waitpid $p, 0; exit($? & 127 ? 124 : $? >> 8)' "$NV" run "$1" 2>/dev/null </dev/null; }
 
 sources=("$DIR"/*.nv)
 count=${#sources[@]}

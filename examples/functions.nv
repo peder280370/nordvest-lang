@@ -94,7 +94,7 @@ fn main()
 
     // Math constants
     println("pi = {π}")
-    println("e  = {e}")
+    println("e  = {ℯ}")
 
     // Inline if
     println("signum(-3) = {signum(-3.0)}")

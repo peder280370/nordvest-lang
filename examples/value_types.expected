@@ -28,4 +28,7 @@ box2.isLarge() = false
 Alice (age 30)
 Bob (age 25)
 
+TreeNode(value: 1, children: [TreeNode(value: 2, children: [TreeNode(value: 3, children: [])])])
+leaf 3 is at depth 2, under 2
+
 Value types demo complete.

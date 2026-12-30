@@ -1,0 +1,28 @@
+// After a `.` a reserved word is a name: a method or a property of a type may be named by one.
+class Query(table: str)
+    var parts: [str] = []
+    fn where(condition: str) → Query
+        parts.push("where {condition}")
+        → self
+    fn by(column: str) → Query
+        parts.push("order by {column}")
+        → self
+    fn in → str
+        → table
+    fn text() → str
+        → "select * from {self.in} {parts.join(" ")}"
+
+
+class Step(value: int)
+    fn then(f: (int) → int) → Step
+        → Step(f(value))
+    fn match(other: Step) → bool
+        → value == other.value
+
+fn main()
+    println(Query("users").where("age > 30").by("name").text())
+    let step = Step(2).then(n → n * 10).then(n → n + 1)
+    println(step.value)
+    println(step.match(Step(21)))
+    let none: Step? = nil
+    println(none?.then(n → n).value ?? -1)

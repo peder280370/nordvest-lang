@@ -1,16 +1,14 @@
-=== Application Configuration ===
-server:
-  host    = 0.0.0.0
-  port    = 8080
-  tls     = false
-  workers = 4
-  [validation: OK]
-database config error: ConfigError: missing required field 'url' (environment variable DATABASE_URL) (set DATABASE_URL to fix)
-cache:
-  enabled = true
-  ttl     = 3600s
-  maxSize = 1000 entries
+=== Defaults ===
+server:   0.0.0.0:8080 tls=false workers=4
+database: database.url is required: --database.url=…, or APP_CONFIG_EXAMPLE_DATABASE_URL
+cache:    enabled=true ttl=3600s max=1000
 
-Settings: 0.0.0.0:9090 tls=true
+=== With a file, the environment and the command line ===
+server:   0.0.0.0:9090 tls=true workers=4
+database: postgres://localhost/app pool=10 idle=300s
+cache:    enabled=true ttl=60s max=1000
+left for the program: ["serve"]
 
-Config demo complete.
+=== Refused ===
+typo.toml: there is no option 'server.prot'; did you mean 'server.port'?
+--server.workers: 'server.workers' takes an int (its default is 4), and 'many' is not one

@@ -214,8 +214,8 @@ internal fun Elaborator.checkedBody(c: Checked): List<S> = inClause("example") {
 
 private fun Elaborator.checkedBodyOf(c: Checked): List<S> {
     c.law?.let { e ->
-        if (!(e is QuantifierExpr && e.op == QuantifierOp.FORALL && e.body is InlineQuantifierBody && e.binding != null && e.iterable != null && e.iterable !is ParExpr))
-            err("a law is a claim of the form `∀ x ∈ xs: p`", c.span)
+        if (!(e is QuantifierExpr && (e.op == QuantifierOp.FORALL || e.op == QuantifierOp.EXISTS) && e.body is InlineQuantifierBody && e.binding != null && e.iterable != null && e.iterable !is ParExpr))
+            err("a law is a claim of the form `∀ x ∈ xs: p` or `∃ x ∈ xs: p`", c.span)
         return listOf<S>(SLine(c.span.start.line)) + claim(e)
     }
     val x = c.example!!

@@ -240,7 +240,9 @@ object Compiler {
         elab.debugInfo = debugInfo
         elab.release = release
         elab.contracts = contracts
-        elab.checked = checked
+        // `+ - * ^` on int that do not fit stop the program, as a contract that fails does, and as with
+        // contracts a release build leaves the check out: there they wrap. `--checked` keeps it in one.
+        elab.checked = checked || !release
         elab.analysis = analysis
         elab.clausesOfInterfaces = analysis?.everyFile == true
         elab.damaged = damaged

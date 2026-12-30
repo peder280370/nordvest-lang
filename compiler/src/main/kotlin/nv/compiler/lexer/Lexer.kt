@@ -132,7 +132,7 @@ class Lexer(source: String, private val tolerant: Boolean = false) {
 
     private fun lastEndsExpression(): Boolean = lastTokenKind in setOf(
         TokenKind.IDENT, TokenKind.INT_LIT, TokenKind.FLOAT_LIT, TokenKind.CHAR_LIT, TokenKind.STR_END,
-        TokenKind.RAW_STRING_LIT, TokenKind.RPAREN, TokenKind.RBRACKET, TokenKind.RBRACE, TokenKind.CONST_PI,
+        TokenKind.RAW_STRING_LIT, TokenKind.RPAREN, TokenKind.RBRACKET, TokenKind.RBRACE, TokenKind.CONST_PI, TokenKind.CONST_E,
         TokenKind.CONST_INF, TokenKind.TRUE, TokenKind.FALSE, TokenKind.NIL, TokenKind.SELF, TokenKind.QUEST, TokenKind.BANG,
         TokenKind.UNDERSCORE,           // the hole of a pipeline: `xs[_]`
     )

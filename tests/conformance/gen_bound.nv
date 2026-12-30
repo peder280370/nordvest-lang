@@ -1,0 +1,56 @@
+// A bound on a type parameter, `<T: I>` or `where T: I` on a type: a value of T has the members of I,
+// and a type given for T must be one. A static function named without its brackets is a value, so
+// what a bound cannot say (how one is made) is passed as that.
+
+interface Named
+    fn name() → str
+
+interface Priced
+    fn price() → int
+
+class Tool(label: str, cost: int) : Named, Priced
+    fn name() → str
+        → label
+
+    fn price() → int
+        → cost
+
+    static fn plain(label: str) → Tool
+        → Tool(label, 1)
+
+struct Coin(value: int) : Named
+    fn name() → str
+        → "coin of {value}"
+
+fn names<T: Named>(items: [T]) → str
+    → items.map(i → i.name()).join(", ")
+
+fn longest<T: Named>(a: T, b: T) → T
+    → if a.name().length ≥ b.name().length then a else b
+
+class Shelf<T> where T: Named, T: Priced
+    var items: [T] = []
+
+    fn put(item: T)
+        items.push(item)
+
+    fn worth() → int
+        → ∑ i ∈ items: i.price()
+
+    fn labels() → [str]
+        → [i.name() for i in items]
+
+class Stock<T: Named>(make: (str) → T)
+    fn two(a: str, b: str) → str
+        → names([make(a), make(b)])
+
+fn main()
+    let tools = [Tool("saw", 120), Tool("plane", 300)]
+    println(names(tools))
+    println(names([Coin(5), Coin(10)]))
+    println(longest(tools[0], tools[1]).name())
+    let shelf = Shelf<Tool>()
+    tools.forEach(t → shelf.put(t))
+    println("{shelf.labels()} {shelf.worth()}")
+    println(Stock<Tool>(Tool.plain).two("awl", "file"))
+    println(["rasp", "adze"].map(Tool.plain).map(t → t.price()))

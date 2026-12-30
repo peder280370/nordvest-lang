@@ -28,6 +28,10 @@ a different result.
 |---|---|
 | `a // b` integer division | `a ÷ b`. `//` always starts a comment |
 | `a ^ b` exclusive or | `^` is exponentiation: `2 ^ 10` is 1024. Exclusive or is `a ⊕ b` or `a xor b` |
+| `-7 % 2` is -1, as in C and Java | It is 1: `%` is what `÷` leaves, so `a == (a ÷ b) * b + a % b` and the remainder has the sign of the divisor. `(i - 1) % n` is an index. C's is `a.remainder(b)` |
+| An `int` that overflows wraps silently | `+ - * ^` that do not fit stop the program with `integer overflow`; `nv build --release` leaves the check out and wraps. `a.wrappingMul(b)` wraps in every build (a hash), `a.checkedAdd(b)` gives an `int?` |
+| `0 <= i && i < n` | `0 ≤ i < n`: comparisons that run one way chain as in mathematics |
+| `e`, `Math.E` | `ℯ`, written `math.e`. A bare `e` is a name of yours |
 | `a ** b` | `a ^ b`. As in mathematics, `-x ^ 2` is `-(x ^ 2)`; write `(-x) ^ 2` for a negative base |
 | `c ? a : b` | `if c then a else b` |
 | `0..n`, `0..<n`, `range(n)` | `[0, n[` leaves n out, `[0, n]` includes it |
@@ -40,11 +44,10 @@ a different result.
 | `async`, `await` | Nothing: a call returns when it is done. `spawn f()` runs one alongside |
 | `"{}"` or `"a{2}"` as text | `{` in a string starts an interpolation. Write `\{`, or a raw string `r"…"` |
 | `x++` | `x += 1` |
-| `"select … where id = " + id`, `f"… {id}"` as SQL | `db.query("select … where id = {id}")`: a literal given to `std.sql` is the query, and `{id}` is bound, not pasted. A `str` is not a query (`sql-text`) |
+| `"select … where id = " + id`, `f"… {id}"` as SQL | `db.query("select … where id = {id}")`: a literal given to `std.sql` is the query, and `{id}` is bound, not pasted. A `str` is not a query (`literal-text`) |
 | `BigInteger`, `BigDecimal`, money in a `float` | `BigInt` and `Decimal` of `std.bignum`. The operators take two of one kind (`a + BigInt.of(1)`), and a quotient says its places: `a.divide(b, 2)` |
 | `signal(SIGINT, handler)`, `process.on("SIGINT", …)` | `Signals.listen([Signal.Interrupt]).wait()` of `std.signal`, in a task; `server.stopOn()` for a server of `std.http` |
 | Reflection to turn an object into JSON or a row | `@derive(Value)` on the type: `x.toValue()`, `T.fromValue(v)` |
-| `0 <= i < n` | `0 ≤ i ∧ i < n`, or `i ∈ [0, n[`. A comparison is not chained |
 | `guard cond else` | `guard let x = e else` only; on a condition, `if` with the `return` below it |
 | `@Test`, `@Override`, an annotation of your own | Only the annotations of the language exist, in lower case: an unknown one is an error |
 | `elif` | `else if` |
@@ -61,7 +64,12 @@ a different result.
 | `sum(x for x in xs if x > 0)` | `∑ x ∈ xs if x > 0: x`: a quantifier takes a filter as a `for` does |
 | Reading a whole upload or a large file into memory | `Response.file`, `Response.stream(pieces)`, `req.saveTo(path)`, `Http.download`, and `Gzip.expandFile`, `Tar.unpack`, `Zip.pack` of `std.archive` pass a `Sequence<Bytes>` through |
 | `this` | `self`, and inside a class a bare field or method name is enough |
-| `try` / `catch` / `finally` | There is none. A function returns `Result<T>` (or is declared `throws E`); `match` handles both outcomes, `?` passes an error up, `defer` runs on the way out |
+| `try` / `catch` / `finally` | There is none. A function returns `Result<T>` (or is declared `throws E`); `match` handles both outcomes, `?` passes an error up, `f() ?? e → other(e)` puts a value in its place, `defer` runs on the way out |
+| `"{f()}"` where `f` gives a `Result` | The error `result-in-text`: it would print `Ok(…)`. Write `{f()?}`, `{f() ?? other}`, or `f().toString()` to show the `Result` itself |
+| `f()?` in a function that returns a plain value | The error `nowhere-to-pass`: return a `Result`, or deal with the error there. In `main` and in a test `?` ends the program with the message |
+| `a?.b?.c()` where only `a` may be nil | `a?.b.c()`: what follows a `?.` is passed by with it. On a `Result`, `f()?.name` passes the error on and reads the name |
+| `<T extends I>`, `T: Trait`, `T.make()` | `fn f<T: I>(x: T)` gives `x` the members of `I`. A static function is a value: pass `Doc.fromValue` where the type must be made |
+| `weak`, `unowned` for memory | Memory is collected. `weak var owner: Doc? = nil` in a class says only that the field is no part of the object's value (not printed, compared or hashed) |
 | Calling a function and ignoring its error | A `Result` that is dropped is a compile error. `_ = f()` discards one on purpose |
 | `if (x == null) return d;` before using `x` | `let v = x ?? → d`: after `??` may stand `→ value`, `return`, `break`, `continue` or `throw e` |
 | `x.stream().filter(…).map(…)`, `iter()`, a generator | Arrays have `map`, `filter` and the rest, and build a new array at each step. `xs.lazy()` and a function that `yield`s give a `Sequence<T>`, with the same methods, that makes an element only when it is asked for |
@@ -78,7 +86,7 @@ Every symbol has an ASCII spelling, and `nv fmt` turns it into the symbol:
 | `∈` `∉` | `in` `!in` | `∏ x ∈ xs: e` | `product x in xs: e` |
 | `⇒` | `==>` | `÷` `÷=` | `div` `div=` |
 | `⊕` `⊕=` | `xor` `xor=` | `π` `∞` | `math.pi` `math.inf` |
-| `▷` `?▷` | `\|>` `?\|>` | | |
+| `▷` `?▷` | `\|>` `?\|>` | `ℯ` | `math.e` |
 
 `forall`, `exists`, `sum`, `product` and `div` are words only in those places;
 anywhere else they are ordinary names. `nv fmt --ascii` writes a file the
@@ -331,6 +339,10 @@ fn main()
     print(∑ i in [1, 100]: i)          // `in` may stand for ∈
     let squares = [x^2 for x in v]
     print(squares)
+    let i = 2
+    print(0 ≤ i < v.length)            // a chain: both hold, and `i` is read once
+    print("{-7 ÷ 2} {-7 % 2} {(i - 3) % v.length}")     // ÷ rounds down, and % is what it leaves
+    print("{ℯ ^ 1.0:.3} {math.e > 2.7}")               // the constant; a bare e is a name
 ```
 
 ```output
@@ -340,6 +352,9 @@ true
 false
 5050
 [1.0, 4.0, 9.0]
+true
+-4 1 2
+2.718 true
 ```
 
 On a line of its own, `∀ x ∈ xs: p` is a claim: the program panics with the
@@ -395,14 +410,14 @@ fn half(n: int) → int?
 
 fn main()
     print("{port("8080")} {port("http")} {total(["1", "x", "3"])}")
-    print("{parse("12")} {parse("twelve")}")
+    print("{parse("12") ?? 0} {parse("twelve") ?? e → e.length}")     // `?? e →` names the error
     // `?▷` passes a value on to the next step and a nil past it; `_` is the value.
     print("{"10".toInt() ?▷ half(_) ?▷ _ + 1}")
     print("{"7".toInt() ?▷ half(_) ?▷ _ + 1 ?? 0}")
     // `??` and `?▷` bind tighter than a comparison and looser than arithmetic.
     print("{"7".toInt() ?? 0 > 5} {"10".toInt() ?▷ half(_) == 5} {"x".toInt() ?? 2 + 3}")
     // On a Result an Err passes by the same way, and a step that gives a Result is not wrapped in another.
-    print("{parse("12") ?▷ _ * 2} {parse("12") ?▷ parse("{_}0") ?? 0} {parse("x") ?▷ _ * 2 ?? -1}")
+    print("{parse("12") ?▷ _ * 2 ?? 0} {parse("12") ?▷ parse("{_}0") ?? 0} {parse("x") ?▷ _ * 2 ?? -1}")
     let size = match parse("x")             // a value in one arm and nil in another: an int?
         Ok(n): n
         Err(e): nil
@@ -413,11 +428,11 @@ fn main()
 
 ```output
 8080 80 4
-Ok(12) Err("not a number: twelve")
+12 20
 6
 0
 true true 5
-Ok(24) 120 -1
+24 120 -1
 no size
 ```
 
@@ -452,7 +467,11 @@ true
 A `Result` has to be used: a call that gives one may not stand as a statement,
 because a failure would go unseen. Pass it on with `?`, take it apart with
 `match`, keep it in a variable, or write `_ = parse(s)` to say that the
-outcome does not matter.
+outcome does not matter. For the same reason one cannot stand in a string,
+where it would read `Ok(…)`: `{parse(s) ?? 0}`. `?` needs a function that
+returns a `Result` to pass the error to; `main` and a test end with its
+message. After `??` the error may be named, `parse(s) ?? e → e.length`, and
+`f()?.name` is `?` and then the member.
 
 ## Code that is not written yet
 
@@ -505,10 +524,10 @@ sealed class Shape
     Circle(r: float)
     Rect(w: float, h: float)
 
-fn area(s: Shape) → float
-    match s                           // must cover every variant
-        Circle(r):  → 3.0 * r * r
-        Rect(w, h): → w * h
+    fn area() → float                 // below the variants: a method of every one
+        match self                    // must cover every variant
+            Circle(r):  → 3.0 * r * r
+            Rect(w, h): → w * h
 
 enum Light
     Red, Green
@@ -520,6 +539,12 @@ class Dog(n: str) : Named
     fn name() → str
         → n
 
+    static fn stray(n: str) → Dog
+        → Dog("{n}?")
+
+fn loudest<T: Named>(all: [T]) → str  // a T is a Named, so it has `name()`
+    → all.map(x → x.name().upper()).join(" ")
+
 fn main()
     var a = Vec2(1.0, 2.0)
     var b = a
@@ -529,7 +554,8 @@ fn main()
     let c = Counter(1)
     c.add(4)
     print(c.doubled)
-    print(area(Circle(1.0)) + area(Rect(2.0, 3.0)))
+    let shapes = [Circle(1.0), Rect(2.0, 3.0)]        // two variants meet at the sealed class: a [Shape]
+    print(∑ sh ∈ shapes: sh.area())
     let l = Light.Green
     print(l == Light.Red)
     let d: Named = Dog("Rex")
@@ -537,6 +563,7 @@ fn main()
     let s: Shape = Circle(2.0)
     if s is Circle
         print(s.r)                    // s is a Circle here
+    print(loudest(["Rex", "Fido"].map(Dog.stray)))    // a static function as a value
 ```
 
 ```output
@@ -547,6 +574,7 @@ true
 false
 Rex
 2.0
+REX? FIDO?
 ```
 
 The parameters after the type's name are its constructor. A subclass names
@@ -719,9 +747,11 @@ returns, and no `int` overflowed, the contract holds. `while` loops need
 and a line `hint f => tactics` (`hint Tally.add => …` for a method) in
 `file.hints.lean` can finish it.
 
-`int` is 64 bits and `+ - *` wrap. `a.wrappingAdd(b)` says so on purpose,
-`a.checkedAdd(b)` gives `int?` (also `Sub`, `Mul`), and `--checked` makes
-the plain operators panic on overflow.
+`int` is 64 bits, and a `+ - * ^` whose result does not fit stops the
+program, as a contract that fails does. `nv build --release` leaves that
+check out with the contracts, and there they wrap (`--checked` keeps it).
+`a.wrappingAdd(b)` wraps on purpose in every build, and `a.checkedAdd(b)`
+gives `int?` (also `Sub`, `Mul`).
 
 ## Running things at the same time
 
@@ -819,7 +849,7 @@ closed
 `std.sql` is the same for every database, and `std.sql.sqlite` is SQLite, which the program
 carries. A string literal given where a query is wanted is the query: what stands in `{…}` is
 bound to its place and is never part of the SQL, so a `str` put together elsewhere is not
-accepted (`sql-text`). Every call gives a `Result`. `@derive(Value)` gives a type `toValue()`
+accepted (`literal-text`). Every call gives a `Result`. `@derive(Value)` gives a type `toValue()`
 and `fromValue(v)`, and a `Table` over a `Mapped` type keeps and reads its objects, a field
 `pageCount` in the column `page_count`. A mapping also says what an object holds of other tables
 (`owns`, `many`, `one`, `through`), which is read with it, and `db.session(s → …)` writes what
@@ -835,7 +865,7 @@ class Doc(pub name: str, pub pageCount: int)
 
 fn kept(db: Database) → Result<int, SqlError>
     _ = db.script(r"create table docs (id integer primary key, name text not null, page_count integer not null)")?
-    let docs = Table<Doc>(db, Mapped<Doc>("docs", d → d.toValue(), v → Doc.fromValue(v)))
+    let docs = Table<Doc>(db, Mapped<Doc>("docs", Doc.fromValue))
     let first = docs.insert(Doc("a.pdf", 3))?
     _ = db.transaction(tx → tx.run("insert into docs (name, page_count) values ({"b'; --"}, {12})"))?
     let least = 2
@@ -879,7 +909,7 @@ fn main()
     let zip = Zip()
     zip.addText("notes/a.txt", "hello " * 100)
     let back = Zip.read(zip.toBytes()) ?? → print("not a zip")
-    print("{back.names} {back.text("notes/a.txt") ?▷ _.length}")
+    print("{back.names} {back.text("notes/a.txt") ?▷ _.length ?? 0}")
     print(Gzip.expand(Gzip.compress(Bytes.ofStr("hello")), limit: 3).error() ?? "expanded")
 
     let told = Signals.listen([Signal.Terminate])    // from here on it does not end the program
@@ -891,7 +921,7 @@ fn main()
 59.97
 0.3333
 1267650600228229401496703205377
-["notes/a.txt"] Ok(600)
+["notes/a.txt"] 600
 the data expands to more than the limit of 3 bytes
 Terminate
 ```

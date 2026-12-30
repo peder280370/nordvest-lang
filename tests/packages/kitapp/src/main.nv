@@ -45,6 +45,13 @@ fn main()
     let label = Label("heavy", 3)
     label.seen = 2
     println("{label.toValue().toJson()} {Label.fromValue(label.toValue()) ?▷ _.weight ?? -1} {Label.fromValue(Int(1)).error() ?? "read"}")
+    let lengths = [Reading.of("3m"), Reading.of("4ft")]
+    println("{lengths.map(l → l.metres())} {["1m", "2ft"].map(Reading.of).map(l → l.metres())} {(lengths.first() ?? Metres(1.0)).metres()}")
+    println(chorus([Parrot("one"), Parrot("two")]))
+    let file = "my notes.txt"
+    println(shown("wc -l {file} | head -{3}"))
+    let tree = Branch("oak").grow(Branch("twig"))
+    println("{tree} {tree.twigs[0].on?.name ?? "?"}")
     match attempt(false)
         Ok(n):  println(n)
         Err(e): println(e)

@@ -420,7 +420,7 @@ class LanguageService {
                     Meaning.WORD -> Colour.WORD
                     Meaning.TYPE -> Colour.TYPE
                     Meaning.FUNCTION -> Colour.FUNCTION
-                    null -> if (p.kind == PieceKind.KEYWORD) keyword(p.token!!) else if (member) Colour.PROPERTY else Colour.VARIABLE
+                    null -> if (p.kind == PieceKind.KEYWORD && !member) keyword(p.token!!) else if (member) Colour.PROPERTY else Colour.VARIABLE
                 }
                 PieceKind.COMMENT -> Colour.COMMENT
                 PieceKind.DOC_COMMENT -> Colour.DOC_COMMENT
@@ -429,7 +429,7 @@ class LanguageService {
                 PieceKind.INTERPOLATION -> Colour.INTERPOLATION
                 // π and ∞ are in the table of symbols, and are numbers; a quantifier opens a construct, as a keyword does.
                 PieceKind.SYMBOL -> when (p.token) {
-                    TokenKind.CONST_PI, TokenKind.CONST_INF -> Colour.NUMBER
+                    TokenKind.CONST_PI, TokenKind.CONST_INF, TokenKind.CONST_E -> Colour.NUMBER
                     TokenKind.FORALL, TokenKind.EXISTS, TokenKind.SUM, TokenKind.PRODUCT -> Colour.KEYWORD
                     else -> Colour.OPERATOR
                 }

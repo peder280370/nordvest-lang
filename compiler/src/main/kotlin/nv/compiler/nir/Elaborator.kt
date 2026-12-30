@@ -167,8 +167,6 @@ class Elaborator(
     internal val modules = HashMap<String, HashMap<String, Any>>()     // module alias → name → FnInfo | Global | ClassInfo
     internal val loadedModules = HashSet<String>()
     internal val fileOf = LinkedHashMap<Any, String>()
-    /** The file that is std.sql: the library's, or the module itself where it is the program (`nv test --std sql`). Its `Sql` is what a literal becomes (sqlLiteral). */
-    internal val sqlHome = HashSet<String>()
     internal val pending = ArrayDeque<FnInfo>()
     internal val initBlocks = HashMap<ClassInfo, MutableList<InitBlock>>()
     internal val delegations = HashMap<ClassInfo, List<Pair<TypeNode, Expr>>>()
@@ -392,7 +390,7 @@ class Elaborator(
             is ComputedPropertyDecl -> d.visibility == Visibility.PUBLIC || owner?.kind == ClassKind.INTERFACE || d.annotations.any { it.name == "model" }
             is SubscriptDecl -> d.visibility == Visibility.PUBLIC
             is Ctor -> true
-            is SetterBlock, is LazyGetter, is Forwarder, is ConfigLoader -> owner != null
+            is SetterBlock, is LazyGetter, is Forwarder -> owner != null
             else -> false
         }
     }
@@ -536,7 +534,6 @@ class Elaborator(
 
     internal fun declareFile(file: SourceFile, library: Boolean, moduleName: String? = null) {
         currentFile = file.sourcePath
-        if (file.sourcePath == "<std>/sql.nv" || file.module?.name?.text == "std.sql") sqlHome += file.sourcePath
         val decls = flatten(file.declarations)
         val table = HashMap<String, Any>()
         fileTables[file.sourcePath] = table
@@ -747,11 +744,12 @@ class Elaborator(
         val ci = classes[key]
         for (m in flatten(d.members)) when (m) {
             is FunctionDecl -> {
-                if (m.annotations.any { it.name == "static" }) throw ElabError("an extension adds methods to the values of a type, and a `static fn` belongs to the type's own declaration: " +
+                val static = m.annotations.any { it.name == "static" }
+                if (static && (ci == null || ci.typeParams.isNotEmpty())) throw ElabError("a `static fn` is added to a class, struct or record that has no type parameters, and this is not one: " +
                     "write '${m.name}' as a function outside the `extend`", m.span, code = "static-in-extension")
                 if (ci != null) {
                     val f = declareFn(m.name, m.annotations, m.typeParams, m.params, m.returnType, m.throwsType, m, ci, library)
-                    ci.methods.getOrPut(m.name) { mutableListOf() }.add(0, f)
+                    (if (static) ci.statics else ci.methods).getOrPut(m.name) { mutableListOf() }.add(0, f)
                     if (!library) userFns += f
                 } else {
                     val f = declareFn(m.name, m.annotations, m.typeParams, m.params, m.returnType, m.throwsType, ExtFn(m, key), null, library, key)
@@ -789,7 +787,7 @@ class Elaborator(
 
     private val filled = HashSet<ClassInfo>()
 
-    private fun fillClass(ci: ClassInfo) {
+    internal fun fillClass(ci: ClassInfo) {
         if (!filled.add(ci)) return
         val d = ci.decl
         val scope = ci.typeParams.toSet()
@@ -845,7 +843,7 @@ class Elaborator(
             is FieldDecl -> {
                 if (ctorPs.any { it.name == m.name } || !bodyFields.add(m.name))
                     err("'${ci.name}' already has a field named '${m.name}'", m.span)
-                val f = FieldInfo(m.name, resolveType(m.typeAnnotation, scope), m.isMutable, m.initializer, false).also { it.visibility = m.visibility }
+                val f = FieldInfo(m.name, resolveType(m.typeAnnotation, scope), m.isMutable, m.initializer, false).also { it.visibility = m.visibility; it.weak = m.isWeak }
                 if (m.annotations.any { it.name == "lazy" }) {
                     // The value lives in a hidden slot; a generated getter fills it on first use.
                     val slot = FieldInfo("$" + "lazy." + m.name, f.ty, true, null, false).also { it.hidden = true; it.lazyInit = m.initializer }
@@ -934,19 +932,9 @@ class Elaborator(
             val ctor = FnInfo("new", "nv.new.${ci.sym}", ci.typeParams, ctorPs, TClass(ci, ci.typeParams.map { TParam(it) }), null, Ctor(ci))
             fileOf[ctor] = currentFile
             ctors[ci] = ctor
-            // @config("prefix"): a generated `T.configLoad() → Result<T, str>` that reads the environment.
-            ci.annotations.firstOrNull { it.name == "config" }?.let { a ->
-                val f = FnInfo("configLoad", "nv.s.${ci.sym}.configLoad", emptyList(), emptyList(), TResult(TClass(ci, emptyList()), TStr), ci,
-                    ConfigLoader(ci, annStr(a, null) ?: ci.name, ctorParams))
-                f.isStatic = true
-                fileOf[f] = currentFile
-                ci.statics.getOrPut("configLoad") { mutableListOf() } += f
-                pendingOrUser(f)
-            }
         }
     }
 
-    internal class ConfigLoader(val cls: ClassInfo, val prefix: String, val params: List<ConstructorParam>)
     internal class Ctor(val cls: ClassInfo)
     internal class LazyGetter(val slot: FieldInfo, val flag: FieldInfo)
     internal class Forwarder(val field: FieldInfo, val target: FnInfo, val selector: String)
@@ -1279,7 +1267,12 @@ class Elaborator(
     internal fun mismatch(expected: Ty, found: Ty, span: SourceSpan?): Nothing {
         val e = expected.zonk().show(); val f = found.zonk().show()
         // A query from a string that was put together is how a stranger's words become SQL (injection).
-        if (sqlClass(expected) != null && found.head() == TStr) throw ElabError(SQL_TEXT, span, code = "sql-text", expected = e, found = f)
+        literalClass(expected)?.takeIf { found.head() == TStr }?.let { c ->
+            val text = "`" + c.name + "` is wanted here, and this is a str: text that was put together elsewhere, with its values already part of it. " +
+                "Write a string literal where the " + c.name + " is wanted, and each `{value}` in it is given to the " + c.name + " as a value and never as text; " +
+                "a part kept in a variable is `let part: " + c.name + " = \"…\"`" + literalAdvice(c)
+            throw ElabError(text, span, code = "literal-text", expected = e, found = f)
+        }
         throw ElabError("type mismatch: expected $e, found $f", span, expected = e, found = f)
     }
 
@@ -1347,10 +1340,6 @@ class Elaborator(
     internal fun killNarrowing(v: Var) { cur.narrowed.forEach { it.remove(v) } }
 
     companion object {
-        private const val SQL_TEXT = "a query is an Sql, and this is a str: text that was put together elsewhere, whose values would be part of the SQL. " +
-            "Write the query as a literal where it is used, `db.query(\"select … where id = {id}\")`, and each `{value}` is bound to its place; " +
-            "a part of a query kept in a variable is `let part: Sql = \"…\"`; `Sql.trusted(text)` is for text the program itself vouches for"
-
         /** Types that live in library modules and are loaded on first mention. */
         val LIBRARY_TYPES = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Functions that live in library modules and are loaded on first use. */

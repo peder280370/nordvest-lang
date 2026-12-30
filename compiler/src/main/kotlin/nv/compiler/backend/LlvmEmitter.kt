@@ -1052,7 +1052,8 @@ none:
             fnames = "@${q(c.llvmName + ".fn")}"; fdescs = "@${q(c.llvmName + ".fd")}"
             // A compiled package keeps the names of its private fields to itself: an object printed shows them as its interface does.
             val closed = program.packageInit != null && !c.shared
-            val shown = c.fields.mapIndexed { i, f -> if (closed && f.visibility != nv.compiler.parser.Visibility.PUBLIC && !f.name.startsWith("$")) "_p$i" else f.name }
+            // A name that begins with `$` is no part of the value for the runtime (`hidden_field`): a `weak` field is a way back.
+            val shown = c.fields.mapIndexed { i, f -> if (f.weak) "\$weak.${f.name}" else if (closed && f.visibility != nv.compiler.parser.Visibility.PUBLIC && !f.name.startsWith("$")) "_p$i" else f.name }
             globals.appendLine("$fnames = private constant [$n x ptr] [${shown.joinToString(", ") { "ptr ${cstr(it)}" }}]")
             val descs = c.fields.map { f ->
                 val h = f.ty.zonk().head()
@@ -1442,6 +1443,16 @@ none:
     private fun emitBin(x: XBin): String {
         val lt = x.l.ty.zonk().head()
         val r = x.l.ty.zonk().rep()
+        // `a % b == 0` asks whether b divides a, which the remainder of either division answers: the one
+        // that truncates is a single instruction, which Clang turns into a multiplication for a known b
+        // and can vectorise.
+        val divides = (x.l as? XBin)?.takeIf {
+            (x.op == BinaryOp.EQ || x.op == BinaryOp.NEQ) && it.op == BinaryOp.MOD && it.l.ty.zonk().head() == TInt && (x.r as? XInt)?.v == 0L
+        }
+        if (divides != null) {
+            val left = inlineDivision("irem", emitX(divides.l), emitX(divides.r))
+            return t().also { ins("$it = icmp ${if (x.op == BinaryOp.EQ) "eq" else "ne"} i64 $left, 0") }
+        }
         val a = emitX(x.l); val b = emitX(x.r)
         fun cmp(pred: String, ty: String = r) = t().also { ins("$it = ${if (ty == "double") "fcmp" else "icmp"} $pred $ty $a, $b") }
         fun arith(op: String) = t().also { ins("$it = $op $r $a, $b") }
@@ -1464,7 +1475,19 @@ none:
         return when (r) {
             "double" -> when (x.op) {
                 BinaryOp.PLUS -> arith("fadd"); BinaryOp.MINUS -> arith("fsub"); BinaryOp.STAR -> arith("fmul")
-                BinaryOp.SLASH -> arith("fdiv"); BinaryOp.MOD -> arith("frem")
+                BinaryOp.SLASH -> arith("fdiv")
+                // What is left of the division that rounds down, as `÷` does: it has the sign of the divisor.
+                BinaryOp.MOD -> {
+                    val r = arith("frem")
+                    val nz = t().also { ins("$it = fcmp one double $r, 0.0") }
+                    val rn = t().also { ins("$it = fcmp olt double $r, 0.0") }
+                    val bn = t().also { ins("$it = fcmp olt double $b, 0.0") }
+                    val differ = t().also { ins("$it = xor i1 $rn, $bn") }
+                    val adj = t().also { ins("$it = and i1 $nz, $differ") }
+                    val moved = t().also { ins("$it = fadd double $r, $b") }
+                    val chosen = t().also { ins("$it = select i1 $adj, double $moved, double $r") }
+                    t().also { ins("$it = fadd double $chosen, 0.0") }       // nothing left is 0.0, never -0.0
+                }
                 BinaryOp.INT_DIV -> { val d = arith("fdiv"); declare("llvm.floor.f64", "double", listOf("double")); t().also { ins("$it = call double @llvm.floor.f64(double $d)") } }
                 BinaryOp.POWER -> { declare("llvm.pow.f64", "double", listOf("double", "double")); t().also { ins("$it = call double @llvm.pow.f64(double $a, double $b)") } }
                 BinaryOp.EQ -> cmp("oeq"); BinaryOp.NEQ -> cmp("une"); BinaryOp.LT -> cmp("olt")
@@ -1503,9 +1526,19 @@ none:
      * apart because the least int divided by it has no answer in LLVM. `÷` rounds down, `%` truncates.
      */
     private fun inlineDivision(which: String, a: String, b: String): String {
-        declare("nv_$which", "i64", listOf("i64", "i64"))
+        // "irem" is the remainder that truncates, for the test against zero; by zero it panics as `%` does.
+        val runtime = if (which == "irem") "nv_imod" else "nv_$which"
+        declare(runtime, "i64", listOf("i64", "i64"))
+        // Operands of one sign are the common case, and there the remainder is the instruction's: the
+        // other case is a branch that is not taken, which costs the common one nothing.
+        if (which == "imod") declare("llvm.expect.i1", "i1", listOf("i1", "i1"))
         helpers.getOrPut("nv.$which") {
-            val body = if (which == "idiv") """
+            val body = if (which == "irem") """
+neg:
+  ret i64 0
+div:
+  %r = srem i64 %a, %b
+  ret i64 %r""" else if (which == "idiv") """
 neg:
   %n = sub i64 0, %a
   ret i64 %n
@@ -1523,13 +1556,23 @@ neg:
   ret i64 0
 div:
   %r = srem i64 %a, %b
-  ret i64 %r"""
+  %x = xor i64 %r, %b
+  %sd = icmp slt i64 %x, 0
+  %rare = call i1 @llvm.expect.i1(i1 %sd, i1 false)
+  br i1 %rare, label %signs, label %same
+same:
+  ret i64 %r
+signs:
+  %nz = icmp ne i64 %r, 0
+  %r1 = add i64 %r, %b
+  %res = select i1 %nz, i64 %r1, i64 %r
+  ret i64 %res"""
             """define internal i64 @nv.$which(i64 %a, i64 %b) alwaysinline {
 entry:
   %z = icmp eq i64 %b, 0
   br i1 %z, label %zero, label %ok
 zero:
-  %p = call i64 @nv_$which(i64 %a, i64 %b)
+  %p = call i64 @$runtime(i64 %a, i64 %b)
   unreachable
 ok:
   %m = icmp eq i64 %b, -1

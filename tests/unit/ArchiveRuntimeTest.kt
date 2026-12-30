@@ -123,13 +123,13 @@ class ArchiveRuntimeTest : NvCompilerTestBase() {
                 let dir = "${nv(dir)}"
                 let zip = Zip.open(joinPath(dir, "java.zip"))!
                 println(zip.names)
-                println("{zip.text("docs/blåbær.txt")} {zip.text("stored.txt")}")
+                println("{zip.text("docs/blåbær.txt")!} {zip.text("stored.txt")!}")
                 println(zip.bytes("big.bin").value() ?▷ _.equals(readBytes(joinPath(dir, "big"))!) ?? false)
                 zip.addText("added.txt", "by Nordvest", modified: 1700000000)
                 zip.add("run.sh", Bytes.ofStr("#!/bin/sh\n"), mode: 493)
                 println(zip.save(joinPath(dir, "nv.zip")))
         """))
-        assertEquals("[\"docs/\", \"docs/blåbær.txt\", \"big.bin\", \"stored.txt\"]\nOk(\"søt\") Ok(\"as it is\")\ntrue\ntrue", out)
+        assertEquals("[\"docs/\", \"docs/blåbær.txt\", \"big.bin\", \"stored.txt\"]\nsøt as it is\ntrue\ntrue", out)
         ZipFile(File(dir, "nv.zip")).use { zip ->
             assertEquals(listOf("docs/", "docs/blåbær.txt", "big.bin", "stored.txt", "added.txt", "run.sh"), zip.entries().toList().map { it.name })
             assertArrayEquals(big, zip.getInputStream(zip.getEntry("big.bin")).readBytes())

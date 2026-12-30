@@ -64,7 +64,7 @@ Small blocks live in 64 KiB spans, grouped by size, and each thread allocates fr
 
 What follows for a program:
 
-- Cycles are collected like anything else. `weak var` and `unowned let` are accepted and are ordinary references.
+- Cycles are collected like anything else. A `weak` field is an ordinary reference: the word says that it is no part of the object's value (the descriptor names it `$weak.<name>`, and printing, equality, comparison and hashing pass it by).
 - There are pauses, and they grow with the amount of live data.
 - Nothing runs when an object is reclaimed. A resource that must be released at a known point is released with `defer`.
 - Memory from `malloc`, through `@extern` or in an `@c` block, is not scanned. Keep a Nordvest variable pointing at any object that C code still uses.

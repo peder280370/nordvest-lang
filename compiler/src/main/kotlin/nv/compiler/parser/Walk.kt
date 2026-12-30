@@ -14,8 +14,10 @@ fun parts(e: Expr, x: (Expr) -> Unit, block: (List<Stmt>) -> Unit) {
         is InterpolatedStringExpr -> e.parts.forEach { if (it is StringInterpolationPart) x(it.expr) }
         is ParenExpr -> x(e.inner)
         is JumpExpr -> block(listOf(e.stmt))
+        is NamedErrorExpr -> x(e.body)
         is LambdaExpr -> when (val b = e.body) { is ExprLambdaBody -> x(b.expr); is BlockLambdaBody -> block(b.stmts) }
         is BinaryExpr -> { x(e.left); x(e.right) }
+        is ChainedCompareExpr -> e.operands.forEach(x)
         is UnaryExpr -> x(e.operand)
         is MemberAccessExpr -> x(e.receiver)
         is SafeNavExpr -> x(e.receiver)

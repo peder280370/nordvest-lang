@@ -47,7 +47,6 @@ Also for the library:
 
 - `example` clauses for the modules that touch files, the clock, processes and chance (`fs`, `io`, `process`, `rand`, `log`, `concurrent`), which need a place to work in.
 - `std.csv` reading a file row by row, over the sequences of `std.io`.
-- `@config` and `@env` are to move from the compiler into a module `std.config`. That waits for a mechanism (see [Open questions](#open-questions)).
 - `std.net`: UDP, sockets of the file system (Unix domain), and a time limit on looking up a name, which today takes as long as the system's resolver does.
 - Not on the list, and mentioned in the first design of the language: `uuid`, and bindings to the Win32 and POSIX interfaces as modules.
 
@@ -105,32 +104,14 @@ Forms from the first design of the language that the compiler does not accept. E
 - Chained `if let a = e1, let b = e2`.
 - The block form of a quantifier, `∀ v ∈ values →` with an indented body.
 - Extensions with a constraint (`extend [T] where T: Comparable<T>`), and a type made to satisfy an interface afterwards (`extend int : Printable`) where a value of the interface is wanted.
+- A `where` clause on a function (`fn f<T>(x: T) where T: A, T: B`); a bound is written `<T: I>`, and a type takes `where`.
 - `r"""…"""` with the indentation of its lines stripped: today every character is kept.
 - The chained builder of `@builder`: `T.builder(…)`, a call for each field, `.build()`.
-- Configuration beyond environment variables: files, profiles, overrides on the command line, a `validate()` hook, reloading.
 - `[features]` in `nv.pkg`, for the `feature("name")` predicate of `@if`.
 
 ## Open questions
 
-Decisions not yet made. A new construct or built-in is proposed and agreed before it is written.
-
-- **Compile-time evaluation.** `@builder`, `@lazy`, `@config`, `@env` and `@derive(Value)` are library features built into the compiler (the last writes Nordvest source from the fields, `parser/DeriveValue.kt`, which is one shape such a mechanism could take). The candidate mechanism is evaluation at compile time, as in Zig's `comptime`: reimplement `@derive` on it, then move the others out or drop them. `Settings` in `std.toml` now does what `@config` and `@env` were for (defaults, a file, the environment, the command line) with no mechanism at all, so those two may simply go.
-- **Sealed classes.** Writing the library's `Value` and `Node` met three limits: a sealed class takes no methods in its body (they go in `extend`), an `extend` takes no `static fn`, and a variant is not taken for its sealed class where two values meet (`if c then A() else B()`, `x ?? A()`, `[A(), B()]`). Each is a candidate change to the language.
-- **Small forms.** Whether `a?.b().c()` should stop at the first nil as in Swift, where today each call needs its own `?.`.
-- **Mathematical depth.** Candidates that fit the language's identity: set-builder comprehensions, a matrix type with shape checking, units of measure on `@newtype`, chained comparisons (`0 ≤ i < n`).
-- **The constant `e`.** Whether to drop the bare constant for `math.e`; today a variable, field or global of that name hides it.
-- **Ranges.** Whether `0..<n` would read better than `[0, n[`. `a..b` is declined ([ADR-012](decisions/ADR-012-language-choices.md)).
-- **Overflow.** Whether `+ - *` should panic by default outside release builds; whether `÷` and `%` should agree in rounding.
-- **Contracts.** Whether a class invariant should apply to every method and not only the `pub` ones. Whether a function that yields can take a `requires`, checked at the call.
-- **Claims.** Generators for user types (classes, records, maps), values at the edges of `int` and `float`, `∃` as a claim.
-- **`weak` and `unowned`.** Whether they leave the grammar, now that memory is collected.
-- **`x?` in a function that returns no Result** panics with the error's message; it should probably be refused.
-- **Reserved words as member names** (`a.then(b)`).
-- **`f()?.name`** reads as `?.`, so the member of what a `Result` holds needs brackets: `(f()?).name`. The compiler says so; whether `?.` after a `Result` should simply mean that is open.
-- **A `Result` in a string.** `"{row.text("name")}"` prints `Ok("Ada")`: it compiles, and the program says the wrong thing (found writing `examples/app_library.nv`). A `Result` that is dropped is an error already; whether one that is interpolated or printed should be one too, with `?` or `match` as what to write, is open. It would also refuse the printing of a `Result` while looking for a fault.
-- **The error after `??`.** `let r = f() ?? → g()` leaves with a value that cannot say what went wrong; writing pdftext, `f() ?? e → page(e)` was reached for and does not exist, and a `match` took its place. Whether `??` on a `Result` may name the error is open.
-- **A literal as a value of a library's type.** A string literal where an `Sql` is wanted is the query, with its values bound ([ADR-014](decisions/ADR-014-sql.md)): a construct for one type. Whether a type of a program may ask for the same (a shell command, a piece of HTML, a log line with its fields) is open.
-- **What writing `std.sql` reached for and did not find.** A bound on a type parameter that is acted on (`Table<T: Valued>` parses, and `T` still has no methods), so a generic class is given lambdas where it would call the type; a static function as a value (`Doc.fromValue`, today `v → Doc.fromValue(v)`); a lambda whose body assigns (`(d, id) → d.id = id`); and a literal taking its type from the other side of `+` (`steps + ["create index …"]` is `[str]` where `steps` is `[Sql]`).
+None. A question that comes up is decided, built or declined, and written into a decision record ([ADR-012](decisions/ADR-012-language-choices.md) holds the smaller choices of the language, each with what was declined and why); it does not wait here. A new construct or built-in is still proposed and agreed before it is written.
 
 ## What Nordvest is not aiming for
 

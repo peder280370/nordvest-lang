@@ -12,7 +12,7 @@ class Account(pub owner: str, pub var balance: Decimal, pub limit: Decimal? = ni
     pub var id: int? = nil
 
 fn accounts() → Mapped<Account>
-    → Mapped<Account>("account", a → a.toValue(), v → Account.fromValue(v))
+    → Mapped<Account>("account", Account.fromValue)
 
 fn run() → Result<bool, SqlError>
     let db = Database.open(Sqlite.memory())?

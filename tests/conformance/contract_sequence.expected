@@ -1,0 +1,4 @@
+[1, 4, 7, 10]
+[6, 7, 8]
+steps requires step > 0 (line 5)
+Grid.row requires 0 ≤ y ∧ y < 3 (line 13)

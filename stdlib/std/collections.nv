@@ -389,10 +389,10 @@ pub class BitSet(pub capacity: int)
     pub fn size() → int
         var n = 0
         for w in words
-            var v = w - ((w >> 1) & 0x5555555555555555)
+            var v = w.wrappingSub((w >> 1) & 0x5555555555555555)        // a word is 64 bits, and its top one is no sign here
             v = (v & 0x3333333333333333) + ((v >> 2) & 0x3333333333333333)
             v = (v + (v >> 4)) & 0x0f0f0f0f0f0f0f0f
-            n += ((v * 0x0101010101010101) >> 56) & 0xff
+            n += (v.wrappingMul(0x0101010101010101) >> 56) & 0xff
         → n
 
     /** True when no integer is in the set. */

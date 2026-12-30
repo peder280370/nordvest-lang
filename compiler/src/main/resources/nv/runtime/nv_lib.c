@@ -844,23 +844,6 @@ NvStr *nv_json_stringify(NvStr *v) {
     NvStr *r = nv_str_new(out, n); free(out); return r;
 }
 
-/* ── @config: typed reads from the environment; NULL when unset or malformed ── */
-
-static NvStr *env_value(NvStr *name) { char *v = nv_plat_getenv(name->data); return v ? take_c(v) : NULL; }
-NvStr *nv_config_str(NvStr *name) { return env_value(name); }
-NvBox *nv_config_int(NvStr *name) { NvStr *v = env_value(name); return v ? nv_str_to_int(v) : NULL; }
-NvBox *nv_config_float(NvStr *name) { NvStr *v = env_value(name); return v ? nv_str_to_float(v) : NULL; }
-NvBox *nv_config_bool(NvStr *name) {
-    NvStr *v = env_value(name);
-    if (!v) return NULL;
-    NvStr *l = nv_str_to_lower(v);
-    static const char *yes[] = { "true", "1", "yes", "on" }, *no[] = { "false", "0", "no", "off" };
-    for (int i = 0; i < 4; i++) {
-        if (!strcmp(l->data, yes[i])) return nv_box(1, &nv_desc_bool);
-        if (!strcmp(l->data, no[i])) return nv_box(0, &nv_desc_bool);
-    }
-    return NULL;
-}
 
 /* ── JSON: kinds, object keys and builders ──────────────────────────────── */
 

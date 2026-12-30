@@ -264,7 +264,7 @@ fn exact() → Result<bool, SqlError>
     defer db.close()
     db.run("drop table if exists account")?
     db.run("create table account (id serial primary key, owner text, balance numeric(30, 9), ceiling numeric, serial numeric(40))")?
-    let table = Table<Account>(db, Mapped<Account>("account", a → a.toValue(), v → Account.fromValue(v)))
+    let table = Table<Account>(db, Mapped<Account>("account", Account.fromValue))
     let ada = table.insert(Account("ada", Decimal.parse("12345678901234567890.123456789")!, Decimal.parse("0.10")!, BigInt.of(2) ^ 90))?
     _ = table.insert(Account("bo", Decimal.parse("19.99")!))?
     for a in table.all()?

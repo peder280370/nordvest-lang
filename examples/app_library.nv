@@ -26,7 +26,7 @@ class Book(pub title: str, pub author: str, pub year: int, pub copies: int)
     pub var id: int? = nil
 
 fn books(on: SqlRunner) → Table<Book>
-    → Table<Book>(on, Mapped<Book>("books", b → b.toValue(), v → Book.fromValue(v)))
+    → Table<Book>(on, Mapped<Book>("books", Book.fromValue))
 
 /** One copy of a book to a reader, or the reason there is none: both changes, or neither. */
 fn lend(db: Database, title: str, reader: str) → Result<int, SqlError>

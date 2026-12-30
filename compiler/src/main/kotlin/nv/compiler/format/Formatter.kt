@@ -99,7 +99,7 @@ class Formatter(private val asciiMode: Boolean = false) {
         // Top-level declarations
         var first = true
         for (decl in file.declarations) {
-            if (!first) {
+            if (!first && !(decl is ExtendDecl && decl.inBody)) {
                 commentsClosing(decl.span.start.line)
                 if (isTypeDecl(decl)) {
                     appendLine("")
@@ -165,7 +165,7 @@ class Formatter(private val asciiMode: Boolean = false) {
     }
 
     private fun formatDecl(decl: Decl) {
-        comments(decl.span.start.line)
+        if (!(decl is ExtendDecl && decl.inBody)) comments(decl.span.start.line)
         when (decl) {
             is ModuleDecl      -> appendIndented("module ${decl.name.text}")
             is ImportDecl      -> formatImport(decl)
@@ -490,6 +490,13 @@ class Formatter(private val asciiMode: Boolean = false) {
     }
 
     private fun formatExtendDecl(decl: ExtendDecl) {
+        // The methods in the body of a sealed class: under its variants, as they were written.
+        if (decl.inBody) {
+            indentLevel++
+            for (m in decl.members) { appendLine(""); formatDecl(m) }
+            indentLevel--
+            return
+        }
         val target = formatType(decl.target)
         val confs = if (decl.conformances.isEmpty()) "" else " : ${decl.conformances.joinToString(", ") { formatType(it) }}"
         val where = formatWhereClause(decl.whereClause)
@@ -533,10 +540,9 @@ class Formatter(private val asciiMode: Boolean = false) {
         formatAnnotations(decl.annotations)
         val vis = formatVisibility(decl.visibility)
         val weak = if (decl.isWeak) "weak " else ""
-        val unowned = if (decl.isUnowned) "unowned " else ""
         val kw = if (decl.isMutable) "var" else "let"
         val init = decl.initializer?.let { " = ${formatExpr(it)}" } ?: ""
-        appendIndented("${vis}${weak}${unowned}${kw} ${decl.name}: ${formatType(decl.typeAnnotation)}${init}")
+        appendIndented("${vis}${weak}${kw} ${decl.name}: ${formatType(decl.typeAnnotation)}${init}")
     }
 
     private fun formatCCBlock(decl: ConditionalCompilationBlock) {
@@ -869,10 +875,12 @@ class Formatter(private val asciiMode: Boolean = false) {
         is RawStringExpr -> expr.text
         is ConstPiExpr  -> sym(TokenKind.CONST_PI)
         is ConstInfExpr -> sym(TokenKind.CONST_INF)
-        is ConstEExpr   -> "e"
+        is ConstEExpr   -> sym(TokenKind.CONST_E)
         is IdentExpr    -> expr.name
         is WildcardExpr -> "_"
         is ParenExpr    -> "(${formatExpr(expr.inner)})"
+        // After the arrow of the name a second arrow would not read: the way out is written with the word.
+        is NamedErrorExpr -> "${expr.name} ${arrow()} " + (((expr.body as? JumpExpr)?.stmt as? ReturnStmt)?.let { r -> "return" + (r.value?.let { " " + formatExpr(it) } ?: "") } ?: formatExpr(expr.body))
         is JumpExpr     -> when (val j = expr.stmt) {
             is ReturnStmt -> j.value?.let { "${sym(TokenKind.ARROW)} ${formatExpr(it)}" } ?: "return"
             is BreakStmt -> "break" + (j.label?.let { " @$it" } ?: "")
@@ -894,6 +902,7 @@ class Formatter(private val asciiMode: Boolean = false) {
             "\"$parts\""
         }
 
+        is ChainedCompareExpr -> expr.operands.mapIndexed { i, o -> (if (i > 0) formatBinaryOp(expr.ops[i - 1]) + " " else "") + formatExpr(o) }.joinToString(" ")
         is BinaryExpr -> {
             val op = formatBinaryOp(expr.op)
             "${formatExprParenIfNeeded(expr.left, expr)} $op ${formatExprParenIfNeeded(expr.right, expr)}"

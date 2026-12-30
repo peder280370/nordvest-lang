@@ -94,7 +94,7 @@ fn main()
     // Two on one connection: the chunks end the first, so the second is answered.
     println(undated(raw(port, "GET /pieces HTTP/1.1\r\nHost: x\r\n\r\nGET /measured HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")).split("|").filter(l → l.startsWith("HTTP")))
     // Pieces that fall short of what was said, and ones that panic, end the connection, and the server lives.
-    println("{Http.get(base + "/short").isErr()} {Http.get(base + "/failing") ?▷ _.status}")
+    println("{Http.get(base + "/short").isErr()} {(Http.get(base + "/failing") ?▷ _.status).toString()}")
 
     // A body sent from a file, read by the handler a piece at a time: larger than the server holds.
     server.maxBody = 1000

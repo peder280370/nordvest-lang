@@ -15,7 +15,7 @@
  *
  * Both are values: nothing changes a number once it is made, and an operation gives a new one.
  * The operators take two numbers of the same kind, so an `int` is written `BigInt.of(n)` first.
- * `÷` rounds down and `%` goes with the division that rounds towards zero, as they do for an `int`.
+ * `÷` rounds down and `%` is what that division leaves, as they are for an `int`: `a == (a ÷ b) * b + a % b`.
  *
  * A `Decimal` is a whole number and how many of its digits are after the point: 19.99 is 1999
  * with two places. `+`, `-` and `*` lose nothing, and keep the places they are given (1.10 + 1.90
@@ -158,16 +158,17 @@ pub class BigInt
         → BigInt.held(_div(store, other.store))
 
     /**
-     * What is left of the division that rounds towards zero, as `%` on an int is: it has the sign
-     * of this number.
+     * What is left of the division that rounds down, as `%` on an int is: it has the sign of `other`,
+     * so for an `other` above zero it is from 0 up to it, and `a == (a ÷ b) * b + a % b`.
      *
      * panics: `other` is zero.
-     * see: mod
+     * see: remainder, divMod
      */
     pub pure fn %(other: BigInt) → BigInt
         requires ¬other.isZero()
-        example (BigInt.of(-7) % BigInt.of(2)).toInt() == -1
-        → BigInt.held(_rem(store, other.store))
+        example (BigInt.of(-7) % BigInt.of(2)).toInt() == 1
+        example (BigInt.of(7) % BigInt.of(-2)).toInt() == -1
+        → BigInt.held(_mod(store, other.store))
 
     /**
      * This number to a power.
@@ -212,7 +213,7 @@ pub class BigInt
         → BigInt.held(_pow(store, power))
 
     /**
-     * The quotient rounded towards zero, which goes with `%`: `a == a.quotient(b) * b + a % b`.
+     * The quotient rounded towards zero, which goes with `remainder`: `a == a.quotient(b) * b + a.remainder(b)`.
      *
      * panics: `divisor` is zero.
      * aka: truncatedDiv, quot
@@ -223,8 +224,20 @@ pub class BigInt
         → BigInt.held(_quot(store, divisor.store))
 
     /**
-     * What is left of the division that rounds down, which goes with `÷`: it has the sign of `divisor`,
-     * so for a `divisor` above zero it is from 0 up to it.
+     * What is left of the division that rounds towards zero, which goes with `quotient`: it has the
+     * sign of this number. It is what `%` gives in C and Java.
+     *
+     * panics: `divisor` is zero.
+     * aka: rem, truncatedRem, tmod
+     */
+    @since("0.2.0")
+    pub pure fn remainder(divisor: BigInt) → BigInt
+        requires ¬divisor.isZero()
+        example BigInt.of(-7).remainder(BigInt.of(2)).toInt() == -1
+        → BigInt.held(_rem(store, divisor.store))
+
+    /**
+     * `a % divisor` by name: what is left of the division that rounds down.
      *
      * panics: `divisor` is zero.
      * aka: floorMod, modulo
@@ -235,7 +248,7 @@ pub class BigInt
         → BigInt.held(_mod(store, divisor.store))
 
     /**
-     * `(a ÷ b, a.mod(b))`: the quotient rounded down and what is left, so that `a == q * b + r`.
+     * `(a ÷ b, a % b)`: the quotient rounded down and what is left, so that `a == q * b + r`.
      *
      * panics: `divisor` is zero.
      * aka: divRem, divmod
@@ -446,7 +459,7 @@ pure fn rounded(n: BigInt, d: BigInt, mode: Rounding) → BigInt
     example rounded(BigInt.of(-5), BigInt.of(2), Rounding.Ceiling).toInt() == -2
     example rounded(BigInt.of(5), BigInt.of(-2), Rounding.Floor).toInt() == -3
     let q = n.quotient(d)
-    let left = n % d
+    let left = n.remainder(d)
     if left.isZero()
         → q
     let negative = n.sign ≠ d.sign
@@ -599,7 +612,7 @@ pub class Decimal
     /** A number for a table to find it by: the same for decimals that are equal. */
     pub pure fn hash() → int
         let plain = normalized()
-        → plain.digits.hash() * 31 + plain.places
+        → plain.digits.hash().wrappingMul(31).wrappingAdd(plain.places)
 
     /**
      * This number divided by another, to so many places after the point.

@@ -16,15 +16,17 @@ ODBC and stores that are not SQL at all are to follow.
 ### A query is an `Sql`, and a string literal where one is wanted is the query
 
 `db.query("select * from docs where owner = {who}")`: the parameter is of type `Sql`, and a string
-literal (plain, interpolated or raw) in a place of that type is elaborated as one (`sqlLiteral` in
-`ElabExpr.kt`). Its text is the SQL, each `{value}` is a place, and the value is bound to the place
-and never written into the text.
+literal (plain, interpolated or raw) in a place of that type is elaborated as one. Its text is the
+SQL, each `{value}` is a place, and the value is bound to the place and never written into the text.
+The construct was first built for this one type and is now any class's that is marked `@literal`
+([ADR-012](ADR-012-language-choices.md), `literalOf` in `ElabExpr.kt`): `Sql` is marked so, its
+`literal…` methods are what the compiler calls, and the compiler names no type of the library.
 
-- **A `str` is not an `Sql`.** Text that was put together elsewhere is the error `sql-text`, which
+- **A `str` is not an `Sql`.** Text that was put together elsewhere is the error `literal-text`, which
   says what to write. `Sql.trusted(text)` is the one way from text to a query, and is there to be
   searched for.
 - **What can be bound** is an int, float, bool, str, `Bytes`, `Value` or nil; anything else is the
-  error `sql-value`, at the value. An `Sql` in a place is a part of the query, which is how one is
+  error `literal-value`, at the value. An `Sql` in a place is a part of the query, which is how one is
   put together from pieces: `"select * from {Sql.name(table)} where {condition}"`.
 - **A name is made, not pasted**: `Sql.name` quotes a table or column that is known only as the
   program runs, and `Sql.list`, `Sql.ints` and `Sql.texts` are the places of an `in (…)`.
@@ -188,9 +190,8 @@ A full object-relational mapper was declined (below). What is there is its plain
   for a class (the type is then a `Fielded` of std.value), read any field and set a `var` of the
   body by its name. They are what lets a library reach the objects an object holds and hand it
   what was read for it elsewhere, as objects and not as a `Value`: the key after an insert, in the
-  object and in each object it owns; the objects of a relation; the way back. A `weak` (or
-  `unowned`) field of the body is in neither `toValue` nor `fromValue`: it is a reference to what
-  the object belongs to, so two objects may hold each other and each still has a value that ends.
+  object and in each object it owns; the objects of a relation; the way back. A `weak` field of the
+  body is in neither `toValue` nor `fromValue`: it is a reference to what the object belongs to, so two objects may hold each other and each still has a value that ends.
   The two are all of reflection that a mapper needs, and all there is: no list of fields, no
   types as values, no calling by name.
 - **What an object holds of other tables** is said on its `Mapped`, each kind by the name it has
@@ -224,9 +225,11 @@ A full object-relational mapper was declined (below). What is there is its plain
   std.value imports std.bignum and not the other way, so the conversions are `Fields.toDecimal`
   and `toBigInt` and not methods of the numbers.
 
-A generic class cannot ask its type parameter for a method (bounds are not built), and a static
-function is not a value, so `Mapped` is given the two as lambdas:
-`Mapped<Doc>("docs", d → d.toValue(), v → Doc.fromValue(v))`.
+A type that derives `Value` is a `Valued` of std.value, and `Mapped<T: Valued>` asks `toValue()` of
+its objects through that bound. How one is made a bound cannot say (a type parameter has no static
+members), so `Mapped` is given the function, which a static function named without its brackets
+is: `Mapped<Doc>("docs", Doc.fromValue)`. Before bounds were acted on and a static function was a
+value it took two lambdas, `d → d.toValue()` and `v → Doc.fromValue(v)`.
 
 ## Declined
 

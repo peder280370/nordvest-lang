@@ -45,9 +45,9 @@ fn main()
     println(Gzip.expandFile("{dir}/big.gz", "{dir}/big.back"))
     println(readBytes("{dir}/big.back")! == big)
     let seen = Seen()
-    println("{Gzip.expandPieces(File.open("{dir}/big.gz")!.chunks(1000), piece → seen.take(piece))} {seen.pieces > 3} {seen.longest ≤ 262144}")
+    println("{Gzip.expandPieces(File.open("{dir}/big.gz")!.chunks(1000), piece → seen.take(piece)).toString()} {seen.pieces > 3} {seen.longest ≤ 262144}")
     // What it holds is never more than the limit, and nothing is left of what failed.
-    println("{Gzip.expandFile("{dir}/big.gz", "{dir}/no", limit: 100000)} {exists("{dir}/no")}")
+    println("{Gzip.expandFile("{dir}/big.gz", "{dir}/no", limit: 100000).toString()} {exists("{dir}/no")}")
     println(Gzip.expandFile("{dir}/tree/run.sh", "{dir}/no"))
     println(Gzip.expandPieces(File.open("{dir}/big.gz")!.chunks(1000), piece → false))
 
@@ -63,9 +63,9 @@ fn main()
     println(Zip.pack("{dir}/tree", "{dir}/tree.zip"))
     let zip = Zip.open("{dir}/tree.zip")!
     println(zip.names)
-    println("{zip.text("docs/note.txt")} {zip.entry("latest") ?▷ _.isLink()} {zip.entry("big.txt") ?▷ _.size}")
+    println("{zip.text("docs/note.txt").toString()} {zip.entry("latest") ?▷ _.isLink()} {zip.entry("big.txt") ?▷ _.size}")
     println(zip.extract("big.txt", "{dir}/one.txt"))
-    println("{zip.extract("big.txt", "{dir}/no", limit: 1000)} {exists("{dir}/no")}")
+    println("{zip.extract("big.txt", "{dir}/no", limit: 1000).toString()} {exists("{dir}/no")}")
     println(zip.extractTo("{dir}/unzipped"))
     report("{dir}/unzipped", big)
 
