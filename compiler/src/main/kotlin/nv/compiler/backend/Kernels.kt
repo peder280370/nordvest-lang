@@ -179,6 +179,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
         }
 
         fun bin(e: XBin): String {
+            lifted[e]?.let { return it }
             val t = e.l.ty.zonk().head()
             val a = x(e.l); val b = x(e.r)
             fun plain(op: String) = "($a $op $b)"
@@ -322,6 +323,55 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             }
         }
 
+        /** The divisions that are computed once before the loop they stand in, each with the name of what holds its value. */
+        private val lifted = java.util.IdentityHashMap<XBin, String>()
+
+        /**
+         * The `÷` and `%` of whole numbers in the body of a counted loop that every turn computes and that come to
+         * the same in every turn: their operands are numbers and variables the loop leaves alone. Such a division
+         * is a call that may note an error, so the compiler of the device does not move it out of the loop itself,
+         * and on a graphics processor a division of 64 bits in an inner loop costs several times the rest of it.
+         * Only what a turn reaches whatever its values are is taken (nothing under an `if`, after `∧` or `∨`, or
+         * behind a statement that may leave), so a loop that runs at all notes the same errors as before, and one
+         * that runs no turn computes none of them.
+         */
+        private fun steadyDivisions(st: SWhile, c: Var): List<XBin> {
+            val made = HashSet<Var>()
+            scan(st.body + st.step) { if (it is SLet) made += it.v }
+            fun steady(e: X): Boolean = when (e) {
+                is XInt -> true
+                is XLocal -> e.v !== c && e.v !in made && !e.v.boxed && e.v.ty.zonk().head() == TInt && !assigned(st.body, e.v) && !assigned(st.step, e.v)
+                is XBin -> e.ty.zonk().head() == TInt && e.l.ty.zonk().head() == TInt &&
+                    e.op in setOf(BinaryOp.PLUS, BinaryOp.MINUS, BinaryOp.STAR, BinaryOp.INT_DIV, BinaryOp.MOD) && steady(e.l) && steady(e.r)
+                else -> false
+            }
+            val found = ArrayList<XBin>()
+            fun seek(e: X) {
+                when (e) {
+                    is XLazy -> seek(e.force())
+                    is XBin -> when {
+                        e.op in setOf(BinaryOp.AND, BinaryOp.OR, BinaryOp.BIT_AND, BinaryOp.BIT_OR) -> seek(e.l)
+                        (e.op == BinaryOp.INT_DIV || e.op == BinaryOp.MOD) && steady(e) -> found += e
+                        else -> { seek(e.l); seek(e.r) }
+                    }
+                    is XNeg -> seek(e.x)
+                    is XNot -> seek(e.x)
+                    is XConv -> seek(e.x)
+                    is XCall -> e.args.forEach { seek(it) }
+                    is XRt -> e.args.forEach { seek(it) }
+                    else -> {}
+                }
+            }
+            for (s in st.body) when (s) {
+                is SLine -> {}
+                is SLet -> s.init?.let { seek(it) }
+                is SAssign -> seek(s.x)
+                is SExpr -> seek(s.x)
+                else -> break
+            }
+            return found
+        }
+
         /**
          * A loop that counts a variable up by one to a bound that stays put, which is what a `for` over an interval
          * and a `∑` are, is written with a counter of 32 bits: it runs at twice the speed on a graphics processor.
@@ -344,6 +394,13 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             depth++
             line("nv_int $lo = v${c.id};")
             line("unsigned int $n = nv_trip($lo, ${x(bound)}, ${if (cond.op == BinaryOp.LEQ) 1 else 0}, nv_err), $k = 0;")
+            val steady = steadyDivisions(st, c)
+            for (e in steady) {
+                val name = fresh()
+                line("nv_int $name = 0;")
+                line("if ($n > 0) $name = ${bin(e)};")
+                lifted[e] = name
+            }
             line("for (; $k < $n; $k++) {")
             depth++
             line("v${c.id} = $lo + (nv_int)$k;")
@@ -352,6 +409,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             loops.removeLast()
             depth--
             line("}")
+            steady.forEach { lifted.remove(it) }
             line("if ($k == $n) v${c.id} = NV_ADD($lo, (nv_int)$n);")
             depth--
             line("}")

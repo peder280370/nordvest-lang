@@ -4,11 +4,11 @@ What runs today, feature by feature. Each row names the program in [`tests/confo
 
 | | Passing | Run by |
 |---|---|---|
-| Conformance programs | 218 of 218 | `tests/conformance/run.sh` |
-| Unit tests | 1452 | `./gradlew build` |
+| Conformance programs | 219 of 219 | `tests/conformance/run.sh` |
+| Unit tests | 1456 | `./gradlew build` |
 | Examples | 32 of 32 | `examples/run.sh` |
 
-Last measured on 2026-12-30, on macOS arm64 with Apple Clang 21. [Platforms](#platforms) says what has run elsewhere. These counts are kept here and nowhere else.
+Last measured on 2026-12-31, on macOS arm64 with Apple Clang 21. [Platforms](#platforms) says what has run elsewhere. These counts are kept here and nowhere else.
 
 | Mark | Meaning |
 |---|---|
@@ -261,6 +261,7 @@ With -g a debugger sees locals, parameters, self and top-level bindings under th
 | ok | [e for i ∈ [a, b[ gpu], one interval or two | `gpu_map` |
 | ok | ∑ ∏ ∀ ∃ over an interval with gpu | `gpu_reduce` |
 | ok | Buffer\<f32>, Buffer\<i32>: new, from, [], toArray | `gpu_buffer` |
+| ok | A Buffer as bytes and bytes as a Buffer<br>`Bytes.ofFloats(b)`, `Bytes.ofInts(b)`, `bytes.floats()`, `bytes.ints()` (four bytes a number, least significant first; nil where the length is no multiple of 4), `bytes.toBuffer()` (an element a byte): each a copy, in std.bytes. Not for `Buffer<f32x4>`. | `lib_bytes_buffer` |
 | ok | A kernel reading Buffers at any index | `gpu_stencil` |
 | ok | Buffer\<f32x4>, vectors and ∑ inside a kernel | `gpu_vectors` |
 | ok | Index, division, i32 and assert as panics | `gpu_checks` |
@@ -444,7 +445,8 @@ What is known not to work, or to work slowly, and is not waiting to be mended: e
 - `gpu` has one back end, Metal. Elsewhere the kernels run on the CPU, where the twin of a kernel is slower than the same loop in C when Clang would vectorise the C (gpu_heat: 2.5 times): each read of a Buffer notes a bad index instead of branching, and a thread is started per core for each expression.
 - Apple's Metal compiler dies on a loop of whole numbers that it can replace by a closed form needing more than 64 bits. A reduction's own loop is written so that it cannot be folded, and a kernel that Metal refuses for any reason runs on the CPU with one line on stderr; a loop of that kind inside a function that a kernel calls can still meet it.
 - A kernel that runs for seconds can be stopped by the system; the panic says "did not finish". Nothing splits a long kernel.
-- `int` in a kernel has 64 bits, which a graphics processor computes slowly, `÷` and `%` most of all; there is no `i32` to compute with, only to store.
+- `int` in a kernel has 64 bits, which a graphics processor computes slowly, `÷` and `%` most of all; there is no `i32` to compute with, only to store. A `÷` or `%` in a counted loop (a `for` over an interval, a `∑`) whose operands the loop leaves alone is computed once before the loop, where every turn would reach it: measured on a sum of 64 terms with two of them, 10.4 ms became 2.0 ms on the device and 4.4 ms on the cores. One under an `if`, or one a thread computes once outside any loop, is as slow as it was. The four `gpu_` programs of `tests/performance` and the `tracer` of the projects repository have no such division, and their kernels are written as before.
+- The threads of a kernel that lie beside each other (the last index of the comprehension) should read numbers that lie beside each other in memory, or the same number: a matrix product that reads a row of 1024 for each of them, the rows 4 KB apart, was three to four times slower than the same product over the matrix transposed (`nvai/bench` in the projects repository). Nothing in the compiler rearranges what a kernel reads.
 - `sin`, `cos` and `pow` differ in the last digit between Metal and the C library, so a chaotic computation gives pictures that look alike and are not the same bytes on the device and with NV_GPU=off.
 - A kernel cannot capture a vector (`f64x4`) of the enclosing function. Structs in kernels have no vector fields; a struct may not come into a kernel from outside, nor be a Buffer's element. A function cannot give `[f64x4]`.
 - A kernel in a compiled package has not been tried.

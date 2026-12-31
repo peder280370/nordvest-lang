@@ -196,6 +196,9 @@ void nv_eprintln(NvStr *s);
  * back end has made of the memory (nv_platform_metal.m), dropped with the buffer. */
 enum { NV_B_F32 = 0, NV_B_I32 = 1, NV_B_F32X4 = 2, NV_B_I64 = 3 };
 typedef struct NvBuffer { NvHeader h; int64_t len; int64_t kind; void *data; int64_t bytes; void *gpu; void (*drop)(void *gpu); } NvBuffer;
+NvBytes  *nv_buffer_to_bytes(NvBuffer *b);
+NvBuffer *nv_buffer_from_bytes(NvBytes *s, int64_t kind);
+NvBuffer *nv_buffer_from_each_byte(NvBytes *s);
 extern const NvType nv_type_buffer;
 
 /* A `gpu` expression, as the compiler describes it (backend/Kernels.kt writes one of these in C

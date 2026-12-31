@@ -988,6 +988,16 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         val isWeak = match(WEAK) != null
         advance() // let or var
         val name = expect(IDENT).text
+        // `let total = 0` in a type's body: the habit of a variable, whose type is read from its value.
+        // The field is kept, as an `any`, so that the type it is in is still the type the rest of the file means.
+        if (at(ASSIGN)) {
+            errors += ParseError.Idiom("field-type", "a field states its type, which is part of what the type declares: " +
+                "write `${if (isMutable) "var" else "let"} $name: T = …`, with the type of the value for T", peek().span)
+            val at = advance().span
+            val value = parseExpr()
+            expectNewline()
+            return FieldDecl(spanFrom(start), annotations, vis, isWeak, isMutable, name, NamedTypeNode(at, QualifiedName(at, listOf("any")), emptyList()), value)
+        }
         expect(COLON)
         val type = parseType()
         val init = if (match(ASSIGN) != null) parseExpr() else null
@@ -2486,6 +2496,13 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
         val start = peek().span
         fun ends() = at(NEWLINE) || at(EOF) || at(DEDENT) || at(RPAREN) || at(RBRACKET) || at(COMMA)
         fun label() = if (at(AT)) { advance(); expect(IDENT).text } else null
+        // `x ?? → break`: the arrow gives a value back, and a way out is none.
+        if (at(ARROW) && peek(1).kind in setOf(BREAK, CONTINUE, RETURN, THROW)) {
+            val word = peek(1).text
+            errors += ParseError.Idiom("arrow-before-jump", "`→` gives a value back, and `$word` is none: write `?? $word`, without the arrow",
+                start, nv.compiler.Suggestion("remove `→`", SourceSpan(start.start, peek(1).span.start), ""))
+            advance()
+        }
         val stmt: Stmt = when {
             at(ARROW) -> { advance(); ReturnStmt(spanFrom(start), parseExpr()) }
             at(RETURN) -> { advance(); ReturnStmt(spanFrom(start), if (ends()) null else parseExpr()) }

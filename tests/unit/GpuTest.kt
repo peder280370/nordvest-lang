@@ -183,6 +183,31 @@ class GpuTest : NvCompilerTestBase() {
 
     // ── Buffer ────────────────────────────────────────────────────────────
 
+    @Test fun `a division that a loop does not change is computed before it, and not at all where the loop runs no turn`() {
+        val src = """
+            import std.test
+
+            fn main()
+                let w = 3
+                var zero = 0
+                // The row and the column of a place, found in every term of the sum.
+                let sums = [∑ s ∈ [0, i % w + 1[: (i ÷ w) * 10 + i % w + s for i in [0, 7[ gpu]
+                println(sums)
+                // Under a condition a division is computed only where the condition holds.
+                println([∑ s ∈ [0, 2[: if i > 9 then i ÷ zero else s for i in [0, 3[ gpu])
+                println([∑ s ∈ [0, 0[: i ÷ zero + s for i in [0, 3[ gpu])
+                println(panicMessage(() → use([∑ s ∈ [0, 2[: i ÷ zero + s for i in [0, 3[ gpu])) ?? "none")
+
+            fn use(b: Buffer<i32>)
+                println(b.length)
+        """
+        val out = both(src).lines()
+        assertEquals("[0, 3, 9, 10, 23, 39, 20]", out[0])
+        assertEquals("[1, 1, 1]", out[1])
+        assertEquals("[0, 0, 0]", out[2])
+        assertTrue(out[3].endsWith("an integer was divided by zero"), out[3])
+    }
+
     @Test fun `a Buffer is made, read, written and turned into an array`() {
         assertEquals("[0.0, 1.5, 0.0]\n3\n[4, 5]\n[4, 5]\n2.5", both("""
             fn main()
@@ -196,6 +221,27 @@ class GpuTest : NvCompilerTestBase() {
                 b[1] += 1.0
                 println(b[1])
         """))
+    }
+
+    @Test fun `a Buffer is bytes and bytes are a Buffer`() {
+        val src = """
+            import std.bytes
+
+            fn main()
+                let made = [i.toFloat() * 1.5 for i in [0, 3000[ gpu]
+                let bytes = Bytes.ofFloats(made)
+                println(bytes.length)
+                let back = bytes.floats() ?? → println("none")
+                println(∀ i ∈ [0, 3000[: back[i] == made[i])
+                println(Bytes.ofInts(Buffer.from([-5, 5])).ints() ?▷ _.toArray() ?? [])
+                println(Bytes.of([1, 2, 3]).ints() == nil)
+                println(Bytes.of([1, 2, 3, 4, 5, 6]).floats() == nil)
+                let each = Bytes.of([0, 255, 7]).toBuffer()
+                println(∑ i ∈ [0, each.length[ gpu: each[i])
+                println(Bytes().toBuffer().length)
+        """
+        assertEquals("12000\ntrue\n[-5, 5]\ntrue\ntrue\n262\n0", both(src).trim())
+        assertTrue(runtimeDefines("nv_buffer_to_bytes") && runtimeDefines("nv_buffer_from_bytes") && runtimeDefines("nv_buffer_from_each_byte"))
     }
 
     @Test fun `a Buffer checks its index and what it is given`() {

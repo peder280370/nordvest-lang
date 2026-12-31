@@ -356,4 +356,10 @@ class DiagnosticsTest : NvCompilerTestBase() {
 
     @Test fun `a value of nothing with a method called on it`() =
         one("`push` returns nothing", body("let xs = [1]", "print(xs.push(2).length)"))
+
+    @Test fun `an arrow before a way out of a loop`() =
+        one("write `?? break`, without the arrow", "fn g() → int?\n    → nil\n" + body("while true", "    let x = g() ?? → break", "    print(x)"))
+
+    @Test fun `a field without its type`() =
+        one("write `var count: T = …`", "class Counter\n    var count = 0\n" + body("print(Counter().count)"))
 }

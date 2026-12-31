@@ -148,6 +148,28 @@ static void twin_run(NvKernel *k, int64_t i0, int64_t j0, int64_t ni, int64_t nj
     for (int w = 1; w < workers; w++) if (th[w]) nv_plat_thread_join(th[w]);
 }
 
+/* ── a Buffer as bytes, and bytes as a Buffer (std.bytes) ─────────────────────────────────────
+ * For a file or a socket: the numbers as they lie in memory, four bytes each, which on every
+ * system nv runs on is the least significant byte first. Each way is one copy. */
+NvBytes *nv_buffer_to_bytes(NvBuffer *b) { return nv_bytes_from(b->data, b->len * elem_bytes(b->kind)); }
+
+/* A Buffer of `kind` holding the numbers the bytes are, or NULL where they are no whole number of them. */
+NvBuffer *nv_buffer_from_bytes(NvBytes *s, int64_t kind) {
+    int64_t each = elem_bytes(kind);
+    if (s->len % each != 0) return NULL;
+    NvBuffer *b = buffer_make(kind, s->len / each, 0);
+    if (s->len > 0) memcpy(b->data, s->data, (size_t)s->len);
+    return b;
+}
+
+/* A Buffer<i32> with an element for each byte. */
+NvBuffer *nv_buffer_from_each_byte(NvBytes *s) {
+    NvBuffer *b = buffer_make(NV_B_I32, s->len, 0);
+    int32_t *to = b->data;
+    for (int64_t i = 0; i < s->len; i++) to[i] = s->data[i];
+    return b;
+}
+
 static _Noreturn void failed(NvKernel *k, int32_t code) {
     const char *what =
         code & NV_E_INDEX  ? "an index was out of range" :

@@ -42,6 +42,11 @@ pub enum ByteOrder
 @extern(fn: "nv_bytes_raw_text")    pure fn _rawText(store: any) → str
 @extern(fn: "nv_bytes_bits")        pure fn _bits(store: any, at: int, count: int, low: bool) → int
 @extern(fn: "nv_bytes_put_bits")    pure fn _putBits(store: any, at: int, value: int, count: int, low: bool)
+@extern(fn: "nv_buffer_to_bytes")   fn _ofFloats(numbers: Buffer<f32>) → any
+@extern(fn: "nv_buffer_to_bytes")   fn _ofInts(numbers: Buffer<i32>) → any
+@extern(fn: "nv_buffer_from_bytes") fn _floats(store: any, kind: int) → Buffer<f32>?
+@extern(fn: "nv_buffer_from_bytes") fn _ints(store: any, kind: int) → Buffer<i32>?
+@extern(fn: "nv_buffer_from_each_byte") fn _eachByte(store: any) → Buffer<i32>
 
 /**
  * A sequence of bytes that can grow, kept a byte to a byte. Two buffers are equal when they hold
@@ -319,6 +324,52 @@ pub class Bytes
         if let text = _text(store)
             → Ok(text)
         → Utf8.decode(_values(store))
+
+    /**
+     * The floats of a Buffer as bytes, four for each: a float of 32 bits (IEEE 754), its least
+     * significant byte first. For writing a Buffer to a file or a socket; `floats` reads it back.
+     */
+    @since("0.2.0") pub static fn ofFloats(numbers: Buffer<f32>) → Bytes
+        example Bytes.ofFloats(Buffer.from([1.0, -2.0])).toArray() == [0, 0, 128, 63, 0, 0, 0, 192]
+        → Bytes.held(_ofFloats(numbers))
+
+    /**
+     * The whole numbers of a Buffer as bytes, four for each, the least significant first and a
+     * negative number in two's complement. `ints` reads it back.
+     */
+    @since("0.2.0") pub static fn ofInts(numbers: Buffer<i32>) → Bytes
+        example Bytes.ofInts(Buffer.from([258, -1])).toArray() == [2, 1, 0, 0, 255, 255, 255, 255]
+        → Bytes.held(_ofInts(numbers))
+
+    /**
+     * A Buffer of the floats the bytes are, four bytes each as `ofFloats` writes them. The Buffer
+     * is a copy: changing one does not change the other.
+     *
+     * nil: the length is not a multiple of 4.
+     * aka: fromBytes, toFloats, f32
+     */
+    @since("0.2.0") pub fn floats() → Buffer<f32>?
+        example (Bytes.of([0, 0, 128, 63, 0, 0, 0, 192]).floats() ?▷ _.toArray()) == [1.0, -2.0]
+        example Bytes.of([1, 2, 3]).floats() == nil
+        → _floats(store, 0)
+
+    /**
+     * A Buffer of the whole numbers the bytes are, four bytes each as `ofInts` writes them.
+     *
+     * nil: the length is not a multiple of 4.
+     * aka: fromBytes, toInts, i32
+     */
+    @since("0.2.0") pub fn ints() → Buffer<i32>?
+        example (Bytes.of([2, 1, 0, 0, 255, 255, 255, 255]).ints() ?▷ _.toArray()) == [258, -1]
+        → _ints(store, 1)
+
+    /**
+     * A Buffer with an element for each byte, a number in [0, 255]: bytes as a kernel reads
+     * them, without an array of ints between.
+     */
+    @since("0.2.0") pub fn toBuffer() → Buffer<i32>
+        example Bytes.ofStr("hi").toBuffer().toArray() == [104, 105]
+        → _eachByte(store)
 
     /** Two lower-case hexadecimal digits for each byte. */
     pub fn toHex() → str
