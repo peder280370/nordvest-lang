@@ -874,8 +874,11 @@ int64_t nv_imod(int64_t a, int64_t b) {
 
 /* ── output ─────────────────────────────────────────────────────────────── */
 
-void nv_print(NvStr *s)    { if (s) fwrite(s->data, 1, (size_t)s->len, stdout); }
-void nv_println(NvStr *s)  { if (s) fwrite(s->data, 1, (size_t)s->len, stdout); fputc('\n', stdout); }
+/* What is printed is in the C library's buffer, and nv_plat_out_written sees that it leaves the
+ * process soon: a flush for each line was measured at 5 times the time into a pipe and 16 times
+ * into a file, so it is by the clock and not by the line. */
+void nv_print(NvStr *s)    { if (s) fwrite(s->data, 1, (size_t)s->len, stdout); nv_plat_out_written(); }
+void nv_println(NvStr *s)  { if (s) fwrite(s->data, 1, (size_t)s->len, stdout); fputc('\n', stdout); nv_plat_out_written(); }
 void nv_eprintln(NvStr *s) { fflush(stdout); if (s) fwrite(s->data, 1, (size_t)s->len, stderr); fputc('\n', stderr); }
 
 /* ── the @extern boundary ───────────────────────────────────────────────── */

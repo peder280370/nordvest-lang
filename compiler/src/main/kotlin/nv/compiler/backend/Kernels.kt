@@ -275,8 +275,8 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                 // A struct is a value here: a new one is its fields at zero, and a copy is the value again.
                 "nv_new" -> (e.ty.zonk().head() as? TClass)?.takeIf { it.info.isValueType }?.let { zero(it) } ?: no("makes an object; a kernel computes with numbers, and with structs of numbers")
                 "nv_clone" -> x(e.args[0])
-                "nv_buffer_get_f" -> buffer(e.args[0]).let { b -> "nv_get_f($b, ${b}_n, ${arg(1)}, nv_err)" }
-                "nv_buffer_get_i" -> buffer(e.args[0]).let { b -> "nv_get_i($b, ${b}_n, ${arg(1)}, nv_err)" }
+                "nv_buffer_get_f" -> direct[e] ?: buffer(e.args[0]).let { b -> "nv_get_f($b, ${b}_n, ${arg(1)}, nv_err)" }
+                "nv_buffer_get_i" -> direct[e]?.let { "((nv_int)$it)" } ?: buffer(e.args[0]).let { b -> "nv_get_i($b, ${b}_n, ${arg(1)}, nv_err)" }
                 "nv_buffer_len" -> buffer(e.args[0]) + "_n"
                 "nv_check_index" -> { line("nv_check(${arg(0)}, ${arg(1)}, nv_err);"); "" }
                 else -> {
@@ -303,7 +303,7 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                 "vec.splat" -> { tyOf(e.ty); "nv_f${(e.ty.zonk().head() as TVec).lanes}s(${arg(0)})" }
                 "vec.get" -> { val v = vec(0); val t = fresh(); line("float${v.lanes} $t = ${arg(0)};"); "$t[${arg(1)} & ${v.lanes - 1}]" }
                 "vec.reduce" -> "nv_f${vec(0).lanes}_${e.extra}(${arg(0)})"
-                "buf.get4" -> buffer(e.args[0]).let { b -> "nv_get_f4($b, ${b}_n, ${arg(1)}, nv_err)" }
+                "buf.get4" -> direct[e] ?: buffer(e.args[0]).let { b -> "nv_get_f4($b, ${b}_n, ${arg(1)}, nv_err)" }
                 "buf.set4" -> no("changes a Buffer; a kernel only reads them, and what it computes is its element")
                 else -> no(if (e.op.startsWith("ptr.")) "reads or writes through a pointer" else "uses ${e.op.substringAfter('.')}, which a kernel has no form for")
             }
@@ -372,6 +372,67 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
             return found
         }
 
+        /** The reads of a Buffer that the loop being written makes without a check, each with what is written for it. */
+        private val direct = java.util.IdentityHashMap<X, String>()
+
+        /**
+         * The reads of Buffers in the body of a counted loop whose index is `a + c·b`, with c the counter and a and b
+         * made by `+ - *` of numbers and variables that the loop leaves alone: `x[i * d + k]` in a sum over k. Where
+         * the first and the last such index are inside the Buffer, every one between them is, whichever of them a
+         * turn comes to read: so one test in front of the loop stands for the check of every read, and the indices
+         * are counted in 32 bits. An index in the inner loop of a sum is otherwise two operations of 64 bits, a
+         * comparison and a choice for every element read, which on a graphics processor cost more than the sum.
+         */
+        private fun evenReads(st: SWhile, c: Var): List<Read> {
+            val made = HashSet<Var>()
+            scan(st.body + st.step) { if (it is SLet) made += it.v }
+            fun untouched(v: Var) = !v.boxed && !assigned(st.body, v) && !assigned(st.step, v)
+            val known = HashMap<Var, Along>()
+            fun add(p: String, q: String) = "NV_ADD($p, $q)"
+            fun along(e: X): Along? = when (e) {
+                is XLazy -> along(e.force())
+                is XInt -> Along(x(e), null)
+                is XLocal -> when {
+                    e.v === c -> Along("((nv_int)0L)", "((nv_int)1L)")
+                    e.v in known -> known[e.v]
+                    e.v !in made && e.v.ty.zonk().head() == TInt && untouched(e.v) -> Along(x(e), null)
+                    else -> null
+                }
+                is XBin -> {
+                    val held = lifted[e]
+                    val l = if (held == null && e.ty.zonk().head() == TInt && e.l.ty.zonk().head() == TInt) along(e.l) else null
+                    val r = if (l != null) along(e.r) else null
+                    when {
+                        held != null -> Along(held, null)
+                        l == null || r == null -> null
+                        e.op == BinaryOp.PLUS -> Along(add(l.a, r.a), if (l.b == null) r.b else if (r.b == null) l.b else add(l.b, r.b))
+                        e.op == BinaryOp.MINUS -> Along("NV_SUB(${l.a}, ${r.a})", if (r.b == null) l.b else "NV_SUB(${l.b ?: "((nv_int)0L)"}, ${r.b})")
+                        e.op == BinaryOp.STAR && r.b == null -> Along("NV_MUL(${l.a}, ${r.a})", l.b?.let { "NV_MUL($it, ${r.a})" })
+                        e.op == BinaryOp.STAR && l.b == null -> Along("NV_MUL(${l.a}, ${r.a})", r.b?.let { "NV_MUL(${l.a}, $it)" })
+                        else -> null
+                    }
+                }
+                else -> null
+            }
+            // A `let` of the body that is such a value too, as the copy of the counter that a sum makes.
+            for (s in st.body) if (s is SLet && s.v.ty.zonk().head() == TInt && untouched(s.v)) s.init?.let { along(it) }?.let { known[s.v] = it }
+            val found = ArrayList<Read>()
+            scan(st.body) { e ->
+                val read = (e is XRt && (e.name == "nv_buffer_get_f" || e.name == "nv_buffer_get_i")) || (e is XPrim && e.op == "buf.get4")
+                if (!read) return@scan
+                val args = if (e is XRt) e.args else (e as XPrim).args
+                val from = args[0].let { if (it is XLazy) it.force() else it }
+                val name = when (from) {
+                    is XLocal -> capName[from.v] ?: if (from.v.boxed || from.v in made || !untouched(from.v)) null else "v${from.v.id}"
+                    is XGlobal -> capName[from.g]
+                    else -> null
+                }
+                val index = along(args[1])
+                if (name != null && index != null) found += Read(e as X, name, index)
+            }
+            return found
+        }
+
         /**
          * A loop that counts a variable up by one to a bound that stays put, which is what a `for` over an interval
          * and a `∑` are, is written with a counter of 32 bits: it runs at twice the speed on a graphics processor.
@@ -401,14 +462,41 @@ class Kernels(private val program: Program, private val errors: MutableList<Diag
                 line("if ($n > 0) $name = ${bin(e)};")
                 lifted[e] = name
             }
-            line("for (; $k < $n; $k++) {")
-            depth++
-            line("v${c.id} = $lo + (nv_int)$k;")
-            loops.addLast(st.label to "")
-            st.body.forEach { s(it) }
-            loops.removeLast()
-            depth--
-            line("}")
+            fun turns() {
+                line("for (; $k < $n; $k++) {")
+                depth++
+                line("v${c.id} = $lo + (nv_int)$k;")
+                loops.addLast(st.label to "")
+                st.body.forEach { s(it) }
+                loops.removeLast()
+                depth--
+                line("}")
+            }
+            // Only the innermost loop is written twice, so a kernel is at most twice as long.
+            var inner = true
+            scan(st.body) { if (it is SWhile) inner = false }
+            val reads = if (inner) evenReads(st, c) else emptyList()
+            if (reads.isEmpty()) turns()
+            else {
+                val ok = fresh()
+                val at = reads.map { fresh() to fresh() }
+                line("bool $ok = $n > 0;")
+                for ((i, r) in reads.withIndex()) {
+                    val (first, by) = at[i]
+                    line("int $first = 0, $by = 0;")
+                    line("if ($ok) $ok = nv_even(${r.index.a}, ${r.index.b ?: "((nv_int)0L)"}, $lo, $n, ${r.buffer}_n, &$first, &$by);")
+                }
+                line("if ($ok) {")
+                depth++
+                for ((i, r) in reads.withIndex()) direct[r.node] = "${r.buffer}[NV_AT(${at[i].first} + (int)$k * ${at[i].second})]"
+                try { turns() } finally { reads.forEach { direct.remove(it.node) } }
+                depth--
+                line("} else {")
+                depth++
+                turns()
+                depth--
+                line("}")
+            }
             steady.forEach { lifted.remove(it) }
             line("if ($k == $n) v${c.id} = NV_ADD($lo, (nv_int)$n);")
             depth--
@@ -609,6 +697,7 @@ typedef float float2 __attribute__((ext_vector_type(2)));
 typedef float float4 __attribute__((ext_vector_type(4)));
 #define NV_IN(T) const T *
 #define NV_ERR int32_t *
+#define NV_OUT(T) T *
 #define NV_AT(i) (i)
 #define nv_f2(a, b) ((float2){ (a), (b) })
 #define nv_f2s(a) ((float2){ (a), (a) })
@@ -665,6 +754,7 @@ typedef long nv_int;
 typedef ulong nv_uint;
 #define NV_IN(T) device const T *
 #define NV_ERR thread int *
+#define NV_OUT(T) thread T *
 #pragma clang fp contract(off)
 #define NV_AT(i) ((unsigned int)(i))
 #define nv_f2(a, b) float2((a), (b))
@@ -681,7 +771,6 @@ typedef ulong nv_uint;
 #define nv_atan2 atan2
 #define nv_sinh sinh
 #define nv_cosh cosh
-#define nv_tanh tanh
 #define nv_exp exp
 #define nv_log log
 #define nv_log2 log2
@@ -694,6 +783,9 @@ typedef ulong nv_uint;
 #define nv_pow pow
 #define nv_fmod fmod
 static inline float nv_cbrt(float x) { return x < 0.0f ? -pow(-x, 1.0f / 3.0f) : pow(x, 1.0f / 3.0f); }
+/* Metal's tanh is 0 at 44 and no number from 45: it divides two powers that no longer fit. Beyond 10 the
+ * answer in 32 bits is 1 or -1 exactly, which is what the C library gives. */
+static inline float nv_tanh(float x) { return fabs(x) > 10.0f ? (x < 0.0f ? -1.0f : 1.0f) : tanh(x); }
 """
 
         /** What both read: arithmetic on `int` as the language defines it, and the reads that can go wrong. */
@@ -701,7 +793,11 @@ static inline float nv_cbrt(float x) { return x < 0.0f ? -pow(-x, 1.0f / 3.0f) :
 #define NV_ADD(a, b) ((nv_int)((nv_uint)(a) + (nv_uint)(b)))
 #define NV_SUB(a, b) ((nv_int)((nv_uint)(a) - (nv_uint)(b)))
 #define NV_MUL(a, b) ((nv_int)((nv_uint)(a) * (nv_uint)(b)))
+/* Two numbers that are not negative and fit 32 bits, which is what an index and a width are, are divided
+ * in 32 bits: a graphics processor has no division of 64 bits and makes one of many steps. */
+#define NV_SMALL(a, b) ((nv_uint)((a) | (b)) < 0x80000000u && (b) != 0)
 static inline nv_int nv_idiv(nv_int a, nv_int b, NV_ERR e) {
+    if (NV_SMALL(a, b)) return (nv_int)((unsigned int)a / (unsigned int)b);
     if (b == 0) { *e |= 2; return 0; }
     if (b == -1) return NV_SUB(0, a);
     nv_int q = a / b;
@@ -709,6 +805,7 @@ static inline nv_int nv_idiv(nv_int a, nv_int b, NV_ERR e) {
     return q;
 }
 static inline nv_int nv_imod(nv_int a, nv_int b, NV_ERR e) {
+    if (NV_SMALL(a, b)) return (nv_int)((unsigned int)a % (unsigned int)b);
     if (b == 0) { *e |= 2; return 0; }
     if (b == -1) return 0;
     nv_int r = a % b;
@@ -730,6 +827,18 @@ static inline void nv_check(nv_int i, nv_int n, NV_ERR e) { *e |= (int)((nv_uint
 static inline float nv_get_f(NV_IN(float) p, nv_int n, nv_int i, NV_ERR e) { bool bad = (nv_uint)i >= (nv_uint)n; *e |= (int)bad; return p[bad ? 0 : NV_AT(i)]; }
 static inline nv_int nv_get_i(NV_IN(int) p, nv_int n, nv_int i, NV_ERR e) { bool bad = (nv_uint)i >= (nv_uint)n; *e |= (int)bad; return (nv_int)p[bad ? 0 : NV_AT(i)]; }
 static inline float4 nv_get_f4(NV_IN(float4) p, nv_int n, nv_int i, NV_ERR e) { bool bad = (nv_uint)i >= (nv_uint)n; *e |= (int)bad; return p[bad ? 0 : NV_AT(i)]; }
+/* The indices a + (lo + k)·b for k in [0, n[, n at least 1: true where the first and the last are inside a
+ * Buffer of `len` elements and all of it is counted in 32 bits, and then `first` and `by` are the index at
+ * k = 0 and what a turn adds to it. Nothing overflows on the way: with the first index and n below 2^31 and
+ * the step inside 32 bits, the last index is computed exactly. */
+static inline bool nv_even(nv_int a, nv_int b, nv_int lo, unsigned int n, nv_int len, NV_OUT(int) first, NV_OUT(int) by) {
+    nv_int f = NV_ADD(a, NV_MUL(lo, b));
+    if (len > 0x7fffffff || (nv_uint)f >= (nv_uint)len || b > 0x7fffffff || b < -0x7fffffff) return false;
+    nv_int l = f + (nv_int)(n - 1) * b;
+    if ((nv_uint)l >= (nv_uint)len) return false;
+    *first = (int)f; *by = (int)b;
+    return true;
+}
 /* How often a counted loop runs. A graphics processor counts in 32 bits far faster than in 64. */
 static inline unsigned int nv_trip(nv_int lo, nv_int hi, nv_int closed, NV_ERR e) {
     if (hi < lo || (hi == lo && !closed)) return 0;
@@ -748,3 +857,9 @@ static inline float nv_f4_max(float4 v) { float a = v[0] > v[1] ? v[0] : v[1], b
 """
     }
 }
+
+/** `a + c·b` for the counter c of a loop, as C of 64 bits; `b` is nil where the counter has no part in it. */
+private class Along(val a: String, val b: String?)
+
+/** A read of a Buffer whose index goes evenly with the counter of the loop it stands in. */
+private class Read(val node: X, val buffer: String, val index: Along)

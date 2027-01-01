@@ -1,0 +1,28 @@
+// `for (i, x) in xs.enumerate()`: the index and the element. The loop goes through the array
+// as it was when the loop began, whatever the body does to it.
+fn main()
+    var xs = ["a", "b", "c"]
+    for (i, x) in xs.enumerate()
+        if i == 0
+            xs.push("d")
+            xs[2] = "z"
+        println("{i} {x}")
+    println(xs)
+    for (n, x) in xs.enumerate() if x ≠ "b"
+        println("{n}: {x}")
+    @outer for (i, x) in [10, 20, 30].enumerate()
+        for (j, y) in [1, 2].enumerate()
+            if y == 2 ∧ i == 1
+                break @outer
+            println("{i} {j} {x + y}")
+    let big = [k * 3 for k in [0, 100000[]
+    var total = 0
+    for (i, v) in big.enumerate()
+        total += v - i
+    println(total)
+    // As a value it is still an array of pairs.
+    let pairs = ["p", "q"].enumerate()
+    println(pairs)
+    for (i, pair) in [(1, 2), (3, 4)].enumerate()
+        let (a, b) = pair
+        println("{i} {a + b}")

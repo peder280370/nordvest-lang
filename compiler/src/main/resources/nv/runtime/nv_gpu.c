@@ -3,13 +3,15 @@
  * A kernel comes from the compiler twice (backend/Kernels.kt): as source for the graphics
  * processor, and as a C function, its twin, that computes the same on the CPU. Which one runs is
  * decided here: the back end the kernel names, where there is one and it finds a device, and
- * otherwise the twin on every core. NV_GPU=off asks for the twin.
+ * otherwise the twin on every core. NV_GPU=off asks for the twin, and NV_GPU_STATS=1 for what each
+ * expression cost.
  *
  * A kernel cannot panic where it runs. It leaves a code behind instead, carries on with a zero,
  * and the panic is raised here when it has finished.
  */
 #include "nv_runtime.h"
 #include "nv_platform.h"
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -182,12 +184,62 @@ static _Noreturn void failed(NvKernel *k, int32_t code) {
     nv_panic_c(m);
 }
 
+/* NV_GPU_STATS=1: what each gpu expression cost, said on the standard error stream when the program
+ * ends, the dearest first: where it is written, how often it ran, the time in all and for a run, and
+ * how many elements a run made. The time is from the call to the result, so it holds the starting of
+ * the kernel and the waiting for it. The first run of each is left out: it compiles the kernel. */
+typedef struct { NvKernel *k; int64_t runs, ns, elements, first_ns; } KernelCost;
+static KernelCost *g_costs;
+static int64_t g_cost_count, g_cost_room;
+static int g_stats;     /* 0 not asked yet, 1 counting, 2 not */
+static NvMutex *g_cost_lock;
+
+static int by_cost(const void *a, const void *b) {
+    int64_t x = ((const KernelCost *)a)->ns, y = ((const KernelCost *)b)->ns;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static void costs_report(void) {
+    int64_t all = 0, runs = 0;
+    qsort(g_costs, (size_t)g_cost_count, sizeof *g_costs, by_cost);
+    for (int64_t i = 0; i < g_cost_count; i++) { all += g_costs[i].ns; runs += g_costs[i].runs; }
+    fprintf(stderr, "nv: gpu expressions %s: %" PRId64 " runs after the first of each, %.1f ms in all\n",
+            on_device() ? "on the device" : "on the cores", runs, (double)all / 1e6);
+    fprintf(stderr, "nv: %10s %6s %8s %10s %12s %10s  %s\n", "ms", "share", "runs", "µs a run", "elements", "first, ms", "where");
+    for (int64_t i = 0; i < g_cost_count; i++) {
+        KernelCost *c = &g_costs[i];
+        fprintf(stderr, "nv: %10.1f %5.1f%% %8" PRId64 " %10.0f %12" PRId64 " %10.1f  %s\n", (double)c->ns / 1e6,
+                all ? 100.0 * (double)c->ns / (double)all : 0.0, c->runs, c->runs ? (double)c->ns / 1e3 / (double)c->runs : 0.0,
+                c->runs ? c->elements / c->runs : 0, (double)c->first_ns / 1e6, c->k->where);
+    }
+}
+static bool counting(void) {
+    if (!g_stats) {
+        char *v = nv_plat_getenv("NV_GPU_STATS");
+        g_stats = (v && *v && strcmp(v, "0")) ? 1 : 2;
+        free(v);
+        if (g_stats == 1) { g_cost_lock = nv_plat_mutex_new(); atexit(costs_report); }
+    }
+    return g_stats == 1;
+}
+static void cost_of(NvKernel *k, int64_t ns, int64_t elements) {
+    nv_plat_mutex_lock(g_cost_lock);
+    int64_t i = 0;
+    while (i < g_cost_count && g_costs[i].k != k) i++;
+    if (i == g_cost_count) {
+        if (g_cost_count == g_cost_room) g_costs = realloc(g_costs, (size_t)(g_cost_room = g_cost_room ? 2 * g_cost_room : 64) * sizeof *g_costs);
+        g_costs[g_cost_count++] = (KernelCost){ k, 0, 0, 0, ns };
+    } else { g_costs[i].runs++; g_costs[i].ns += ns; g_costs[i].elements += elements; }
+    nv_plat_mutex_unlock(g_cost_lock);
+}
+
 /* `gw` by `gh` threads on the device, or `rows` calls of the twin. */
 static void run(NvKernel *k, int64_t i0, int64_t j0, int64_t ni, int64_t nj, NvBuffer *out, int64_t gw, int64_t gh, int64_t rows, NvArray *args) {
     int32_t err = 0;
     const nv_word *a = args ? args->data : NULL;
+    int64_t began = counting() ? nv_plat_mono_ns() : 0;
     if (!(on_device() && k->backend && k->backend(k, i0, j0, ni, nj, out, gw, gh, a, &err)))
         twin_run(k, i0, j0, ni, nj, rows, out->data, a, &err);
+    if (began) cost_of(k, nv_plat_mono_ns() - began, gw * gh);
     if (err) failed(k, err);
 }
 

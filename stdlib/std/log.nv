@@ -26,7 +26,7 @@ module std.log
 @extern(fn: "nv_log_fatal")     pub fn fatal(msg: str)
 /** Set the threshold by name. Unknown names are ignored. */
 @extern(fn: "nv_log_set_level") pub fn setLevel(level: str)
-/** Flush buffered output. */
+/** Write out at once what was printed and not yet written. Seldom needed: what is printed into a pipe or a file is written out within a tenth of a second, and when the program ends. */
 @extern(fn: "nv_log_flush")     pub fn flush()
 /** Log "msg: cause" at warn level. */
 @extern(fn: "nv_log_warnWith")  pub fn warnWith(msg: str, cause: str)

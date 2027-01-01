@@ -100,6 +100,12 @@ int     nv_plat_net_port(int64_t s);                    /* the port on this side
 char   *nv_plat_net_address(int64_t s, bool remote);    /* malloc'd "127.0.0.1:8080" or "[::1]:8080", or NULL */
 const char *nv_plat_net_reason(void);                   /* the system's words for the last failure on this thread */
 
+/* Standard output was written to: what the C library holds of it is written out within NV_OUT_WAIT
+ * milliseconds, however long the program then says nothing. Costs a read of a flag where that is
+ * already seen to. Called after the write, by any thread. */
+#define NV_OUT_WAIT 100
+void    nv_plat_out_written(void);
+
 /* Signals: what the system, the terminal or another process tells this one. A signal is one of the
  * NV_SIG_… below, whatever number the system gives it. SIGUSR1 and SIGUSR2 are not among them: the
  * collector stops and starts the threads with those (nv_plat_world_stop). */

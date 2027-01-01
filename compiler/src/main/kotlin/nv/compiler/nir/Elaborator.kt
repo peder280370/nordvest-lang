@@ -558,7 +558,7 @@ class Elaborator(
             }
             if (n.startsWith("std.") || loadModule(short) != null) {
                 if (!loadLibrary(short)) loadLibrary(n)
-                if (file.sourcePath.startsWith("<std>")) loadModule(short)?.sourcePath?.let { scope.libraryImports.getOrPut(file.sourcePath) { LinkedHashSet() } += it }
+                (loadModule(short) ?: loadModule(n))?.sourcePath?.takeIf { it.startsWith("<std>") }?.let { scope.libraryImports.getOrPut(file.sourcePath) { LinkedHashSet() } += it }
                 (modules[short] ?: modules[n])?.let { t -> modules[imp.alias ?: n.substringAfterLast('.')] = t; modules[n] = t }
             } else if (!loadLibrary(n)) {
                 // Also for a file that was imported: its author could not have seen the error otherwise.
@@ -994,6 +994,8 @@ class Elaborator(
                             ?: enums[short]?.let { recordUse(if (node.name.parts.size == 1) node.name.span else memberSpan(node.name.span, short), short, it); TEnum(it) }
                             ?: if (classes[short] != null) classType(short, args, node)
                             else if (libraryType(short)) resolveType(node, tps)
+                            else if (name == "Ok" || name == "Err") err("unknown type '$name': `Ok` and `Err` are the two ways a Result is made and no types, so `is` cannot ask for one. " +
+                                "`r.isOk()` and `r.isErr()` say which it is, and `match`, `??` and `?` take it apart", node.span)
                             else err("unknown type '$name'" + didYouMean(name, types = true), node.span)
                     }
                 }

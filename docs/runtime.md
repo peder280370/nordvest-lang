@@ -105,6 +105,8 @@ The targets are macOS and Linux on x86_64 and arm64; Windows is deferred, a late
 7. A function with an `@asm` block also has a plain Nordvest body, for other architectures.
 8. GPU code is an expression that also runs on the CPU. A `gpu` expression is compiled for the one graphics API a system has (Metal on macOS) and as plain C, and the runtime picks; no program depends on a graphics processor ([ADR-007](decisions/ADR-007-gpu-expressions.md)).
 
+What a program prints is held by the C library, which writes a line to a terminal as it ends and waits for some kilobytes where the output is a pipe or a file. So that the lines of a long run under `tee`, or of a server whose output is a log file, can be read while it runs, the platform layer writes out what is held within a tenth of a second (`nv_plat_out_written`: a thread of its own, woken by the first write after a flush). A flush for each line was measured and declined: two million lines took 0.95 s into a pipe and 3.8 s into a file, against 0.21 s and 0.24 s, which is what they take now. `flush()` of std.log writes out at once, and a program that ends or panics loses nothing.
+
 `nv_platform_win32.c` is written and compiles with the MinGW headers; none of it has run. It is kept in step: a new `nv_plat_…` function is written in both platform files.
 
 | Platform | Status |

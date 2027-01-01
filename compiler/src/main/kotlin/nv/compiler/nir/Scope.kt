@@ -26,7 +26,7 @@ class Scope(
     /** The files that each file imports, the library's left out: those are found by name wherever they are. */
     val imports = HashMap<String, LinkedHashSet<String>>()
     /**
-     * The library files that each library file imports, in the order it names them. The library is otherwise one
+     * The library files that each file imports, in the order it names them. The library is otherwise one
      * space of names, in which the declaration made last has the name; so a module that imports another means that
      * module's `Text` and not the one some third module, loaded since, keeps to itself.
      */
@@ -55,6 +55,9 @@ class Scope(
                 // when it says `fail(…)` and means its own method. What has no file is the compiler's own.
                 return last[name]?.takeIf { x -> home(x).let { it == null || it.isEmpty() || it.startsWith("<std>") } }
             }
+            // A program that imports a module of the library means that module's declaration, where two modules
+            // have a public one of the name (`writeText` of std.io and of std.fs); the first it names, of several.
+            libraryImports[file]?.forEach { p -> tables[p]?.get(name)?.let { if (kind.isInstance(it) && !kept(it)) return kind.cast(it) } }
             last[name]?.let { if (reachable(it)) return shown(name, it) }
             return library[name]?.let { shown(name, it) }
         }

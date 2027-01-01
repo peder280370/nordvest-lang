@@ -4,11 +4,11 @@ What runs today, feature by feature. Each row names the program in [`tests/confo
 
 | | Passing | Run by |
 |---|---|---|
-| Conformance programs | 219 of 219 | `tests/conformance/run.sh` |
-| Unit tests | 1456 | `./gradlew build` |
+| Conformance programs | 220 of 220 | `tests/conformance/run.sh` |
+| Unit tests | 1466 | `./gradlew build` |
 | Examples | 32 of 32 | `examples/run.sh` |
 
-Last measured on 2026-12-31, on macOS arm64 with Apple Clang 21. [Platforms](#platforms) says what has run elsewhere. These counts are kept here and nowhere else.
+Last measured on 2027-01-01, on macOS arm64 with Apple Clang 21. [Platforms](#platforms) says what has run elsewhere. These counts are kept here and nowhere else.
 
 | Mark | Meaning |
 |---|---|
@@ -54,6 +54,7 @@ To update this page, run `tests/conformance/run.sh`, change the rows whose resul
 | ok | if / else, inline if-then-else | `ctl_inline_if` |
 | ok | while, for, break, continue, labels | `ctl_labeled_for`, `ctl_nested_for` |
 | ok | for i in [0, n[ with a variable bound | `ctl_for_halfopen_var_bound` |
+| ok | `for (i, x) in xs.enumerate()`<br>An index loop with no array of pairs made for it; it goes through the array as it was when the loop began | `ctl_for_enumerate` |
 | ok | A literal of two elements after `in`<br>`[a, b]` is the closed interval, unless an element is written as a string, float, bool, nil, tuple, array, map or lambda: then it is the array, so `for s in ["a", "b"]` visits two strings. Two names still read as an interval; if they are not ints the error (pair-is-interval) says so and how to write the two. | `ctl_for_pair_literal` |
 | ok | `x ∈ {a, b}`: exactly these values<br>Braces after `∈`, `∉` and `in`, in a condition and wherever something is iterated (`for port in {80, 443}`, `∑ p ∈ {2, 3, 5}: p`, a comprehension): the values written and nothing between them, of any type and any number, where `[204, 304]` is every number from 204 to 304. | `ctl_these_values` |
 | ok | An interval in the condition of an inline `if`<br>`if x ∈ [a, b[ then … else …`, also as the term of `∑ …:` and inside a comprehension: the brackets of the interval are not taken for those of a list. | `ctl_if_interval` |
@@ -269,7 +270,7 @@ With -g a debugger sees locals, parameters, self and top-level bindings under th
 | ok | & \| ⊕ << >> in a kernel | unit test only |
 | ERROR | @gpu on a function, with a fix | unit test only |
 
-Each program prints the same on the device and with NV_GPU=off, which runs the kernels on all cores, as they run where there is no Metal. A `float` in a kernel has 32 bits. A kernel may call functions of the program that hold to its rules (numbers, bools, vectors, structs of numbers, if, loops, Buffers); it may not be recursive or generic, and reads no array, string or object: the error `gpu` names what it met. --checked does not reach into a kernel. Measured on an M2 Pro against C on ten cores: 22 times faster (gpu_mandelbrot), 6 times (gpu_nbody), 1.4 times (gpu_heat), and 50 times slower on a 64 x 64 grid (gpu_small): starting a kernel costs 0.2 ms. On Linux the kernels run on the CPU. Not tried in a compiled package.
+Each program prints the same on the device and with NV_GPU=off, which runs the kernels on all cores, as they run where there is no Metal. NV_GPU_STATS=1 says on the standard error stream, when the program ends, what each `gpu` expression cost: where it is written, how often it ran, the time in all and for a run, the dearest first. A `float` in a kernel has 32 bits. A kernel may call functions of the program that hold to its rules (numbers, bools, vectors, structs of numbers, if, loops, Buffers); it may not be recursive or generic, and reads no array, string or object: the error `gpu` names what it met. --checked does not reach into a kernel. Measured on an M2 Pro against C on ten cores: 22 times faster (gpu_mandelbrot), 6 times (gpu_nbody), 1.4 times (gpu_heat), and 50 times slower on a 64 x 64 grid (gpu_small): starting a kernel costs 0.2 ms. On Linux the kernels run on the CPU. Not tried in a compiled package.
 
 ### Modules
 
@@ -442,12 +443,14 @@ What is known not to work, or to work slowly, and is not waiting to be mended: e
 
 ### GPU
 
-- `gpu` has one back end, Metal. Elsewhere the kernels run on the CPU, where the twin of a kernel is slower than the same loop in C when Clang would vectorise the C (gpu_heat: 2.5 times): each read of a Buffer notes a bad index instead of branching, and a thread is started per core for each expression.
+- `gpu` has one back end, Metal. Elsewhere the kernels run on the CPU, where the twin of a kernel is slower than the same loop in C when Clang would vectorise the C (gpu_heat: 2.5 times): a read of a Buffer that is not checked in front of its loop (below) notes a bad index instead of branching, and a thread is started per core for each expression.
 - Apple's Metal compiler dies on a loop of whole numbers that it can replace by a closed form needing more than 64 bits. A reduction's own loop is written so that it cannot be folded, and a kernel that Metal refuses for any reason runs on the CPU with one line on stderr; a loop of that kind inside a function that a kernel calls can still meet it.
 - A kernel that runs for seconds can be stopped by the system; the panic says "did not finish". Nothing splits a long kernel.
-- `int` in a kernel has 64 bits, which a graphics processor computes slowly, `÷` and `%` most of all; there is no `i32` to compute with, only to store. A `÷` or `%` in a counted loop (a `for` over an interval, a `∑`) whose operands the loop leaves alone is computed once before the loop, where every turn would reach it: measured on a sum of 64 terms with two of them, 10.4 ms became 2.0 ms on the device and 4.4 ms on the cores. One under an `if`, or one a thread computes once outside any loop, is as slow as it was. The four `gpu_` programs of `tests/performance` and the `tracer` of the projects repository have no such division, and their kernels are written as before.
-- The threads of a kernel that lie beside each other (the last index of the comprehension) should read numbers that lie beside each other in memory, or the same number: a matrix product that reads a row of 1024 for each of them, the rows 4 KB apart, was three to four times slower than the same product over the matrix transposed (`nvai/bench` in the projects repository). Nothing in the compiler rearranges what a kernel reads.
-- `sin`, `cos` and `pow` differ in the last digit between Metal and the C library, so a chaotic computation gives pictures that look alike and are not the same bytes on the device and with NV_GPU=off.
+- `int` in a kernel has 64 bits, which a graphics processor computes slowly, `÷` and `%` most of all; there is no `i32` to compute with, only to store. A `÷` or `%` in a counted loop (a `for` over an interval, a `∑`) whose operands the loop leaves alone is computed once before the loop, where every turn would reach it: measured on a sum of 64 terms with two of them, 10.4 ms became 2.0 ms on the device and 4.4 ms on the cores. Any other `÷` or `%` is divided in 32 bits where both numbers are not negative and fit, which an index and a width do (one test, and the 64 bits otherwise): the attention kernels of a small transformer that take a row number apart once a thread went from 3.6 to 2.5 ms, 1.7 to 0.5 ms and 2.6 to 1.7 ms.
+- A read of a Buffer in the innermost counted loop of a kernel, at an index that goes evenly with the loop's counter (`x[i * d + k]` in a sum over k, with `+ - *` of values the loop leaves alone), is checked once in front of the loop and then read with an index of 32 bits: the loop is written twice, and one test chooses the copy without checks where the first and the last index are inside the Buffer. The matrix product of a small transformer written as kernels went from 24 to 84 thousand million multiply-adds a second to 42 to 190, and a step of its larger model from 254 ms to 153 ms with the division above. A read at any other index (one that another Buffer gave, one under `÷`), and a read in a loop that has a loop inside it, is checked each time as before.
+- Starting a kernel on the device and waiting for it costs some 160 µs whatever it computes, so a program of many small kernels is slow there (`gpu_small`; in that transformer a token written through 64 kernels took 12.8 ms and takes 0.4 ms as plain loops on the processor). Measured with a wait for every fourth and every sixteenth kernel instead of each, it was 56 and 29 µs a kernel; nothing does that, since a kernel's error would then be said later than where the expression stands.
+- The threads of a kernel that lie beside each other (the last index of the comprehension) should read numbers that lie beside each other in memory, or the same number: a matrix product that reads a row of 1024 for each of them, the rows 4 KB apart, was three to four times slower than the same product over the matrix transposed. Nothing in the compiler rearranges what a kernel reads.
+- `sin`, `cos`, `exp`, `log`, `atan`, `cosh` and `pow` differ in the last digit between Metal and the C library, and the device's `sqrt` is not always the nearest number (`sqrt(1000000.0)` is 1000.00006 there), so a chaotic computation gives pictures that look alike and are not the same bytes on the device and with NV_GPU=off. A number smaller than 32 bits hold in full (below 1.2e-38) is 0 on the device. `tanh` is the compiler's own there beyond 10, since Metal's is 0 at 44 and no number from 45, which ended a training of that transformer in `nan`.
 - A kernel cannot capture a vector (`f64x4`) of the enclosing function. Structs in kernels have no vector fields; a struct may not come into a kernel from outside, nor be a Buffer's element. A function cannot give `[f64x4]`.
 - A kernel in a compiled package has not been tried.
 

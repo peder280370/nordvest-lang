@@ -505,6 +505,62 @@ void *nv_plat_pages_alloc(int64_t bytes) {
 }
 void nv_plat_pages_free(void *p, int64_t bytes) { if (p) munmap(p, (size_t)bytes); }
 
+/* ── standard output ────────────────────────────────────────────────────────
+ * To a terminal the C library writes each line as it ends. To a pipe or a file it waits for some
+ * kilobytes, so the lines of a long run under `tee` would come minutes late. A thread of our own,
+ * which the collector does not know and which has every signal blocked, is woken by the first write
+ * after a flush, sleeps NV_OUT_WAIT and flushes: a program that prints a million lines pays a flush
+ * ten times a second, and one that prints a line and then computes for an hour has its line out. */
+enum { OUT_UNKNOWN, OUT_BY_LINE, OUT_BY_CLOCK, OUT_AT_ONCE };
+static atomic_int g_out_waits;                           /* something is written that no flush is yet due for */
+static int g_out_how = OUT_UNKNOWN;                      /* under g_out_lock until it is known, and the same ever after */
+static atomic_int g_out_known;
+static pthread_mutex_t g_out_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_out_came = PTHREAD_COND_INITIALIZER;
+
+static void *out_flusher(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_out_lock);
+        while (!atomic_load(&g_out_waits)) pthread_cond_wait(&g_out_came, &g_out_lock);
+        pthread_mutex_unlock(&g_out_lock);
+        struct timespec wait = { NV_OUT_WAIT / 1000, (NV_OUT_WAIT % 1000) * 1000000L };
+        nanosleep(&wait, NULL);
+        atomic_store(&g_out_waits, 0);                   /* before the flush: what is written from here on asks anew */
+        fflush(stdout);
+    }
+    return NULL;
+}
+static int out_how(void) {
+    if (atomic_load(&g_out_known)) return g_out_how;
+    pthread_mutex_lock(&g_out_lock);
+    if (g_out_how == OUT_UNKNOWN) {
+        if (isatty(STDOUT_FILENO)) g_out_how = OUT_BY_LINE;
+        else {
+            sigset_t all, before; pthread_t made; pthread_attr_t detached;
+            pthread_attr_init(&detached);
+            pthread_attr_setdetachstate(&detached, PTHREAD_CREATE_DETACHED);
+            sigfillset(&all);
+            pthread_sigmask(SIG_SETMASK, &all, &before);
+            g_out_how = pthread_create(&made, &detached, out_flusher, NULL) == 0 ? OUT_BY_CLOCK : OUT_AT_ONCE;
+            pthread_sigmask(SIG_SETMASK, &before, NULL);
+            pthread_attr_destroy(&detached);
+        }
+        atomic_store(&g_out_known, 1);
+    }
+    pthread_mutex_unlock(&g_out_lock);
+    return g_out_how;
+}
+void nv_plat_out_written(void) {
+    if (atomic_load(&g_out_waits)) return;
+    int how = out_how();
+    if (how == OUT_AT_ONCE) fflush(stdout);
+    if (how != OUT_BY_CLOCK || atomic_exchange(&g_out_waits, 1)) return;
+    pthread_mutex_lock(&g_out_lock);
+    pthread_cond_signal(&g_out_came);
+    pthread_mutex_unlock(&g_out_lock);
+}
+
 /* ── signals ────────────────────────────────────────────────────────────────
  * A handler may do next to nothing: it counts the arrival and writes a byte to a pipe. A thread of
  * its own reads the pipe and wakes those who wait, which a handler could not do itself. That

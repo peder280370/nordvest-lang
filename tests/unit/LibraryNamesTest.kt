@@ -26,6 +26,22 @@ class LibraryNamesTest : NvCompilerTestBase() {
         assertEquals("--prot: there is no option 'prot'; did you mean 'port'?\ntrue\nmine 2", runProgramOrSkip(compileOk(src)))
     }
 
+    @Test fun `a name that two modules have is the one of the module the program imports`() {
+        // std.io and std.fs each have a public `writeText`; only that of std.io says whether it wrote.
+        fun src(first: String, second: String) = """
+            import $first
+            import $second
+
+            fn main()
+                let there = Path("x").exists()
+                let wrote: bool = writeText("/nowhere/x", "y")
+                print(wrote ∨ there)
+        """.trimIndent() + "\n"
+        compileOk(src("std.io", "std.fs"))
+        assertTrue(compileErrors(src("std.fs", "std.io")).any { "expected bool" in it })
+        compileOk(src("std.io", "std.time"))
+    }
+
     @Test fun `two modules that each have a Text are both used in one program`() {
         val src = """
             import std.template

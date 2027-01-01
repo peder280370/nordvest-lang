@@ -362,4 +362,10 @@ class DiagnosticsTest : NvCompilerTestBase() {
 
     @Test fun `a field without its type`() =
         one("write `var count: T = …`", "class Counter\n    var count = 0\n" + body("print(Counter().count)"))
+
+    @Test fun `a time with its unit where a number is taken`() =
+        one("is written only after `after` in a `select`", "import std.time\n" + body("sleepMs(1500ms)"))
+
+    @Test fun `asking with is whether a Result is Ok`() =
+        one("`r.isOk()` and `r.isErr()` say which it is", "fn f() → Result<int>\n    → Ok(1)\n" + body("print(f() is Ok)"))
 }

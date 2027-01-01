@@ -57,6 +57,15 @@ class GpuTest : NvCompilerTestBase() {
 
     // ── kernels ───────────────────────────────────────────────────────────
 
+    @Test fun `tanh of a large number is one on the device too`() {
+        // Metal's own tanh gave 0 at 44 and no number from 45, which ended a training in `nan`.
+        assertEquals("[1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 0.0]", both("""
+            fn main()
+                let xs = Buffer.from([11.0, 44.0, 45.0, 1000.0, -45.0, -1000.0, 0.0])
+                println([tanh(xs[i]) for i in [0, xs.length[ gpu].toArray())
+        """))
+    }
+
     @Test fun `a comprehension over one interval and over two`() {
         assertEquals("[0, 1, 4, 9]\n[0.0, 0.5, 1.0]\n[0, 1, 2, 10, 11, 12]", both("""
             fn main()
@@ -182,6 +191,69 @@ class GpuTest : NvCompilerTestBase() {
     }
 
     // ── Buffer ────────────────────────────────────────────────────────────
+
+    @Test fun `NV_GPU_STATS says what each expression cost when the program ends`() {
+        val src = """
+            fn doubled(x: Buffer<f32>) → Buffer<f32>
+                → [x[i] * 2.0 for i ∈ [0, x.length[ gpu]
+
+            fn main()
+                var x = Buffer.from([1.0, 2.0, 3.0])
+                for round in [0, 5[
+                    x = doubled(x)
+                println(x.toArray())
+        """
+        val ir = compileOk(src)
+        assertEquals("[32.0, 64.0, 96.0]", runProgramOrSkip(ir).trim())
+        for (env in listOf(mapOf("NV_GPU_STATS" to "1"), mapOf("NV_GPU_STATS" to "1") + onCpu)) {
+            val out = runProgramOrSkip(ir, env).lines()
+            assertEquals("[32.0, 64.0, 96.0]", out[0])
+            assertTrue(out[1].startsWith("nv: gpu expressions on the ${if (env.size == 1) "device" else "cores"}: 4 runs after the first of each"), out[1])
+            // One expression: four runs after the first, three elements a run, and where it is written.
+            val row = out[3].trim().split(Regex("\\s+"))
+            assertEquals("4", row[3]); assertEquals("3", row[5])
+            assertTrue(Regex(""":\d+$""").containsMatchIn(out[3]), out[3])
+        }
+    }
+
+    @Test fun `reads whose index goes evenly with a loop are checked once in front of it, and say the same`() {
+        val src = """
+            import std.test
+
+            fn row(x: Buffer<f32>, w: Buffer<f32>, d: int, m: int) → Buffer<f32>
+                → [∑ k ∈ [0, d[: x[i * d + k] * w[k * m + j] for i ∈ [0, 2[ for j ∈ [0, m[ gpu]
+
+            fn main()
+                let x = Buffer.from([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+                let w = Buffer.from([1.0, 0.0, 0.0, 1.0, 2.0, 2.0])
+                println(row(x, w, 3, 2).toArray())
+                // Backwards, with a step below zero, and from a place that is not the start.
+                println([∑ k ∈ [1, 4[: x[5 - k] - x[k] for i ∈ [0, 2[ gpu].toArray())
+                // Whole numbers, and an index the counter has no part in.
+                let n = Buffer.from([3, 1, 4, 1, 5, 9])
+                println([∑ k ∈ [0, 3[: n[2 * k + i] * n[i] for i ∈ [0, 2[ gpu].toArray())
+                // A read that no turn comes to, at an index that is outside: nothing is wrong.
+                println([∑ k ∈ [0, 4[: if k < 3 then x[2 * k] else 0.0 for i ∈ [0, 2[ gpu].toArray())
+                println([∑ k ∈ [0, 4[: if k > 9 then x[k - 2] else 1.0 for i ∈ [0, 2[ gpu].toArray())
+                // A loop of no turns reads nothing, wherever its indices would lie.
+                println([∑ k ∈ [0, i[: x[k + 100] for i ∈ [0, 1[ gpu].toArray())
+                // The last index outside, and the first: both are errors as they were.
+                println(panicMessage(() → use(row(x, w, 3, 3))) ?? "none")
+                println(panicMessage(() → use([∑ k ∈ [0, 3[: x[k - 1 + i] for i ∈ [0, 2[ gpu])) ?? "none")
+                println(panicMessage(() → use([∑ k ∈ [0, 4[: if k < 4 then x[2 * k] else 0.0 for i ∈ [0, 2[ gpu])) ?? "none")
+
+            fn use(b: Buffer<f32>)
+                println(b.length)
+        """
+        val out = both(src).lines()
+        assertEquals("[7.0, 8.0, 16.0, 17.0]", out[0])
+        assertEquals("[3.0, 3.0]", out[1])
+        assertEquals("[36, 11]", out[2])
+        assertEquals("[9.0, 9.0]", out[3])
+        assertEquals("[4.0, 4.0]", out[4])
+        assertEquals("[0.0]", out[5])
+        for (i in 6..8) assertTrue(out[i].endsWith("an index was out of range"), out[i])
+    }
 
     @Test fun `a division that a loop does not change is computed before it, and not at all where the loop runs no turn`() {
         val src = """

@@ -6,8 +6,6 @@ The core of the language, the C runtime with its collector, generics, modules, t
 
 ## Open findings
 
-- **What a program prints into a pipe or a file is held back until some kilobytes have gathered**, as the C library does it: a long run under `tee`, or a server whose output is a log file, shows nothing for minutes. Found when the training of `nvai` (the projects repository) wrote its lines into a log that stayed empty; it calls `flush()` of std.log after each now. The choice is the user's and is not made: `println` flushes where the output is no terminal (logs appear as they are written, and a program that prints millions of lines into a pipe gets slower, which is to be measured on `word_frequency`), or it stays as it is and `nv guide` says `flush()`.
-
 An error or deficiency that is found and not fixed at once is written here, with how it was found. This list is work that is waiting, so it is kept empty: before a step is called finished, each entry is fixed, becomes a decision record, or moves to the [known limits](status.md#known-limits) with the reason it stays.
 
 ## The library, second tier

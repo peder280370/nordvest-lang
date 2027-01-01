@@ -1001,6 +1001,25 @@ internal fun Elaborator.forLoop(binding: Binding, iterable: Expr, label: String?
         }
         out += SWhile(null, inner, lb)
     }
+    // `for (i, x) in xs.enumerate()` over an array is the index and the element, with no array of tuples made
+    // for it. It goes through a copy, as what `enumerate()` gave was one: the body may change the array.
+    val numbered = (src as? XRt)?.takeIf { it.name == "nv_array_enumerate" && binding is TupleBinding && binding.names.size == 2 }?.args?.get(0)
+    val whole = numbered?.ty?.head() as? TArray
+    if (numbered != null && whole != null) {
+        val names = (binding as TupleBinding).names
+        val (letA, a) = temp(rt("nv_array_copy", numbered.ty, numbered), "arr"); out += letA
+        val i = Var(fresh("\$i"), TInt, true)
+        out += SLet(i, XInt(0))
+        val inner = scoped {
+            val o = mutableListOf<S>()
+            if (names[0] != "_") o += SLet(declare(names[0], TInt, false), XLocal(i))
+            if (names[1] != "_") o += SLet(declare(names[1], whole.elem, false), unword(rt("nv_array_get", TWord, a, XLocal(i)), whole.elem))
+            o += body(); o
+        }
+        out += SWhile(XBin(BinaryOp.LT, XLocal(i), rt("nv_array_len", TInt, a), TBool, null), inner, label,
+            listOf(SAssign(i, XBin(BinaryOp.PLUS, XLocal(i), XInt(1), TInt, null))))
+        return@scoped out
+    }
     when (val t = src.ty.head()) {
         is TArray -> indexed(src, t.elem)
         TStr -> indexed(rt("nv_str_chars", TArray(TChar), src), TChar)

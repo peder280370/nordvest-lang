@@ -412,6 +412,11 @@ uint64_t nv_plat_entropy(void) {
 void *nv_plat_pages_alloc(int64_t bytes) { return VirtualAlloc(NULL, (SIZE_T)bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
 void nv_plat_pages_free(void *p, int64_t bytes) { (void)bytes; if (p) VirtualFree(p, 0, MEM_RELEASE); }
 
+/* ── standard output ────────────────────────────────────────────────────────
+ * Written out at once, each time: right, and slower than the thread of the POSIX file for a program
+ * that prints very many lines. Nothing has been run here (ADR-011). */
+void nv_plat_out_written(void) { fflush(stdout); }
+
 /* ── signals ────────────────────────────────────────────────────────────────
  * Windows has no signals. What it has that a program is told in the same way is what its console
  * says: Ctrl-C (the interrupt), Ctrl-Break (quit), the window being closed (hangup), and the user

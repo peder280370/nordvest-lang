@@ -327,6 +327,10 @@ class Parser(private val tokens: List<Token>, private val sourcePath: String) {
             (kind(first) == WEAK || text(first) == "unowned") && kind(first + 1) in setOf(LET, VAR) ->
                 idiom("weak-field", "`weak` marks a field in the body of a class as a way back to what the object belongs to, which is no part of its value " +
                     "(it is not shown, compared or hashed with it). A variable needs no such word, and there is no `unowned`: memory is collected, cycles and all")
+            // `sleep(1500ms)`: a time with its unit, which is written in one place only.
+            t.kind == IDENT && t.text in setOf("ms", "s", "m", "h") && kind(i - 1) == INT_LIT && tokens[i - 1].span.end == t.span.start ->
+                idiom("duration-unit", "a time with its unit, `${text(i - 1)}${t.text}`, is written only after `after` in a `select`. Anywhere else a time is a number, " +
+                    "and the function says the unit in its name or its doc comment: `sleepMs(1500)`")
             inBrackets && t.span.start.line > tokens[arrow!!].span.start.line ->
                 idiom("lambda-block", "a lambda inside the brackets of a call is one expression. One of several statements stands after the brackets, in braces, " +
                     "with its statements on the lines below: `xs.forEach { x →`, the lines indented, and `}` under them")

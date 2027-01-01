@@ -826,7 +826,7 @@ true
   functions that hold the same. No strings, arrays, objects of classes, recursion or printing:
   the error `gpu` says what it met.
 - An index out of range or a division by zero in a kernel is a panic when the kernel has finished.
-- There is no `@gpu`, `.toGPU()` or `.toCPU()`. `NV_GPU=off` runs the kernels on the cores.
+- There is no `@gpu`, `.toGPU()` or `.toCPU()`. `NV_GPU=off` runs the kernels on the cores. `NV_GPU_STATS=1` prints, when the program ends, what each `gpu` expression cost (runs, time in all and for a run), the dearest first.
 
 ## Releasing resources
 
